@@ -93,3 +93,10 @@ Watch: the Groq org hit its daily token limit (429 TPD) during smoke tests; set 
 - **Prompt fallback was one level only** (own, then the direct parent). Now walks the whole chain with a cycle guard (PR for C); the README documents the rule.
 - **Existing enabled tenants other than smallTech are now on the Free plan (200 conversations a month).** Check /admin/ after the plan deploy.
 - **The README is `Readme.md` in git.** `git add README.md` on macOS (case-insensitive) staged nothing, so PR #107 shipped without its README section; it went out in a follow-up docs PR. Lesson: check `git status` shows the file in the commit before pushing.
+
+## MCP server for Zer0
+
+`POST /mcp` (`mcp_server/`) is a read-only MCP endpoint for the Zer0 master agent; see the Readme. Bearer token(s)
+in `CHATBOT0_MCP_TOKEN` (Secret Manager secret of the same name, mounted by the deploy workflow; unset = disabled,
+401). The secret must exist before a deploy mounts it, or the deploy fails. Tests: `test/mcp/`. Zer0 side: register
+chatbot0 with the service URL + `/mcp` and the same token.

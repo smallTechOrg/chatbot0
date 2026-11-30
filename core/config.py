@@ -104,6 +104,10 @@ DEFAULT_DOMAIN = os.getenv("DEFAULT_DOMAIN", "COMMON")
 # new dashboard is live and the zer0 dashboard has been retired.
 LOCK_LEGACY_API = os.getenv("LOCK_LEGACY_API", "false").lower() == "true"
 
+# Bearer token(s) for the read-only MCP endpoint POST /mcp (Zer0 reads leads and prompts through it).
+# Comma-separated to allow rotation. Unset or empty: the endpoint is disabled and answers 401 to everyone.
+CHATBOT0_MCP_TOKEN = os.getenv("CHATBOT0_MCP_TOKEN", "").strip()
+
 # ---------------------------------------------------------------------------
 # Secrets for stored credentials and the admin page
 # ---------------------------------------------------------------------------
