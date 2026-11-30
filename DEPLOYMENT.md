@@ -59,12 +59,18 @@ You can re-run a deploy by hand: Actions → *Deploy to Cloud Run* → *Run work
   | `SLACK_WEBHOOK_URL` | `SLACK_WEBHOOK_URL` |
   | `CHATBOT0_SECRET_KEY` | `CHATBOT0_SECRET_KEY` |
   | `CHATBOT0_ADMIN_PASSWORD` | `CHATBOT0_ADMIN_PASSWORD` |
+  | `CHATBOT0_MCP_TOKEN` | `CHATBOT0_MCP_TOKEN` |
 
   `CHATBOT0_SECRET_KEY` encrypts the WhatsApp tokens stored in the database
   and signs the admin login. **Do not rotate it casually**: stored tokens
   become unreadable and must be re-entered on the admin page.
   `CHATBOT0_ADMIN_PASSWORD` is the one-time setup password for the first admin account (`/login/`, "First-time setup"); read it with
   `gcloud secrets versions access latest --secret CHATBOT0_ADMIN_PASSWORD`.
+
+  `CHATBOT0_MCP_TOKEN` is the bearer token(s) (comma-separated, for rotation) Zer0 sends to `POST /mcp`. Create the
+  secret in each project **before** the first deploy that mounts it (`openssl rand -hex 32 | gcloud secrets create
+  CHATBOT0_MCP_TOKEN --data-file=-`), and grant the runtime service account `secretAccessor`
+  (`scripts/gcp_setup.sh` grants it, once the secret exists). With an empty value the endpoint is off and answers 401.
 
   A new secret version is picked up by the next deploy (or new instance).
 - **Plain settings** (`APP_ENV`, `DB_NAME`, `DASHBOARD_URL`, `SCHEDULER_ENABLED=false`, the job auth

@@ -133,3 +133,22 @@ def upsert_prompt(conn, domain, agent_type, prompt_type, text):
             (domain, agent_type, prompt_type, text),
         )
         return True
+
+
+@with_connection
+def prompt_domains(conn):
+    """Every domain key that has prompts, with how many and when the newest one changed. Read-only."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT domain, COUNT(*), MAX(created_at) FROM prompts GROUP BY domain ORDER BY domain;")
+        return [{"domain": d, "prompt_count": n, "last_updated": t} for d, n, t in cur.fetchall()]
+
+
+@with_connection
+def prompts_of_domain(conn, domain):
+    """All prompts of one domain key (agent_type, type, text, updated_at). Read-only."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT agent_type, type, text, created_at FROM prompts WHERE domain = %s ORDER BY agent_type, type;",
+            (domain,),
+        )
+        return [{"agent_type": a, "type": t, "text": x or "", "updated_at": c} for a, t, x, c in cur.fetchall()]

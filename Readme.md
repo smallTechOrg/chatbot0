@@ -240,6 +240,25 @@ before accounts belong to one enabled `smallTech` tenant.
 - **Legacy endpoints** (`/chat-info*`, `/prompts`, `/prompt`, `/domains*`) stay public until the cutover; set
   `LOCK_LEGACY_API=true` to make them admin-only (see DEPLOYMENT.md).
 
+## MCP server (for Zer0)
+
+`POST /mcp` is a **read-only** MCP server (Streamable HTTP, stateless, JSON responses, no sessions; `GET` is 405)
+so the Zer0 master agent can ask about leads, chat activity and prompt configuration. Code: `mcp_server/`.
+It needs `Authorization: Bearer <token>`, compared in constant time with `CHATBOT0_MCP_TOKEN` (comma-separated
+for rotation). Unset or empty: the endpoint is disabled and answers 401 to everyone. It ignores the login
+session and `LOCK_LEGACY_API`, and never skips the bearer check.
+
+| Tool | Purpose |
+|---|---|
+| `list_recent_leads` | Newest leads first (max 50), by `domain`, `since`, `until`. Personal data: bounded list only. |
+| `count_leads` | Total and per domain, status and day, same filters. No personal data. |
+| `list_prompt_domains` | Domain keys that have prompts, with counts. |
+| `get_domain_prompts` | The prompts (agent type, type, text) of one domain key. |
+
+Tools never write and never call an LLM; API keys and secrets are not exposed. Errors in a tool are `isError`
+results. Try it: `curl -s -X POST $URL/mcp -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json'
+-d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'`. Spec: `tools0/spec/mcp.md`.
+
 ## WhatsApp
 
 chatbot0 also answers on WhatsApp (Meta Cloud API), with the same prompts,
