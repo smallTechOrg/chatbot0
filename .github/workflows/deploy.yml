@@ -248,8 +248,11 @@ jobs:
         run: gcloud run services update-traffic "$SERVICE" --region "$REGION" --to-latest --quiet
 
       - name: Create or update the Cloud Scheduler job
+        env:
+          PUBLIC_BASE_URL: "${{ vars.PUBLIC_BASE_URL }}"
         run: |
-          URL=$(gcloud run services describe "$SERVICE" --region "$REGION" --format='value(status.url)')
+          # The public domain when the environment has one (production: chatbot0.smalltech.in), else the service URL.
+          URL="${PUBLIC_BASE_URL:-$(gcloud run services describe "$SERVICE" --region "$REGION" --format='value(status.url)')}"
           JOB="${SERVICE}-periodic-summary"
           args=(
             --location "$REGION"
@@ -295,8 +298,10 @@ jobs:
           echo "SCHEDULER_STATE=$state" >> "$GITHUB_ENV"
 
       - name: Summary
+        env:
+          PUBLIC_BASE_URL: "${{ vars.PUBLIC_BASE_URL }}"
         run: |
-          URL=$(gcloud run services describe "$SERVICE" --region "$REGION" --format='value(status.url)')
+          URL="${PUBLIC_BASE_URL:-$(gcloud run services describe "$SERVICE" --region "$REGION" --format='value(status.url)')}"
           {
             echo "### Deployed ${SERVICE}"
             echo "- URL: ${URL}"

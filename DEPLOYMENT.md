@@ -428,7 +428,7 @@ it on for an environment (staging first):
    `scripts/gcp_setup.sh` again (it grants the runtime account `secretAccessor`; it skips the secret until it
    exists).
 3. Set the GitHub environment variables and re-run the deploy:
-   `gh variable set CHATBOT0_ZER0_ISSUER --env staging --body https://zer0-870371939888.us-central1.run.app`
+   `gh variable set CHATBOT0_ZER0_ISSUER --env staging --body https://zer0.smalltech.in`
    (no trailing slash). Optional: `CHATBOT0_ZER0_TENANT` (default `smalltech`), `CHATBOT0_ZER0_CLIENT_ID`
    (default `chatbot0`), `CHATBOT0_REQUIRE_IDENTITY` (default `false`; `true` refuses MCP tool calls without a
    valid `X-Zer0-Identity`), `CHATBOT0_LEGACY_LOGIN` (default `false`; `true` lets smallTech staff use passwords
