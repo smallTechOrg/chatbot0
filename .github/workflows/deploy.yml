@@ -17,7 +17,6 @@ concurrency:
 
 permissions:
   contents: read
-  id-token: write # keyless Google Cloud sign-in (Workload Identity Federation)
 
 env:
   PROJECT_ID: ${{ vars.GCP_PROJECT }}
@@ -27,49 +26,16 @@ env:
 
 jobs:
   test:
-    runs-on: ubuntu-24.04   # ubuntu-latest (26.04) has no Python 3.12.10 build
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_PASSWORD: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s --health-timeout 5s --health-retries 10
-    env:
-      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/
-      GROQ_API_KEY: dummy-key-for-tests
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version-file: .python-version
-          cache: pip
-          cache-dependency-path: requirements.txt
-      - run: pip install -r requirements.txt
-      - run: ruff check .
-      - run: ruff format --check .
-      # The frontend is built before pytest: a broken frontend fails before deploy, and the
-      # tests that check the exported pages read frontend/out.
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - name: Frontend checks and build
-        working-directory: frontend
-        run: |
-          npm ci
-          npx tsc --noEmit
-          npm run lint
-          npm test
-          npm run build
-      - run: pytest -q test
+    # The same checks pull requests run (ci.yml): ruff, the frontend build, pytest.
+    uses: ./.github/workflows/test.yml
+    permissions:
+      contents: read
 
   deploy:
     needs: test
+    permissions:
+      contents: read
+      id-token: write # keyless Google Cloud sign-in (Workload Identity Federation)
     runs-on: ubuntu-24.04   # ubuntu-latest (26.04) has no Python 3.12.10 build
     # main deploys with the production GitHub environment, staging with
     # staging. Each holds the variables GCP_PROJECT, APP_ENV and DB_NAME, and the secret DASHBOARD_URL. Google Cloud
