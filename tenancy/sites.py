@@ -94,11 +94,16 @@ def set_prompts(user: dict[str, Any], key: str, data: dict[str, Any]) -> None:
     changes = {kind: data[kind] for kind in PROMPT_TYPES if kind in data}
     if not changes:
         raise SiteError(f"Send at least one of: {', '.join(PROMPT_TYPES)}.", 400)
-    for kind, text in changes.items():
-        if not isinstance(text, str) or not text.strip() or len(text) > MAX_PROMPT:
-            raise SiteError(f"{kind} must be text of 1 to {MAX_PROMPT} characters.", 400)
-    for kind, text in changes.items():
-        upsert_prompt(key, AGENT, kind, text.strip())
+    cleaned = {kind: check_prompt(kind, text) for kind, text in changes.items()}
+    for kind, text in cleaned.items():
+        upsert_prompt(key, AGENT, kind, text)
+
+
+def check_prompt(kind: str, text: Any) -> str:
+    """The text as it would be saved (stripped), or SiteError when it is empty or longer than MAX_PROMPT."""
+    if not isinstance(text, str) or not text.strip() or len(text) > MAX_PROMPT:
+        raise SiteError(f"{kind} must be text of 1 to {MAX_PROMPT} characters.", 400)
+    return text.strip()
 
 
 def set_parent(user: dict[str, Any], key: str, parent_key: Any) -> dict[str, Any]:

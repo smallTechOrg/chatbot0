@@ -133,6 +133,27 @@ def update_chat_info(
         raise
 
 
+@with_connection
+def append_remark(conn, session_id: str, note: str, max_chars: int) -> bool:
+    """Add `note` to the end of a lead's remarks (a blank line between), in one statement so two notes never
+    overwrite each other. False when there is no such lead or the remarks would exceed `max_chars`."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE chat_info
+            SET remarks = CASE WHEN COALESCE(remarks, '') = '' THEN %(note)s
+                               ELSE remarks || E'\\n\\n' || %(note)s END
+            WHERE session_id = %(session)s
+              AND char_length(COALESCE(remarks, '')) + 2 + char_length(%(note)s) <= %(max)s
+            RETURNING 1;
+            """,
+            {"note": note, "session": session_id, "max": max_chars},
+        )
+        updated = cur.fetchone() is not None
+    logger.info("[DATABASE] Note added for session %s: %s", session_id, updated)
+    return updated
+
+
 # -- tenant-scoped reads (the /api/leads* endpoints) ------------------------------------------------------
 
 

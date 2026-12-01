@@ -96,7 +96,7 @@ Watch: the Groq org hit its daily token limit (429 TPD) during smoke tests; set 
 
 ## MCP server for Zer0
 
-`POST /mcp` (`mcp_server/`) is a read-only MCP endpoint for the Zer0 master agent; see the Readme. Bearer token(s)
+`POST /mcp` (`mcp_server/`) is the MCP endpoint for the Zer0 master agent (reads, and since SMA-111 a few confirmed writes); see the Readme. Bearer token(s)
 in `CHATBOT0_MCP_TOKEN` (Secret Manager secret of the same name, mounted by the deploy workflow; unset = disabled,
 401). The secret must exist before a deploy mounts it, or the deploy fails. Tests: `test/mcp/`. Zer0 side: register
 chatbot0 with the service URL + `/mcp` and the same token.
@@ -107,6 +107,19 @@ result (`mcp_server/links.py`). Decisions: the link base is `PUBLIC_BASE_URL`, e
 `/dashboard/sites/` shows only the signed-in user's own sites; a lead links to `/dashboard/?lead=<session_id>`,
 which the dashboard does not read yet (it opens the list). No source-page filter and no "top questions": neither
 is stored or cheaply derivable. Remarks and `chat_info.metadata` are never returned. See the Readme.
+
+Write tools (SMA-111): `set_lead_status`, `add_lead_note`, `update_prompt` (no readOnlyHint: Zer0 confirms in
+Slack first), plus the read steps `preview_prompt_change` and `prepare_sales0_handover`. Decisions:
+- They call the dashboard's services (`leads.service.update_lead` / new `add_note`, `tenancy.sites.get_prompts` /
+  `set_prompts` / new `check_prompt`) with an all-tenants scope (`ZER0_SCOPE`), as the reads see every tenant.
+- Notes are appended atomically in SQL (`leads.repository.append_remark`), stamped `[date, via Zer0, <name>]`;
+  the dashboard still edits the whole remarks field. Remarks are still never returned by a tool.
+- Only `company` and `intro-message` are editable over MCP (not `base-prompt`, the persona). The preview's
+  `base_hash` (sha256 of the current text, 16 hex) is required by `update_prompt`, so a change made after the
+  preview is never overwritten blindly. An inherited prompt gets an own copy on that site only.
+- sales0: chatbot0 had no way to reach sales0, so no cross-service call was built. `prepare_sales0_handover`
+  returns the prospect payload and Zer0 can call sales0 with it. chatbot0 does not capture a company: null.
+- Audit: one `[MCP-AUDIT]` log line per write attempt (sub, tenant, asker_slack_id, ids, outcome).
 
 ## Zer0 identity (contract v1)
 

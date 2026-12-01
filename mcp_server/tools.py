@@ -1,16 +1,26 @@
-"""The MCP tools: read-only, bounded, no LLM calls. Each handler takes the arguments dict, returns a JSON-able dict."""
+"""The MCP tools: bounded, no LLM calls. Each handler takes the arguments dict (and, for tools marked `identity`,
+the verified Zer0 identity claims) and returns a JSON-able dict.
+
+Most tools only read. The write tools (`write`: True; no readOnlyHint, so Zer0 asks the person to confirm first)
+go through the same services as the dashboard: leads.service for leads, tenancy.sites for prompts.
+"""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import difflib
+import hashlib
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
+from auth import zer0
 from chat.prompt_store import prompt_domains, prompts_of_domain
 from core.config import status_type
+from core.errors import ServiceError
 from leads import repository
+from leads import service as leads_service
 from mcp_server import links
+from tenancy import sites
 from tenancy.repository import domain_key_tenants
 
 MAX_LEADS = 50
@@ -23,6 +33,12 @@ MAX_TRANSCRIPT_MESSAGES = 200
 MAX_ACTIVITY_DOMAINS = 50
 STATUSES = tuple(s.value for s in status_type)
 ROLES = {"human": "visitor", "ai": "assistant"}
+EDITABLE_PROMPTS = ("company", "intro-message")  # of tenancy.sites.PROMPT_TYPES: company info and intro message
+MAX_NOTE = 2000
+MAX_DIFF_CHARS = 8000
+# The MCP server sees every tenant (as the read tools do); the Zer0 role check in routes.py is the gate. The
+# dashboard services take a user: this one reaches every lead and website, like a chatbot0 admin.
+ZER0_SCOPE = {"is_admin": True, "tenant_id": None}
 
 
 class ToolError(Exception):
@@ -115,16 +131,25 @@ def count_leads(args: dict[str, Any]) -> dict[str, Any]:
     return {**counts, "domain_urls": _domain_urls(counts["by_domain"])}
 
 
-def get_lead_conversation(args: dict[str, Any]) -> dict[str, Any]:
+def _session_id(args: dict[str, Any]) -> str:
     session_id = _text(args, "session_id", required=True)
-    budget = _int(args, "max_chars", DEFAULT_TRANSCRIPT_CHARS, 200, MAX_TRANSCRIPT_CHARS)
     try:
-        session_id = str(UUID(session_id))
+        return str(UUID(session_id))
     except ValueError:
         raise ToolError("'session_id' must be the session_id of a lead, from list_recent_leads.") from None
+
+
+def _find_lead(session_id: str) -> dict[str, Any]:
     row = repository.find_lead(session_id)
     if row is None:
         raise ToolError(f"No lead with session_id '{session_id}'. Use list_recent_leads for the valid ids.")
+    return row
+
+
+def get_lead_conversation(args: dict[str, Any]) -> dict[str, Any]:
+    session_id = _session_id(args)
+    budget = _int(args, "max_chars", DEFAULT_TRANSCRIPT_CHARS, 200, MAX_TRANSCRIPT_CHARS)
+    row = _find_lead(session_id)
     total, stored = repository.transcript(session_id, MAX_TRANSCRIPT_MESSAGES)
     messages, truncated = [], total > len(stored)
     for message in stored:
@@ -215,6 +240,159 @@ def get_domain_prompts(args: dict[str, Any]) -> dict[str, Any]:
         budget = max(budget, 0)
     result = {"domain": domain, "prompts": prompts, "truncated": truncated}
     return _linked(result, url=_domain_urls([domain]).get(domain))
+
+
+# ---------------------------------------------------------------- writes and the steps before them
+
+
+def _service(call, *args):
+    """Run a dashboard service call; its safe message becomes the tool's error."""
+    try:
+        return call(*args)
+    except ServiceError as e:
+        raise ToolError(e.message) from None
+
+
+def set_lead_status(args: dict[str, Any]) -> dict[str, Any]:
+    session_id = _session_id(args)
+    status = _status(args)
+    if status is None:
+        raise ToolError(f"'status' is required: one of {', '.join(STATUSES)}.")
+    before = _find_lead(session_id)["status"]
+    _service(leads_service.update_lead, ZER0_SCOPE, session_id, {"status": status})
+    result = {
+        "session_id": session_id,
+        "changed": before != status,
+        "status_before": before,
+        "status": status,
+        "message": f"Lead status changed from {before} to {status}." if before != status else f"Already {status}.",
+    }
+    return _linked(result, url=links.lead_url(session_id))
+
+
+def add_lead_note(args: dict[str, Any], identity: dict[str, Any]) -> dict[str, Any]:
+    session_id = _session_id(args)
+    note = args.get("note")
+    if not isinstance(note, str) or not note.strip():
+        raise ToolError("'note' is required: the text to add to the lead's remarks.")
+    if len(note) > MAX_NOTE:
+        raise ToolError(f"'note' must be at most {MAX_NOTE} characters.")
+    _find_lead(session_id)
+    who = identity.get("name") or identity.get("email") or "Zer0"
+    stamped = f"[{datetime.now(UTC).date().isoformat()}, via Zer0, {who}] {note.strip()}"
+    _service(leads_service.add_note, ZER0_SCOPE, session_id, stamped)
+    result = {
+        "session_id": session_id,
+        "note_added": stamped,
+        "message": "Note added to the end of the lead's remarks (earlier remarks are kept).",
+    }
+    return _linked(result, url=links.lead_url(session_id))
+
+
+def prepare_sales0_handover(args: dict[str, Any]) -> dict[str, Any]:
+    session_id = _session_id(args)
+    row = _find_lead(session_id)
+    lead_url = links.lead_url(session_id)
+    handover = {
+        "name": row["name"] or None,
+        "email": row["email"] or None,
+        "phone": row["mobile_number"] or None,
+        "company": None,  # chatbot0 does not capture the company
+        "country": row["country"] or None,
+        "notes": row["summary"][:SUMMARY_CHARS] or None,
+        "source": _linked(
+            {
+                "system": "chatbot0",
+                "session_id": session_id,
+                "domain": row["domain"],
+                "channel": row["channel"],
+                "created_at": _iso(row["time"]),
+            },
+            url=lead_url,
+        ),
+    }
+    return {
+        "delivered": False,
+        "has_contact": bool(handover["email"] or handover["phone"]),
+        "handover": handover,
+        "message": "chatbot0 has no connection to sales0, so nothing was sent. Pass `handover` to sales0 to "
+        "create the prospect.",
+    }
+
+
+def _prompt_change(args: dict[str, Any]) -> dict[str, Any]:
+    """The checked arguments of a prompt change and the prompt as it is now (resolved through the parents)."""
+    domain = _text(args, "domain", required=True)
+    kind = _text(args, "prompt", required=True)
+    if kind not in EDITABLE_PROMPTS:
+        raise ToolError(f"'prompt' must be one of {', '.join(EDITABLE_PROMPTS)}.")
+    text = _service(sites.check_prompt, kind, args.get("text"))
+    current = _service(sites.get_prompts, ZER0_SCOPE, domain)[kind]
+    before = current["text"]
+    diff = "\n".join(difflib.unified_diff(before.splitlines(), text.splitlines(), "before", "after", lineterm="", n=2))
+    return {
+        "domain": domain,
+        "prompt": kind,
+        "text": text,
+        "before": before,
+        "inherited": not current["own"],
+        "changed": before != text,
+        "base_hash": hashlib.sha256(before.encode()).hexdigest()[:16],
+        "diff": diff[:MAX_DIFF_CHARS],
+        "diff_truncated": len(diff) > MAX_DIFF_CHARS,
+    }
+
+
+def _prompt_result(change: dict[str, Any], **extra: Any) -> dict[str, Any]:
+    domain = change["domain"]
+    result = {
+        "domain": domain,
+        "prompt": change["prompt"],
+        "changed": change["changed"],
+        "inherited_before": change["inherited"],
+        "chars_before": len(change["before"]),
+        "chars_after": len(change["text"]),
+        "diff": change["diff"],
+        "diff_truncated": change["diff_truncated"],
+        **extra,
+    }
+    return _linked(result, url=_domain_urls([domain]).get(domain))
+
+
+def preview_prompt_change(args: dict[str, Any], identity: dict[str, Any]) -> dict[str, Any]:
+    change = _prompt_change(args)
+    can_apply = zer0_has_role(identity, "admin")
+    if not change["changed"]:
+        message = "The new text is the same as the current one: nothing would change."
+    elif change["inherited"]:
+        message = (
+            "This site has no own text yet: it uses its parent's. Saving gives this site its own text; the "
+            "parent and other sites are not changed."
+        )
+    else:
+        message = "Saving replaces this site's own text."
+    if not can_apply:
+        message += " Only a chatbot0 admin can save prompt changes."
+    return _prompt_result(change, base_hash=change["base_hash"], you_can_apply=can_apply, message=message)
+
+
+def update_prompt(args: dict[str, Any], identity: dict[str, Any]) -> dict[str, Any]:
+    expected = _text(args, "base_hash", required=True)
+    change = _prompt_change(args)
+    if expected != change["base_hash"]:
+        raise ToolError(
+            "The prompt changed since the preview. Run preview_prompt_change again and confirm the new diff."
+        )
+    if change["changed"]:
+        _service(sites.set_prompts, ZER0_SCOPE, change["domain"], {change["prompt"]: change["text"]})
+        message = f"Saved the {change['prompt']} prompt of {change['domain']}. The chatbot uses it from the next reply."
+    else:
+        message = "The new text is the same as the current one: nothing was saved."
+    return _prompt_result(change, message=message)
+
+
+def zer0_has_role(identity: dict[str, Any], needed: str) -> bool:
+    return zer0.has_role(identity.get("roles"), needed)
 
 
 _FILTER_PROPS = {
@@ -357,25 +535,177 @@ TOOLS: dict[str, dict[str, Any]] = {
 }
 
 
+_SESSION_PROP = {"session_id": {"type": "string", "description": "The lead's session_id, from list_recent_leads."}}
+_ASKER_PROP = {
+    "asker_slack_id": {
+        "type": "string",
+        "description": "Slack user id of the person who asked (filled in by Zer0; recorded in the audit log).",
+    }
+}
+_PROMPT_PROPS = {
+    "domain": {"type": "string", "description": "Domain key of the website, from list_prompt_domains."},
+    "prompt": {
+        "type": "string",
+        "enum": list(EDITABLE_PROMPTS),
+        "description": "Which prompt: `company` (the facts about the company the chatbot uses) or "
+        "`intro-message` (the first message the widget shows).",
+    },
+    "text": {
+        "type": "string",
+        "maxLength": sites.MAX_PROMPT,
+        "description": f"The whole new text (it replaces the old one; 1 to {sites.MAX_PROMPT} characters).",
+    },
+}
+_WRITE = (
+    " This CHANGES data in chatbot0: call it only after the person confirmed this exact change. The result says "
+    "what changed and has `url`, an admin link to check it (left out when none is available)."
+)
+
+TOOLS.update(
+    {
+        "set_lead_status": {
+            "description": _WHEN
+            + "Change the status of one website lead (the status staff set on the leads dashboard: "
+            f"{', '.join(STATUSES)}). Get the session_id from list_recent_leads." + _WRITE,
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    **_SESSION_PROP,
+                    "status": {"type": "string", "enum": list(STATUSES), "description": "The new status."},
+                    **_ASKER_PROP,
+                },
+                "required": ["session_id", "status"],
+                "additionalProperties": False,
+            },
+            "handler": set_lead_status,
+            "min_role": "editor",
+            "write": True,
+            "audit_ids": ("session_id", "status"),
+            "why": "changes a lead",
+        },
+        "add_lead_note": {
+            "description": _WHEN
+            + "Add a note to one website lead: it goes at the end of the lead's remarks on the leads dashboard, "
+            "stamped with the date and who asked; earlier remarks are kept. Get the session_id from "
+            f"list_recent_leads. At most {MAX_NOTE} characters." + _WRITE,
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    **_SESSION_PROP,
+                    "note": {"type": "string", "maxLength": MAX_NOTE, "description": "The note to add."},
+                    **_ASKER_PROP,
+                },
+                "required": ["session_id", "note"],
+                "additionalProperties": False,
+            },
+            "handler": add_lead_note,
+            "min_role": "editor",
+            "write": True,
+            "identity": True,
+            "audit_ids": ("session_id",),
+            "why": "changes a lead",
+        },
+        "prepare_sales0_handover": {
+            "description": _WHEN
+            + "Prepare a website lead for handing over to sales0 as a new prospect. chatbot0 has no connection to "
+            "sales0, so this sends nothing and changes nothing: it returns `handover` (name, email, phone, "
+            "company (always null: chatbot0 does not capture it), country, the conversation summary as notes, and "
+            "`source` with the chatbot0 session_id, domain and admin link). Give `handover` to sales0's tool for "
+            "creating a prospect. `has_contact` is false when the lead left no email or phone. Personal data: "
+            "one lead per call.",
+            "inputSchema": {
+                "type": "object",
+                "properties": dict(_SESSION_PROP),
+                "required": ["session_id"],
+                "additionalProperties": False,
+            },
+            "handler": prepare_sales0_handover,
+            "min_role": "editor",
+        },
+        "preview_prompt_change": {
+            "description": _WHEN
+            + "Step 1 of changing a site's chatbot prompt (company info or intro message): shows what would "
+            "change, changes nothing. Returns the unified `diff` (before -> after), the sizes, whether the site "
+            "now inherits the text from a parent site (`inherited_before`), `base_hash` (pass it to "
+            "update_prompt) and `you_can_apply` (only chatbot0 admins can save). Show the diff to the person; "
+            "if they confirm, call update_prompt with the same domain, prompt, text and the base_hash. `url` is an "
+            "admin link to the site's account on the chatbot0 admin page (left out when none is available).",
+            "inputSchema": {
+                "type": "object",
+                "properties": dict(_PROMPT_PROPS),
+                "required": ["domain", "prompt", "text"],
+                "additionalProperties": False,
+            },
+            "handler": preview_prompt_change,
+            "min_role": "viewer",
+            "identity": True,
+        },
+        "update_prompt": {
+            "description": _WHEN
+            + "Step 2 of changing a site's chatbot prompt: saves the new company info or intro message for that "
+            "site only (its parent and other sites keep theirs), with the same size limit as the dashboard. Call "
+            "preview_prompt_change first and pass its `base_hash`: if the prompt changed since, nothing is saved. "
+            "Needs the chatbot0 admin role. The result has the diff that was applied." + _WRITE,
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    **_PROMPT_PROPS,
+                    "base_hash": {"type": "string", "description": "`base_hash` from preview_prompt_change."},
+                    **_ASKER_PROP,
+                },
+                "required": ["domain", "prompt", "text", "base_hash"],
+                "additionalProperties": False,
+            },
+            "handler": update_prompt,
+            "min_role": "admin",
+            "write": True,
+            "identity": True,
+            "audit_ids": ("domain", "prompt"),
+            "why": "changes what a website's chatbot says",
+        },
+    }
+)
+
+
 def tool_list() -> list[dict[str, Any]]:
+    """Read tools carry readOnlyHint; write tools carry none, so Zer0 asks the person to confirm before calling."""
     return [
         {
             "name": name,
             "description": t["description"],
             "inputSchema": t["inputSchema"],
-            "annotations": {"readOnlyHint": True},
+            **({} if t.get("write") else {"annotations": {"readOnlyHint": True}}),
         }
         for name, t in TOOLS.items()
     ]
 
 
-def find_tool(name: str) -> Callable[[dict[str, Any]], dict[str, Any]] | None:
-    tool = TOOLS.get(name)
-    return tool["handler"] if tool else None
+def exists(name: str) -> bool:
+    return name in TOOLS
+
+
+def is_write(name: str) -> bool:
+    return bool(TOOLS.get(name, {}).get("write"))
+
+
+def audit_ids(name: str) -> tuple[str, ...]:
+    """The arguments of a write tool that name what it changes (ids only), for the audit log."""
+    return TOOLS.get(name, {}).get("audit_ids", ())
+
+
+def why(name: str) -> str:
+    """What a tool does that needs its role, for the refusal."""
+    return TOOLS.get(name, {}).get("why", "returns personal data (website leads' contact details and conversations)")
+
+
+def run(name: str, arguments: dict[str, Any], identity: dict[str, Any]) -> dict[str, Any]:
+    tool = TOOLS[name]
+    return tool["handler"](arguments, identity) if tool.get("identity") else tool["handler"](arguments)
 
 
 def min_role(name: str) -> str:
     """The Zer0 role a caller needs for a tool: viewer for numbers and configuration, editor for personal data
-    (lead lists and transcripts). Unknown tools need admin (they are refused as unknown anyway)."""
+    (lead lists and transcripts) and lead changes, admin for prompt changes. Unknown tools need admin (they are
+    refused as unknown anyway)."""
     tool = TOOLS.get(name)
     return tool["min_role"] if tool else "admin"

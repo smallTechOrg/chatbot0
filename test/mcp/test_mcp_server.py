@@ -104,7 +104,7 @@ def test_ping_unknown_method_and_batches(client):
     assert client.post("/mcp", json=[{"jsonrpc": "2.0", "id": 1, "method": "ping"}], headers=AUTH).status_code == 400
 
 
-def test_tools_list_declares_read_only_tools_with_schemas(client):
+def test_tools_list_declares_tools_with_schemas(client):
     tools = rpc(client, "tools/list").get_json()["result"]["tools"]
     assert {t["name"] for t in tools} == {
         "list_recent_leads",
@@ -113,9 +113,16 @@ def test_tools_list_declares_read_only_tools_with_schemas(client):
         "get_chat_activity",
         "list_prompt_domains",
         "get_domain_prompts",
+        "prepare_sales0_handover",
+        "preview_prompt_change",
+        "set_lead_status",
+        "add_lead_note",
+        "update_prompt",
     }
+    writes = {"set_lead_status", "add_lead_note", "update_prompt"}  # test_mcp_writes.py covers them
     for tool in tools:
-        assert tool["annotations"] == {"readOnlyHint": True}
+        if tool["name"] not in writes:
+            assert tool["annotations"] == {"readOnlyHint": True}
         assert tool["inputSchema"]["type"] == "object"
         assert tool["description"]
         assert "admin link" in tool["description"]
