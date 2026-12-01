@@ -72,6 +72,11 @@ You can re-run a deploy by hand: Actions → *Deploy to Cloud Run* → *Run work
   CHATBOT0_MCP_TOKEN --data-file=-`), and grant the runtime service account `secretAccessor`
   (`scripts/gcp_setup.sh` grants it, once the secret exists). With an empty value the endpoint is off and answers 401.
 
+  The admin links in MCP results use the scheme and host of `DASHBOARD_URL` (path and query are dropped) with the
+  routes `/dashboard/` and `/admin/`, so they are right only when `DASHBOARD_URL` points at the chatbot0 host
+  (`https://chatbot0.smalltech.in/dashboard/`, see "Slack links" below). While it still points at the zer0 host,
+  set `PUBLIC_BASE_URL` (the deploy does not set it today), which wins.
+
   A new secret version is picked up by the next deploy (or new instance).
 - **Plain settings** (`APP_ENV`, `DB_NAME`, `DASHBOARD_URL`, `SCHEDULER_ENABLED=false`, the job auth
   settings, `GROQ_MODEL_NAME`, ...) are written by the *Write service

@@ -100,3 +100,10 @@ Watch: the Groq org hit its daily token limit (429 TPD) during smoke tests; set 
 in `CHATBOT0_MCP_TOKEN` (Secret Manager secret of the same name, mounted by the deploy workflow; unset = disabled,
 401). The secret must exist before a deploy mounts it, or the deploy fails. Tests: `test/mcp/`. Zer0 side: register
 chatbot0 with the service URL + `/mcp` and the same token.
+
+Richer reads (SMA-110): `get_lead_conversation`, `get_chat_activity`, a `status` filter, and admin links in every
+result (`mcp_server/links.py`). Decisions: the link base is `PUBLIC_BASE_URL`, else only the scheme and host of
+`DASHBOARD_URL` (the old value has a secret in `?h=`); a domain links to `/admin/#tenant-<id>` because
+`/dashboard/sites/` shows only the signed-in user's own sites; a lead links to `/dashboard/?lead=<session_id>`,
+which the dashboard does not read yet (it opens the list). No source-page filter and no "top questions": neither
+is stored or cheaply derivable. Remarks and `chat_info.metadata` are never returned. See the Readme.
