@@ -14,6 +14,7 @@ from .slack_settings import slack_bp
 from .swagger import swaggerui_blueprint
 from .whatsapp import whatsapp_bp
 from .whatsapp_connections import connections_bp
+from .zer0_login import zer0_login_bp
 
 
 def register_blueprints(app):
@@ -31,3 +32,4 @@ def register_blueprints(app):
     app.register_blueprint(admin_api_bp)
     app.register_blueprint(ai_provider_bp)
     app.register_blueprint(connections_bp)
+    app.register_blueprint(zer0_login_bp)

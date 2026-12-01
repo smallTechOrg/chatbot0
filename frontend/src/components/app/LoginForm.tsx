@@ -5,12 +5,16 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { ApiError, auth } from "@/lib/api";
 import { MIN_PASSWORD_LENGTH } from "@/lib/signup";
+import { zer0ErrorMessage } from "@/lib/zer0";
 import AuthCard from "./AuthCard";
-import { alertError, btnPrimary, input, label, link } from "./classes";
+import { alertError, btnPrimary, btnSecondary, input, label, link } from "./classes";
 
 type Mode = "login" | "setup";
 
-/** Sign in, or (while no admin exists yet) the one-time first-admin setup. */
+/**
+ * Sign in, or (while no admin exists yet) the one-time first-admin setup. When the server has Zer0 sign-in on,
+ * smallTech staff use "Sign in with Google (smallTech staff)"; customers keep email + password.
+ */
 export default function LoginForm() {
   const router = useRouter();
   const [mode, setMode] = useState<Mode>("login");
@@ -20,9 +24,17 @@ export default function LoginForm() {
   const [setupPassword, setSetupPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [zer0Url, setZer0Url] = useState<string | null>(null);
 
   useEffect(() => {
-    auth.status().then((s) => setNeedsSetup(s.needs_bootstrap), () => setNeedsSetup(false));
+    auth.status().then(
+      (s) => {
+        setNeedsSetup(s.needs_bootstrap);
+        setZer0Url(s.zer0_login && s.zer0_login_url ? s.zer0_login_url : null);
+      },
+      () => setNeedsSetup(false),
+    );
+    setError(zer0ErrorMessage(window.location.search));
   }, []);
 
   const submit = async (e: React.FormEvent) => {
@@ -42,6 +54,14 @@ export default function LoginForm() {
   const setup = mode === "setup";
   return (
     <AuthCard title={setup ? "First-time setup" : "Sign in"}>
+      {zer0Url && !setup && (
+        <div className="mb-6 space-y-2">
+          <a href={zer0Url} className={`${btnSecondary} w-full`}>
+            Sign in with Google (smallTech staff)
+          </a>
+          <p className="text-xs text-muted">Customers: sign in with your email and password below.</p>
+        </div>
+      )}
       <form onSubmit={submit} className="space-y-4">
         {setup && (
           <div>

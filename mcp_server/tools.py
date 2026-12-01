@@ -260,6 +260,7 @@ TOOLS: dict[str, dict[str, Any]] = {
             "additionalProperties": False,
         },
         "handler": list_recent_leads,
+        "min_role": "editor",
     },
     "count_leads": {
         "description": _WHEN
@@ -273,6 +274,7 @@ TOOLS: dict[str, dict[str, Any]] = {
             "additionalProperties": False,
         },
         "handler": count_leads,
+        "min_role": "viewer",
     },
     "get_lead_conversation": {
         "description": _WHEN
@@ -300,6 +302,7 @@ TOOLS: dict[str, dict[str, Any]] = {
             "additionalProperties": False,
         },
         "handler": get_lead_conversation,
+        "min_role": "editor",
     },
     "get_chat_activity": {
         "description": _WHEN
@@ -315,6 +318,7 @@ TOOLS: dict[str, dict[str, Any]] = {
         "link to its account on the chatbot0 admin page (left out when none is available).",
         "inputSchema": {"type": "object", "properties": dict(_FILTER_PROPS), "additionalProperties": False},
         "handler": get_chat_activity,
+        "min_role": "viewer",
     },
     "list_prompt_domains": {
         "description": _WHEN
@@ -324,6 +328,7 @@ TOOLS: dict[str, dict[str, Any]] = {
         "has no account).",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "handler": list_prompt_domains,
+        "min_role": "viewer",
     },
     "get_domain_prompts": {
         "description": _WHEN
@@ -347,6 +352,7 @@ TOOLS: dict[str, dict[str, Any]] = {
             "additionalProperties": False,
         },
         "handler": get_domain_prompts,
+        "min_role": "viewer",
     },
 }
 
@@ -366,3 +372,10 @@ def tool_list() -> list[dict[str, Any]]:
 def find_tool(name: str) -> Callable[[dict[str, Any]], dict[str, Any]] | None:
     tool = TOOLS.get(name)
     return tool["handler"] if tool else None
+
+
+def min_role(name: str) -> str:
+    """The Zer0 role a caller needs for a tool: viewer for numbers and configuration, editor for personal data
+    (lead lists and transcripts). Unknown tools need admin (they are refused as unknown anyway)."""
+    tool = TOOLS.get(name)
+    return tool["min_role"] if tool else "admin"

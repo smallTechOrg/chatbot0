@@ -10,7 +10,7 @@ from core.db_pool import with_connection
 
 User = dict[str, Any]
 
-_USER_COLUMNS = "id, tenant_id, email, password_hash, is_admin, session_version, created_at, last_login_at"
+_USER_COLUMNS = "id, tenant_id, email, password_hash, is_admin, session_version, created_at, last_login_at, zer0_sub"
 # Held while the first admin is created, so two bootstraps cannot both succeed.
 _BOOTSTRAP_LOCK = 7_205_001
 
@@ -27,6 +27,30 @@ def find_user(conn, user_id: int) -> User | None:
     with conn.cursor(row_factory=dict_row) as cur:
         cur.execute(f"SELECT {_USER_COLUMNS} FROM users WHERE id = %s", (user_id,))
         return cur.fetchone()
+
+
+@with_connection
+def find_user_by_zer0_sub(conn, sub: str) -> User | None:
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(f"SELECT {_USER_COLUMNS} FROM users WHERE zer0_sub = %s", (sub,))
+        return cur.fetchone()
+
+
+@with_connection
+def set_zer0_staff(conn, user_id: int, sub: str, is_admin: bool) -> User | None:
+    """Link the user to a Zer0 `sub` and set admin from the Zer0 role. A change of admin signs the user out of
+    every other session (the session version goes up). None when the sub is linked to another user."""
+    try:
+        with conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(
+                "UPDATE users SET zer0_sub = %s, is_admin = %s, last_login_at = NOW(), "
+                "session_version = session_version + CASE WHEN is_admin <> %s THEN 1 ELSE 0 END "
+                f"WHERE id = %s RETURNING {_USER_COLUMNS}",
+                (sub, is_admin, is_admin, user_id),
+            )
+            return cur.fetchone()
+    except UniqueViolation:
+        return None
 
 
 @with_connection

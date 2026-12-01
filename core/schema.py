@@ -265,6 +265,9 @@ def ensure_tenancy_tables_exist(sync_connection):
                 last_login_at TIMESTAMPTZ
             );
             CREATE UNIQUE INDEX IF NOT EXISTS users_email_lower ON users (lower(email));
+            -- The Zer0 user id (`sub`) of a smallTech staff user who signs in with Zer0; NULL for password-only users.
+            ALTER TABLE users ADD COLUMN IF NOT EXISTS zer0_sub TEXT;
+            CREATE UNIQUE INDEX IF NOT EXISTS users_zer0_sub ON users (zer0_sub) WHERE zer0_sub IS NOT NULL;
             CREATE TABLE IF NOT EXISTS user_tokens (
                 token_hash TEXT PRIMARY KEY,
                 user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,

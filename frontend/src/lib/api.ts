@@ -150,7 +150,11 @@ interface Signed {
 }
 
 export const auth = {
-  status: () => request<{ needs_bootstrap: boolean }>("/api/auth/status", { public: true }),
+  /** zer0_login: staff sign in through Zer0 at zer0_login_url (a full-page navigation, not fetch). */
+  status: () =>
+    request<{ needs_bootstrap: boolean; zer0_login?: boolean; zer0_login_url?: string | null }>("/api/auth/status", {
+      public: true,
+    }),
   /** The signed-in user, or null when there is no session. */
   async me(): Promise<Me | null> {
     try {
