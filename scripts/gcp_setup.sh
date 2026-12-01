@@ -21,7 +21,11 @@ RUNTIME_SA="zero-sales-agent-run@${PROJECT_ID}.iam.gserviceaccount.com"
 SCHEDULER_SA="zero-scheduler@${PROJECT_ID}.iam.gserviceaccount.com"
 # CHATBOT0_SECRET_KEY encrypts stored WhatsApp tokens and signs the admin
 # login; CHATBOT0_ADMIN_PASSWORD is the /chatbot0/admin/ password.
-SECRETS=(GROQ_API_KEY POSTGRES_URL SLACK_WEBHOOK_URL CHATBOT0_SECRET_KEY CHATBOT0_ADMIN_PASSWORD)
+# CHATBOT0_ZER0_CLIENT_SECRET is chatbot0's OIDC client secret at Zer0 (staff sign-in). It is optional: the
+# deploy mounts it only when the CHATBOT0_ZER0_ISSUER variable is set, and this script skips it until it exists.
+SECRETS=(GROQ_API_KEY POSTGRES_URL SLACK_WEBHOOK_URL CHATBOT0_SECRET_KEY CHATBOT0_ADMIN_PASSWORD CHATBOT0_MCP_TOKEN
+  CHATBOT0_ZER0_CLIENT_SECRET)
+OPTIONAL_SECRETS=" CHATBOT0_ZER0_CLIENT_SECRET "
 
 gcloud config set project "$PROJECT_ID" >/dev/null
 
@@ -65,6 +69,10 @@ create_sa "$SCHEDULER_SA" "Zer0 sales agent (Cloud Scheduler invoker)"
 
 echo "== Runtime account reads the app secrets"
 for secret in "${SECRETS[@]}"; do
+  if [[ "$OPTIONAL_SECRETS" == *" $secret "* ]] && ! gcloud secrets describe "$secret" >/dev/null 2>&1; then
+    echo "   (skipped $secret: not created yet; create it, then run this again)"
+    continue
+  fi
   gcloud secrets add-iam-policy-binding "$secret" \
     --member "serviceAccount:${RUNTIME_SA}" \
     --role roles/secretmanager.secretAccessor >/dev/null

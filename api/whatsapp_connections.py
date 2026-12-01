@@ -1,4 +1,4 @@
-"""WhatsApp connections for signed-in users: /api/whatsapp/connections (list, add), /<id> (show, change, test)."""
+"""WhatsApp connections for signed-in users: /api/whatsapp/connections and /<id> (show, change, test, outreach)."""
 
 from flask import Blueprint, jsonify, request
 
@@ -74,3 +74,24 @@ def check_connection(connection_id: str):
 @login_required
 def test_connection(connection_id: str):
     return jsonify({"success": True, "result": management.send_test(current_user(), connection_id, _body())})
+
+
+@connections_bp.get("/<connection_id>/templates")
+@guarded
+@login_required
+def list_templates(connection_id: str):
+    return jsonify({"templates": management.templates(current_user(), connection_id)})
+
+
+@connections_bp.post("/<connection_id>/send-template")
+@guarded
+@login_required
+def send_template(connection_id: str):
+    return jsonify({"success": True, "result": management.send_template(current_user(), connection_id, _body())})
+
+
+@connections_bp.get("/<connection_id>/outbound")
+@guarded
+@login_required
+def list_outbound(connection_id: str):
+    return jsonify({"outbound": management.outbound(current_user(), connection_id)})

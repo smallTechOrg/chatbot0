@@ -11,9 +11,9 @@ from typing import Any
 
 from core.errors import ServiceError
 from tenancy import repository as tenants
-from whatsapp import repository
-from whatsapp.client import check_number, send_text
-from whatsapp.input import PHONE_NUMBER_ID, RECIPIENT, SEND_HINTS, clean, clean_id
+from whatsapp import outreach, repository
+from whatsapp.client import TOKEN_ERROR_CODES, check_number, discover_waba, send_text
+from whatsapp.input import PHONE_NUMBER_ID, RECIPIENT, SEND_HINTS, WABA_ID, clean, clean_id
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +60,21 @@ def domain_keys(user: dict[str, Any]) -> list[str]:
     return tenants.domain_keys(None if user["is_admin"] else user["tenant_id"])
 
 
+def _find_waba(connection_id: str, phone_number_id: str, token: str) -> str | None:
+    """The saved WhatsApp Business Account id; looked up from the token when none is saved yet. Never fails a check."""
+    current = repository.get_connection(connection_id)
+    if current and current.get("waba_id"):
+        return current["waba_id"]
+    try:
+        found = discover_waba(phone_number_id, token)
+    except Exception:
+        logger.warning(f"[WHATSAPP] connection {connection_id} account id lookup failed")
+        return None
+    if found:
+        repository.set_waba_id(connection_id, found)
+    return found
+
+
 def _check(connection_id: str, phone_number_id: str, token: str) -> dict[str, Any]:
     """Ask the Graph API whether the token works for this number and record the answer."""
     result = check_number(phone_number_id, token)
@@ -70,8 +85,10 @@ def _check(connection_id: str, phone_number_id: str, token: str) -> dict[str, An
         repository.mark_checked(
             connection_id, data.get("display_phone_number"), data.get("verified_name"), name_status, number_status
         )
+        waba_id = _find_waba(connection_id, phone_number_id, token)
         return {
             "ok": True,
+            "waba_id": waba_id,
             "display_number": data.get("display_phone_number"),
             "verified_name": data.get("verified_name"),
             "name_status": name_status,
@@ -117,8 +134,11 @@ def update_credentials(user: dict[str, Any], connection_id: str, data: dict[str,
     token = clean(data["access_token"]) if isinstance(data.get("access_token"), str) else ""
     secret = clean(data["app_secret"]) if isinstance(data.get("app_secret"), str) else ""
     domain_key = clean(data["domain_key"]) if isinstance(data.get("domain_key"), str) else ""
-    if not (token or secret or domain_key):
+    waba_id = clean_id(data["waba_id"]) if isinstance(data.get("waba_id"), str) else ""
+    if not (token or secret or domain_key or waba_id):
         raise WhatsAppError("Nothing to change.", 400)
+    if waba_id and not WABA_ID.match(waba_id):
+        raise WhatsAppError("The WhatsApp Business Account ID is the long number from WhatsApp Manager.", 400)
     keys = _owned_keys(user)
     if domain_key and keys is not None and domain_key not in keys:
         raise WhatsAppError("That website does not belong to your account.", 403)
@@ -126,6 +146,9 @@ def update_credentials(user: dict[str, Any], connection_id: str, data: dict[str,
         repository.update_credentials(connection_id, token or None, secret or None, domain_key or None)
     except repository.DomainNotFound:
         raise WhatsAppError(f"No domain with key {domain_key}.", 404) from None
+    if waba_id:
+        repository.set_waba_id(connection_id, waba_id)
+        outreach.clear_cache()
     if not token:
         return None
     full = repository.get_connection_with_credentials(connection_id)
@@ -154,3 +177,40 @@ def send_test(user: dict[str, Any], connection_id: str, data: dict[str, Any]) ->
     if result.token_problem:
         repository.mark_error(connection_id, result.error or "send failed", needs_attention=True)
     return {"ok": False, "error": result.error, "hint": SEND_HINTS.get(result.code, "")}
+
+
+def _outreach_connection(user: dict[str, Any], connection_id: str) -> dict[str, Any]:
+    """The connection with credentials, for a user who may send from it: an admin, or an enabled tenant's own."""
+    _require_active(user)
+    get_connection(user, connection_id)
+    return repository.get_connection_with_credentials(connection_id)
+
+
+def templates(user: dict[str, Any], connection_id: str) -> list[dict[str, Any]]:
+    return outreach.list_templates(_outreach_connection(user, connection_id))
+
+
+def send_template(user: dict[str, Any], connection_id: str, data: dict[str, Any]) -> dict[str, Any]:
+    connection = _outreach_connection(user, connection_id)
+    name, language = data.get("template"), data.get("language")
+    if not (isinstance(name, str) and name and isinstance(language, str) and language):
+        raise WhatsAppError("Choose a template.", 400)
+    result = outreach.send_template(
+        connection,
+        str(data.get("to") or ""),
+        name,
+        language,
+        data.get("body_params"),
+        data.get("header_params"),
+    )
+    if not result["ok"]:
+        if result.get("code") in TOKEN_ERROR_CODES:
+            repository.mark_error(connection_id, result["error"], needs_attention=True)
+        return {"ok": False, "error": result["error"], "hint": SEND_HINTS.get(result.get("code"), "")}
+    return result
+
+
+def outbound(user: dict[str, Any], connection_id: str) -> list[dict[str, Any]]:
+    _require_active(user)
+    get_connection(user, connection_id)
+    return repository.list_outbound(connection_id, 20)

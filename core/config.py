@@ -104,6 +104,30 @@ DEFAULT_DOMAIN = os.getenv("DEFAULT_DOMAIN", "COMMON")
 # new dashboard is live and the zer0 dashboard has been retired.
 LOCK_LEGACY_API = os.getenv("LOCK_LEGACY_API", "false").lower() == "true"
 
+# Bearer token(s) for the read-only MCP endpoint POST /mcp (Zer0 reads leads, transcripts, chat activity and
+# prompts through it).
+# Comma-separated to allow rotation. Unset or empty: the endpoint is disabled and answers 401 to everyone.
+CHATBOT0_MCP_TOKEN = os.getenv("CHATBOT0_MCP_TOKEN", "").strip()
+
+# ---------------------------------------------------------------------------
+# Zer0 identity (auth/zer0.py; the contract is "Zer0 identity contract v1")
+# ---------------------------------------------------------------------------
+# Zer0's public base URL (the token issuer `iss`, no trailing slash). Unset: no Zer0 identity at all; MCP calls
+# work as before on the bearer token alone, and /login/ has only email + password.
+CHATBOT0_ZER0_ISSUER = os.getenv("CHATBOT0_ZER0_ISSUER", "").strip().rstrip("/")
+# The Zer0 tenant this deployment serves. Tokens for any other tenant are refused.
+CHATBOT0_ZER0_TENANT = os.getenv("CHATBOT0_ZER0_TENANT", "smalltech").strip()
+# chatbot0's OIDC client at Zer0 (client_secret_basic). With the issuer, tenant, id and secret all set, /login/
+# offers "Sign in with Google (smallTech staff)", and Zer0 is the only sign-in for smallTech staff.
+CHATBOT0_ZER0_CLIENT_ID = os.getenv("CHATBOT0_ZER0_CLIENT_ID", "chatbot0").strip()
+CHATBOT0_ZER0_CLIENT_SECRET = os.getenv("CHATBOT0_ZER0_CLIENT_SECRET", "").strip()
+# Rollout switch for MCP: true refuses every tool call without a valid X-Zer0-Identity header. False (default):
+# a call without the header works as before (logged as "no identity"); a call with one is always checked.
+CHATBOT0_REQUIRE_IDENTITY = os.getenv("CHATBOT0_REQUIRE_IDENTITY", "false").lower() == "true"
+# Break-glass: while Zer0 sign-in is on, smallTech staff (users of the smallTech tenant) may still sign in with
+# email + password only when this is true. Customer accounts always keep email + password.
+CHATBOT0_LEGACY_LOGIN = os.getenv("CHATBOT0_LEGACY_LOGIN", "false").lower() == "true"
+
 # ---------------------------------------------------------------------------
 # Secrets for stored credentials and the admin page
 # ---------------------------------------------------------------------------
@@ -125,6 +149,8 @@ WHATSAPP_GRAPH_VERSION = os.getenv("WHATSAPP_GRAPH_VERSION", "v25.0").strip()
 WHATSAPP_TIMEOUT = float(os.getenv("WHATSAPP_TIMEOUT", "10"))
 # Public base URL shown for webhook URLs on the admin page. Unset: the URL the
 # page was requested on.
+# Also the base of the admin links in MCP results (mcp_server/links.py); unset
+# there: the scheme and host of DASHBOARD_URL.
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/")
 
 # ---------------------------------------------------------------------------

@@ -96,3 +96,58 @@ def check_number(phone_number_id: str, token: str) -> GraphResult:
     proves the token works for it. Meta leaves out fields it has no value for.
     """
     return _call("GET", phone_number_id, token, params={"fields": CHECK_FIELDS})
+
+
+TEMPLATE_FIELDS = "name,status,category,language,components"
+
+
+def list_templates(waba_id: str, token: str) -> GraphResult:
+    """The message templates of a WhatsApp Business Account (first 200)."""
+    return _call("GET", f"{waba_id}/message_templates", token, params={"fields": TEMPLATE_FIELDS, "limit": 200})
+
+
+def send_template(
+    phone_number_id: str, token: str, to: str, name: str, language: str, components: list[dict]
+) -> GraphResult:
+    """Send an approved template. *components* carry the header and body parameters."""
+    template: dict = {"name": name, "language": {"code": language}}
+    if components:
+        template["components"] = components
+    return _call(
+        "POST",
+        f"{phone_number_id}/messages",
+        token,
+        json={
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": to,
+            "type": "template",
+            "template": template,
+        },
+    )
+
+
+def discover_waba(phone_number_id: str, token: str) -> str | None:
+    """
+    Find the WhatsApp Business Account that owns *phone_number_id*, from the token alone.
+
+    GET /debug_token?input_token=<token> lists, under granular_scopes, the ids of the accounts the token may use for
+    the whatsapp_business_management permission. When there are several candidates, the one whose phone numbers
+    include this number is chosen. None when Meta does not say (a token without that permission, or a system-user
+    token with full asset control, which carries no target_ids): the user then enters the id by hand.
+    """
+    result = _call("GET", "debug_token", token, params={"input_token": token})
+    if not result.ok:
+        return None
+    scopes = ((result.data or {}).get("data") or {}).get("granular_scopes") or []
+    candidates: list[str] = []
+    for scope in scopes:
+        if scope.get("scope") == "whatsapp_business_management":
+            candidates += [str(t) for t in scope.get("target_ids") or []]
+    if len(candidates) == 1:
+        return candidates[0]
+    for waba_id in candidates[:5]:
+        owned = _call("GET", f"{waba_id}/phone_numbers", token, params={"fields": "id", "limit": 100})
+        if owned.ok and any(str(p.get("id")) == phone_number_id for p in (owned.data or {}).get("data") or []):
+            return waba_id
+    return None

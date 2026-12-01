@@ -14,6 +14,7 @@ from core import crypto
 from core.config import APP_ENV, CHATBOT0_SECRET_KEY, DEBUG, PORT, SCHEDULER_ENABLED, WERKZEUG_RUN_MAIN
 from core.logging import configure_logging
 from core.schema import init_db
+from mcp_server.routes import mcp_bp
 from summary.scheduler import start_scheduler, stop_scheduler
 from web import register_frontend
 
@@ -50,6 +51,8 @@ def create_app() -> Flask:
 
     # -- Existing blueprints (health, chat, prompts, legacy swagger UI) --------
     register_blueprints(flask_app)
+    # Read-only MCP endpoint for Zer0: its own bearer-token check, no session or CSRF.
+    flask_app.register_blueprint(mcp_bp)
 
     # -- Sessions ---------------------------------------------------------------
     # The login cookie is signed with a key derived from CHATBOT0_SECRET_KEY.

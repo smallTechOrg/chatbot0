@@ -158,8 +158,15 @@ jobs:
           APP_ENV: "${APP_ENV}"
           DB_NAME: "${DB_NAME}"
           DASHBOARD_URL: "${DASHBOARD_URL}"
+          PUBLIC_BASE_URL: "${{ vars.PUBLIC_BASE_URL }}"
           SCHEDULER_ENABLED: "false"
           LOCK_LEGACY_API: "${{ vars.LOCK_LEGACY_API || 'false' }}"
+          # Zer0 identity (auth/zer0.py). Unset CHATBOT0_ZER0_ISSUER: off, nothing changes.
+          CHATBOT0_ZER0_ISSUER: "${{ vars.CHATBOT0_ZER0_ISSUER }}"
+          CHATBOT0_ZER0_TENANT: "${{ vars.CHATBOT0_ZER0_TENANT || 'smalltech' }}"
+          CHATBOT0_ZER0_CLIENT_ID: "${{ vars.CHATBOT0_ZER0_CLIENT_ID || 'chatbot0' }}"
+          CHATBOT0_REQUIRE_IDENTITY: "${{ vars.CHATBOT0_REQUIRE_IDENTITY || 'false' }}"
+          CHATBOT0_LEGACY_LOGIN: "${{ vars.CHATBOT0_LEGACY_LOGIN || 'false' }}"
           JOBS_OIDC_AUDIENCE: "${JOBS_AUDIENCE}"
           JOBS_ALLOWED_INVOKERS: "${SCHEDULER_SA}"
           # Groq rate limits are per model. Production answers with gpt-oss-120b and falls back to
@@ -174,7 +181,15 @@ jobs:
           cat "$RUNNER_TEMP/env.yaml"
 
       - name: Deploy to Cloud Run (no traffic yet)
+        env:
+          ZER0_ISSUER: ${{ vars.CHATBOT0_ZER0_ISSUER }}
         run: |
+          secrets="GROQ_API_KEY=GROQ_API_KEY:latest,DATABASE_URL=POSTGRES_URL:latest,SLACK_WEBHOOK_URL=SLACK_WEBHOOK_URL:latest,CHATBOT0_SECRET_KEY=CHATBOT0_SECRET_KEY:latest,CHATBOT0_ADMIN_PASSWORD=CHATBOT0_ADMIN_PASSWORD:latest,CHATBOT0_MCP_TOKEN=CHATBOT0_MCP_TOKEN:latest"
+          # Zer0 staff sign-in: the client secret is mounted only once Zer0 is configured, so a project without
+          # the secret still deploys. Create the secret before setting CHATBOT0_ZER0_ISSUER.
+          if [ -n "$ZER0_ISSUER" ]; then
+            secrets="${secrets},CHATBOT0_ZER0_CLIENT_SECRET=CHATBOT0_ZER0_CLIENT_SECRET:latest"
+          fi
           args=(
             --image "$IMAGE"
             --region "$REGION"
@@ -189,8 +204,8 @@ jobs:
             --min-instances "$MIN_INSTANCES"
             --max-instances "$MAX_INSTANCES"
             --env-vars-file "$RUNNER_TEMP/env.yaml"
-            --set-secrets "GROQ_API_KEY=GROQ_API_KEY:latest,DATABASE_URL=POSTGRES_URL:latest,SLACK_WEBHOOK_URL=SLACK_WEBHOOK_URL:latest,CHATBOT0_SECRET_KEY=CHATBOT0_SECRET_KEY:latest,CHATBOT0_ADMIN_PASSWORD=CHATBOT0_ADMIN_PASSWORD:latest"
-            --labels "app=zero-sales-agent,env=${APP_ENV},commit=${GITHUB_SHA::12}"
+            --set-secrets "$secrets"
+            --update-labels "product=zero-sales-agent,app=zero-sales-agent,env=${APP_ENV},commit=${GITHUB_SHA::12}"
             --quiet
           )
           # Reach the database's private IP through Direct VPC egress. Only

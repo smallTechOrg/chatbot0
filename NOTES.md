@@ -93,3 +93,43 @@ Watch: the Groq org hit its daily token limit (429 TPD) during smoke tests; set 
 - **Prompt fallback was one level only** (own, then the direct parent). Now walks the whole chain with a cycle guard (PR for C); the README documents the rule.
 - **Existing enabled tenants other than smallTech are now on the Free plan (200 conversations a month).** Check /admin/ after the plan deploy.
 - **The README is `Readme.md` in git.** `git add README.md` on macOS (case-insensitive) staged nothing, so PR #107 shipped without its README section; it went out in a follow-up docs PR. Lesson: check `git status` shows the file in the commit before pushing.
+
+## MCP server for Zer0
+
+`POST /mcp` (`mcp_server/`) is a read-only MCP endpoint for the Zer0 master agent; see the Readme. Bearer token(s)
+in `CHATBOT0_MCP_TOKEN` (Secret Manager secret of the same name, mounted by the deploy workflow; unset = disabled,
+401). The secret must exist before a deploy mounts it, or the deploy fails. Tests: `test/mcp/`. Zer0 side: register
+chatbot0 with the service URL + `/mcp` and the same token.
+
+Richer reads (SMA-110): `get_lead_conversation`, `get_chat_activity`, a `status` filter, and admin links in every
+result (`mcp_server/links.py`). Decisions: the link base is `PUBLIC_BASE_URL`, else only the scheme and host of
+`DASHBOARD_URL` (the old value has a secret in `?h=`); a domain links to `/admin/#tenant-<id>` because
+`/dashboard/sites/` shows only the signed-in user's own sites; a lead links to `/dashboard/?lead=<session_id>`,
+which the dashboard does not read yet (it opens the list). No source-page filter and no "top questions": neither
+is stored or cheaply derivable. Remarks and `chat_info.metadata` are never returned. See the Readme.
+
+## Zer0 identity (contract v1)
+
+Branch `feature/zer0-identity` (from main). chatbot0 implements the agent side of "Zer0 identity contract v1":
+section A (`X-Zer0-Identity` on `/mcp`) and section B (OIDC code + PKCE web sign-in). Decisions:
+
+- **Staff vs customers.** chatbot0's customers (website owners) are not smallTech staff. Zer0 sign-in is for
+  staff only and maps to the smallTech tenant: Zer0 admin -> `is_admin`; editor -> non-admin smallTech user
+  (smallTech's own sites and their leads); viewer -> no web session (the dashboard is all leads = personal data;
+  MCP keeps personal data at editor+ too, so a viewer uses counts through Zer0). A read-only web mode was not
+  built: it would show leads to viewers. Customers keep email + password; they may move to Zer0 tenants when Zer0
+  is multi-tenant for customers.
+- While Zer0 sign-in is on, smallTech-tenant users cannot sign in with a password, and the shared-password
+  first-admin setup is off; `CHATBOT0_LEGACY_LOGIN=true` is the break-glass. Customer passwords are untouched.
+- A Zer0 sign-in finds the user by `users.zer0_sub` (new column, unique), else by email in the smallTech tenant
+  (linking it), else creates one without a password. It never touches a customer account with the same email.
+  The admin flag follows the Zer0 role on each sign-in; a change bumps the session version.
+- MCP: viewer+ for counts, activity and prompts; editor+ for `list_recent_leads` and `get_lead_conversation`.
+  `typ` must be `zer0-identity`, so an ID token (also `aud` = chatbot0) cannot pass as an MCP identity, and an ID
+  token must not carry that `typ`. Lifetimes are enforced (300 s / 600 s). Forced JWKS refetches (unknown kid)
+  are at most every 10 s.
+- New dependency: PyJWT (RS256 via the existing `cryptography`). Tests run against a fake Zer0 (RSA keys,
+  discovery, JWKS and token endpoint on 127.0.0.1) in `test/conftest.py`.
+- Not verified against the real Zer0 (built in parallel): the exact discovery document, the token endpoint's
+  error shapes and client_secret_basic encoding of special characters in the secret.
+

@@ -240,6 +240,82 @@ before accounts belong to one enabled `smallTech` tenant.
 - **Legacy endpoints** (`/chat-info*`, `/prompts`, `/prompt`, `/domains*`) stay public until the cutover; set
   `LOCK_LEGACY_API=true` to make them admin-only (see DEPLOYMENT.md).
 
+### smallTech staff sign in with Zer0; customers keep email + password
+
+Customers (website owners, each in their own tenant) are not smallTech staff: they keep chatbot0's email +
+password login. smallTech staff (the Zer0 tenant `smalltech`) sign in through **Zer0**, smallTech's identity hub
+("Zer0 identity contract v1"): when `CHATBOT0_ZER0_ISSUER`, `CHATBOT0_ZER0_CLIENT_ID`,
+`CHATBOT0_ZER0_CLIENT_SECRET` and `CHATBOT0_ZER0_TENANT` are set, `/login/` shows **"Sign in with Google
+(smallTech staff)"** above the customer form. It is OIDC authorization code + PKCE (S256) with `state` and
+`nonce` (`GET /auth/zer0/login` -> Zer0 -> `GET /auth/zer0/callback`, code exchange with client_secret_basic,
+RS256 ID token verified against Zer0's JWKS: `iss`, `aud` = client id, `exp` with 60 s skew, `nonce`, `tenant`,
+`email_verified`). Then chatbot0 starts its **own** session (same cookie, CSRF token and session version as a
+password sign-in). Code: `auth/zer0.py` (tokens and keys), `auth/staff.py` (who gets what), `api/zer0_login.py`.
+
+| Zer0 role for chatbot0 | chatbot0 account (smallTech tenant, found by Zer0 `sub`, else email, else created) |
+|---|---|
+| `admin` | admin (`is_admin`): every tenant, `/admin/` |
+| `editor` | staff, not admin: the dashboard of smallTech's own websites, their leads, statuses and remarks |
+| `viewer` | no web sign-in: the dashboard is a list of leads (personal data), which needs editor, as on MCP |
+| none | refused ("Ask a Zer0 admin") |
+
+The role is set again on every sign-in; a change of admin ends the user's other sessions. A Zer0 sign-in never
+takes over a customer account with the same email (refused), nor an account linked to another Zer0 user. While
+Zer0 sign-in is on, smallTech-tenant users cannot use the password login or the shared-password first-admin setup
+(the first admin is whoever Zer0 makes chatbot0 admin); `CHATBOT0_LEGACY_LOGIN=true` is the break-glass that
+allows staff passwords again. Logout ends chatbot0's session only (Zer0's own `/logout` signs out everywhere).
+Register the redirect URI `<PUBLIC_BASE_URL>/auth/zer0/callback` in Zer0 (base: `PUBLIC_BASE_URL`, else the
+scheme and host of `DASHBOARD_URL`), e.g. `https://chatbot0.smalltech.in/auth/zer0/callback`. Later, when Zer0
+is multi-tenant for customers, customer accounts may move to Zer0 tenants too.
+
+## MCP server (for Zer0)
+
+`POST /mcp` is a **read-only** MCP server (Streamable HTTP, stateless, JSON responses, no sessions; `GET` is 405)
+so the Zer0 master agent can ask about leads, chat activity and prompt configuration. Code: `mcp_server/`.
+It needs `Authorization: Bearer <token>`, compared in constant time with `CHATBOT0_MCP_TOKEN` (comma-separated
+for rotation). Unset or empty: the endpoint is disabled and answers 401 to everyone. It ignores the login
+session and `LOCK_LEGACY_API`, and never skips the bearer check.
+
+| Tool | Purpose |
+|---|---|
+| `list_recent_leads` | Newest leads first (max 50), by `domain`, `status`, `since`, `until`. Personal data: bounded list only. |
+| `count_leads` | Total and per domain, status and day, same filters. No personal data. |
+| `get_lead_conversation` | One lead's stored transcript by `session_id`: lead details, stored summary, message count, messages oldest first (as the dashboard shows them), cut at `max_chars` (default 6000, max 30000) and 200 messages. Personal data. |
+| `get_chat_activity` | Per domain and in total, for conversations started in `since`..`until`: conversations, messages, visitor messages, leads with a stored email or phone, conversion rate. At most 50 domains. No personal data. |
+| `list_prompt_domains` | Domain keys that have prompts, with counts. |
+| `get_domain_prompts` | The prompts (agent type, type, text) of one domain key. |
+
+**Who is asking (Zer0 identity).** Zer0 also sends `X-Zer0-Identity: <JWT>` (RS256; keys from
+`CHATBOT0_ZER0_ISSUER`'s discovery and JWKS, cached for an hour and fetched again once on an unknown `kid`; `iss`,
+`aud` = `chatbot0`, `exp`/`iat` with 60 s skew, `typ` = `zer0-identity`, at most 300 s, `tenant` =
+`CHATBOT0_ZER0_TENANT`). `count_leads`, `get_chat_activity`, `list_prompt_domains` and `get_domain_prompts` need
+the chatbot0 role `viewer` or higher; `list_recent_leads` and `get_lead_conversation` (personal data) need
+`editor`. A refusal is an `isError` tool result with a plain reason. A call without the header works as before
+(logged "no identity") unless `CHATBOT0_REQUIRE_IDENTITY=true`; a call with a header is always checked. The log
+has `sub`, tenant, tool and decision, never the token. `initialize`, `ping` and `tools/list` need only the bearer.
+
+Tools never write and never call an LLM; API keys and secrets are not exposed. Errors in a tool are `isError`
+results. Try it: `curl -s -X POST $URL/mcp -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json'
+-d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'`. Spec: `tools0/spec/mcp.md`.
+
+**Admin links.** Every lead carries `url` (`<base>/dashboard/?lead=<session_id>`, the leads dashboard) and
+`domain_url`; every domain carries a link to the account that owns its key (`<base>/admin/#tenant-<id>`, as `url`,
+or in `domain_urls` for `count_leads`). `<base>` is `PUBLIC_BASE_URL`, else the scheme and host of `DASHBOARD_URL`
+(its path and query are dropped: an old value carries a secret in `?h=`). A link is left out when neither gives a
+base URL, and a domain link also when no account owns the key. The dashboard does not read `?lead=` yet: the link
+opens the lead list, and the lead's row opens the conversation. `/admin/` is for admins.
+
+**What the data does not hold.** A conversation is a `chat_info` row whose visitor wrote at least once, dated by
+`chat_info.created_at`. Widget opens without a message, page views and the page a chat started on are not stored,
+so there is no source-page filter and the conversion rate is "conversations with a stored email or phone /
+conversations" (WhatsApp chats always have a phone number). "Top questions" would need an LLM or text clustering,
+so it is not offered. Leads hidden on the dashboard (`is_active = false`) are left out everywhere.
+
+**Privacy.** Leads and transcripts are personal data. Lists are bounded and newest first (50 leads); a transcript
+is one lead per call, capped in characters and messages; the count and activity tools return numbers only. Staff
+remarks and the capture `metadata` (which holds the visitor's raw message) are never returned, nor are sessions
+that are not leads. Nothing a tool returns is logged.
+
 ## WhatsApp
 
 chatbot0 also answers on WhatsApp (Meta Cloud API), with the same prompts,
@@ -256,6 +332,19 @@ writes first.
 Code: `whatsapp/` (client, formatting, repository, service),
 `api/whatsapp.py` (webhook), `whatsapp/management.py` and `api/whatsapp_connections.py` (the
 connection APIs behind the dashboard's WhatsApp page).
+
+### Template outreach
+
+Outside the 24-hour window only an approved message template may be sent. `whatsapp.outreach.send_template(connection,
+to_wa_id, template_name, language, body_params, header_params=None)` sends one, records it in `whatsapp_outbound`
+(Meta's delivery statuses from the webhook update the row), makes the lead row and adds the rendered text to the chat
+history, so the bot has the context when the person replies. The dashboard's "Send a template" panel is a manual test
+send to one number; automation can call the same function later. Templates are read from Meta
+(`GET /{waba_id}/message_templates`), cached in memory for 60 seconds and never stored. Only APPROVED templates with
+numbered text placeholders (no media header, no variable button link) can be sent. The WhatsApp Business Account ID
+(`waba_id`) is found from the token with `GET /debug_token` (`granular_scopes` of `whatsapp_business_management`) when
+a connection is created or checked, and can be entered by hand. APIs: `GET .../<id>/templates`,
+`POST .../<id>/send-template`, `GET .../<id>/outbound`; admins for any connection, enabled tenants for their own.
 
 ## Test Flask APIs 
 
