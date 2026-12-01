@@ -158,6 +158,7 @@ jobs:
           APP_ENV: "${APP_ENV}"
           DB_NAME: "${DB_NAME}"
           DASHBOARD_URL: "${DASHBOARD_URL}"
+          PUBLIC_BASE_URL: "${{ vars.PUBLIC_BASE_URL }}"
           SCHEDULER_ENABLED: "false"
           LOCK_LEGACY_API: "${{ vars.LOCK_LEGACY_API || 'false' }}"
           JOBS_OIDC_AUDIENCE: "${JOBS_AUDIENCE}"
