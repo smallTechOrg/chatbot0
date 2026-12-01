@@ -60,6 +60,7 @@ You can re-run a deploy by hand: Actions → *Deploy to Cloud Run* → *Run work
   | `CHATBOT0_SECRET_KEY` | `CHATBOT0_SECRET_KEY` |
   | `CHATBOT0_ADMIN_PASSWORD` | `CHATBOT0_ADMIN_PASSWORD` |
   | `CHATBOT0_MCP_TOKEN` | `CHATBOT0_MCP_TOKEN` |
+  | `CHATBOT0_ZER0_CLIENT_SECRET` | `CHATBOT0_ZER0_CLIENT_SECRET` (only when `CHATBOT0_ZER0_ISSUER` is set) |
 
   `CHATBOT0_SECRET_KEY` encrypts the WhatsApp tokens stored in the database
   and signs the admin login. **Do not rotate it casually**: stored tokens
@@ -413,6 +414,30 @@ signs the user out everywhere.
 4. `gh variable set LOCK_LEGACY_API --env production --body true`, then re-run the deploy. The old public
    endpoints (`/chat-info*`, `/prompts`, `/prompt`, `/domains*`) then need an admin session (401/403);
    `/chat`, `/history`, the webhooks and `/jobs/*` are unaffected. Set it back to `false` to undo.
+
+## Zer0 identity (staff sign-in and MCP identity)
+
+Off until `CHATBOT0_ZER0_ISSUER` is set; with it unset the deploy and the app behave exactly as before. To turn
+it on for an environment (staging first):
+
+1. In Zer0, register the OIDC client `chatbot0` with the redirect URI `<PUBLIC_BASE_URL>/auth/zer0/callback`
+   (production: `https://chatbot0.smalltech.in/auth/zer0/callback`; staging: `<staging URL>/auth/zer0/callback`)
+   and give smallTech staff their chatbot0 roles (admin, editor; viewer has no web access).
+2. Store the client secret **before** the variable below, or the deploy fails mounting it:
+   `printf %s "$SECRET" | gcloud secrets create CHATBOT0_ZER0_CLIENT_SECRET --data-file=-`, then run
+   `scripts/gcp_setup.sh` again (it grants the runtime account `secretAccessor`; it skips the secret until it
+   exists).
+3. Set the GitHub environment variables and re-run the deploy:
+   `gh variable set CHATBOT0_ZER0_ISSUER --env staging --body https://zer0-870371939888.us-central1.run.app`
+   (no trailing slash). Optional: `CHATBOT0_ZER0_TENANT` (default `smalltech`), `CHATBOT0_ZER0_CLIENT_ID`
+   (default `chatbot0`), `CHATBOT0_REQUIRE_IDENTITY` (default `false`; `true` refuses MCP tool calls without a
+   valid `X-Zer0-Identity`), `CHATBOT0_LEGACY_LOGIN` (default `false`; `true` lets smallTech staff use passwords
+   again, break-glass). Set `PUBLIC_BASE_URL` so the redirect URI matches what Zer0 has registered.
+4. Check: `/login/` shows "Sign in with Google (smallTech staff)"; a staff sign-in lands on `/admin/` (Zer0 admin)
+   or `/dashboard/` (editor). Customer accounts still sign in with email + password.
+
+Rollback: unset `CHATBOT0_ZER0_ISSUER` and re-run the deploy (staff passwords work again), or set
+`CHATBOT0_LEGACY_LOGIN=true` to keep both.
 
 ## WhatsApp
 

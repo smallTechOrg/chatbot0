@@ -136,3 +136,183 @@ def _fresh_ai_settings_cache():
     ai_settings.invalidate()
     yield
     ai_settings.invalidate()
+
+
+# ---------------------------------------------------------------- a fake Zer0 issuer (identity contract v1)
+
+import base64  # noqa: E402
+import hashlib  # noqa: E402
+import json  # noqa: E402
+import threading  # noqa: E402
+import time  # noqa: E402
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # noqa: E402
+from urllib.parse import parse_qs  # noqa: E402
+
+FAKE_CLIENT_SECRET = "test-client-secret"
+
+
+def _rsa_key():
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    return rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
+class FakeZer0:
+    """Zer0 on 127.0.0.1: discovery, JWKS and a token endpoint (client_secret_basic, PKCE S256, one-time codes).
+
+    Keys: "k1" is published; "k2" is published only after publish("k2"); signing with rogue=True uses a key Zer0
+    never published, under kid k1 (a bad signature). The test plays Zer0's /authorize step itself: it reads the
+    redirect chatbot0 sent and registers a code with add_code().
+    """
+
+    def __init__(self):
+        self.keys = {"k1": _rsa_key(), "k2": _rsa_key()}
+        self.rogue = _rsa_key()
+        self.published = {"k1"}
+        self.jwks_fetches = 0
+        self.codes: dict[str, dict] = {}
+        self.token_requests: list[dict] = []
+        self.token_status: int | None = None  # force an error answer from the token endpoint
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _send(self, status, body):
+                data = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                if self.path == "/.well-known/openid-configuration":
+                    self._send(200, fake.discovery())
+                elif self.path == "/.well-known/jwks.json":
+                    fake.jwks_fetches += 1
+                    self._send(200, fake.jwks())
+                else:
+                    self._send(404, {})
+
+            def do_POST(self):
+                if self.path != "/token":
+                    return self._send(404, {})
+                length = int(self.headers.get("Content-Length", "0"))
+                form = {k: v[0] for k, v in parse_qs(self.rfile.read(length).decode()).items()}
+                fake.token_requests.append({"form": form, "authorization": self.headers.get("Authorization", "")})
+                status, body = fake.exchange(form, self.headers.get("Authorization", ""))
+                self._send(status, body)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def discovery(self):
+        return {
+            "issuer": self.url,
+            "authorization_endpoint": f"{self.url}/authorize",
+            "token_endpoint": f"{self.url}/token",
+            "jwks_uri": f"{self.url}/.well-known/jwks.json",
+        }
+
+    def jwks(self):
+        from jwt.algorithms import RSAAlgorithm
+
+        keys = []
+        for kid in sorted(self.published):
+            jwk = json.loads(RSAAlgorithm.to_jwk(self.keys[kid].public_key()))
+            keys.append({**jwk, "kid": kid, "use": "sig", "alg": "RS256"})
+        return {"keys": keys}
+
+    def publish(self, kid):
+        self.published.add(kid)
+
+    def mint(self, kid="k1", rogue=False, lifetime=120, iat=None, drop=(), **claims):
+        """A signed token. Defaults: an MCP identity for chatbot0 in smalltech with the viewer role."""
+        import jwt
+
+        now = int(time.time()) if iat is None else iat
+        body = {
+            "iss": self.url,
+            "aud": "chatbot0",
+            "sub": "u_test",
+            "email": "ann@zer0-test.invalid",
+            "name": "Ann",
+            "tenant": "smalltech",
+            "roles": ["viewer"],
+            "typ": "zer0-identity",
+            "iat": now,
+            "exp": now + lifetime,
+            "jti": uuid.uuid4().hex,
+            **claims,
+        }
+        for name in drop:
+            body.pop(name, None)
+        key = self.rogue if rogue else self.keys[kid]
+        return jwt.encode(body, key, algorithm="RS256", headers={"kid": kid})
+
+    def id_token(self, nonce, **claims):
+        """An ID token as the token endpoint returns it (no typ, aud = client id, nonce, verified email)."""
+        fields = {"nonce": nonce, "email_verified": True, "roles": ["admin"], "lifetime": 600, **claims}
+        return self.mint(drop=() if "typ" in claims else ("typ",), **fields)
+
+    def add_code(self, authorize_params, **claims):
+        """Zer0's /authorize: a one-time code bound to the client's challenge and redirect URI."""
+        code = uuid.uuid4().hex
+        self.codes[code] = {
+            "challenge": authorize_params["code_challenge"],
+            "redirect_uri": authorize_params["redirect_uri"],
+            "id_token": self.id_token(authorize_params["nonce"], **claims),
+        }
+        return code
+
+    def exchange(self, form, authorization):
+        if self.token_status:
+            return self.token_status, {"error": "server_error"}
+        expected = "Basic " + base64.b64encode(f"chatbot0:{FAKE_CLIENT_SECRET}".encode()).decode()
+        if authorization != expected:
+            return 401, {"error": "invalid_client"}
+        grant = self.codes.pop(form.get("code", ""), None)
+        if form.get("grant_type") != "authorization_code" or grant is None:
+            return 400, {"error": "invalid_grant"}
+        verifier = form.get("code_verifier", "")
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        if challenge != grant["challenge"] or form.get("redirect_uri") != grant["redirect_uri"]:
+            return 400, {"error": "invalid_grant"}
+        return 200, {"id_token": grant["id_token"], "token_type": "Bearer"}
+
+
+@pytest.fixture(scope="session")
+def _fake_zer0_server():
+    server = FakeZer0()
+    yield server
+    server.close()
+
+
+@pytest.fixture
+def fake_zer0(_fake_zer0_server, monkeypatch):
+    """The fake Zer0, configured as chatbot0's issuer (tenant smalltech, client chatbot0), with fresh caches."""
+    from auth import zer0
+    from core import config
+
+    server = _fake_zer0_server
+    server.published = {"k1"}
+    server.jwks_fetches = 0
+    server.codes.clear()
+    server.token_requests.clear()
+    server.token_status = None
+    monkeypatch.setattr(config, "CHATBOT0_ZER0_ISSUER", server.url)
+    monkeypatch.setattr(config, "CHATBOT0_ZER0_TENANT", "smalltech")
+    monkeypatch.setattr(config, "CHATBOT0_ZER0_CLIENT_ID", "chatbot0")
+    monkeypatch.setattr(config, "CHATBOT0_ZER0_CLIENT_SECRET", FAKE_CLIENT_SECRET)
+    monkeypatch.setattr(config, "CHATBOT0_REQUIRE_IDENTITY", False)
+    monkeypatch.setattr(config, "CHATBOT0_LEGACY_LOGIN", False)
+    zer0.reset_cache()
+    yield server
+    zer0.reset_cache()

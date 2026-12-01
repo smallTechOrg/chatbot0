@@ -49,6 +49,25 @@ describe("LoginForm", () => {
     expect(replace).not.toHaveBeenCalled();
   });
 
+  it("offers the staff sign-in with Zer0 only when the server has it on", async () => {
+    const { unmount } = render(<LoginForm />);
+    await waitFor(() => expect(auth.status).toHaveBeenCalled());
+    expect(screen.queryByText("Sign in with Google (smallTech staff)")).toBeNull();
+    unmount();
+    vi.mocked(auth.status).mockResolvedValue({ needs_bootstrap: false, zer0_login: true, zer0_login_url: "/auth/zer0/login" });
+    render(<LoginForm />);
+    const button = await screen.findByText("Sign in with Google (smallTech staff)");
+    expect(button.getAttribute("href")).toBe("/auth/zer0/login");
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeTruthy(); // customers keep email + password
+  });
+
+  it("explains a failed Zer0 sign-in from the query string", async () => {
+    window.history.replaceState(null, "", "/login/?zer0_error=no_access");
+    render(<LoginForm />);
+    expect((await screen.findByRole("alert")).textContent).toContain("Ask a Zer0 admin");
+    window.history.replaceState(null, "", "/login/");
+  });
+
   it("offers first-time setup only while the server says it is needed", async () => {
     const { unmount } = render(<LoginForm />);
     await waitFor(() => expect(auth.status).toHaveBeenCalled());

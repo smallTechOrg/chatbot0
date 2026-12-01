@@ -210,9 +210,9 @@ def test_a_tampered_cookie_is_not_a_session(client, user):
 
 
 def test_status_says_when_bootstrap_is_needed(client, user):
-    assert client.get("/api/auth/status").get_json() == {"needs_bootstrap": True}  # a non-admin user is not an admin
+    assert client.get("/api/auth/status").get_json()["needs_bootstrap"] is True  # a non-admin user is not an admin
     repository.create_user(user["tenant_id"], "root@example.com", generate_password_hash(PASSWORD), is_admin=True)
-    assert client.get("/api/auth/status").get_json() == {"needs_bootstrap": False}
+    assert client.get("/api/auth/status").get_json()["needs_bootstrap"] is False
 
 
 def body(**changes):
@@ -224,7 +224,7 @@ def test_bootstrap_creates_the_first_admin_in_the_smalltech_tenant_and_signs_in(
     assert res.status_code == 201
     assert res.get_json()["user"]["is_admin"] is True and res.get_json()["user"]["tenant_id"] == tenant["id"]
     assert client.get("/api/auth/me").status_code == 200
-    assert client.get("/api/auth/status").get_json() == {"needs_bootstrap": False}
+    assert client.get("/api/auth/status").get_json()["needs_bootstrap"] is False
 
 
 def test_bootstrap_works_only_once(client, app):

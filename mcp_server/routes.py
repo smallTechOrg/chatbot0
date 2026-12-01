@@ -9,6 +9,7 @@ from typing import Any
 
 from flask import Blueprint, Response, jsonify, request
 
+from auth import zer0
 from core import config
 from mcp_server import tools
 
@@ -49,10 +50,46 @@ def _tool_result(payload: dict[str, Any], is_error: bool = False) -> dict[str, A
     return result
 
 
+def _identity_refusal(tool: str) -> str | None:
+    """Why the caller may not use `tool` (contract A), or None when allowed. Logs sub, tenant, tool and decision,
+    never the token."""
+    token = request.headers.get("X-Zer0-Identity", "").strip()
+    if not token:
+        if config.CHATBOT0_REQUIRE_IDENTITY:
+            logger.info("[MCP] tool=%s identity=missing decision=refused", tool)
+            return "chatbot0 needs to know who is asking: the call has no Zer0 identity (X-Zer0-Identity)."
+        logger.info("[MCP] tool=%s identity=none decision=allowed (no identity, legacy)", tool)
+        return None
+    try:
+        claims = zer0.verify_identity(token)
+    except zer0.IdentityError as e:
+        logger.info("[MCP] tool=%s identity=invalid reason=%r decision=refused", tool, str(e))
+        return f"Your Zer0 identity was not accepted: {e}"
+    needed = tools.min_role(tool)
+    who = f"sub={claims['sub']} tenant={claims['tenant']}"
+    role = zer0.best_role(claims["roles"])
+    if role is None:
+        logger.info("[MCP] tool=%s %s roles=none decision=refused", tool, who)
+        return "You don't have access to chatbot0. Ask a Zer0 admin."
+    if not zer0.has_role(claims["roles"], needed):
+        logger.info("[MCP] tool=%s %s role=%s needed=%s decision=refused", tool, who, role, needed)
+        return (
+            f"{tool} returns personal data (website leads' contact details and conversations), which needs the "
+            f"{needed} role for chatbot0; you have {role}. Ask a Zer0 admin, or use count_leads or "
+            "get_chat_activity for numbers."
+        )
+    logger.info("[MCP] tool=%s %s role=%s decision=allowed", tool, who, role)
+    return None
+
+
 def _call_tool(params: dict[str, Any]) -> dict[str, Any]:
-    handler = tools.find_tool(str(params.get("name", "")))
+    name = str(params.get("name", ""))
+    handler = tools.find_tool(name)
     if handler is None:
         return _tool_result({"error": f"Unknown tool '{params.get('name')}'."}, True)
+    refusal = _identity_refusal(name)
+    if refusal is not None:
+        return _tool_result({"error": refusal}, True)
     arguments = params.get("arguments") or {}
     if not isinstance(arguments, dict):
         return _tool_result({"error": "'arguments' must be an object."}, True)

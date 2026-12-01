@@ -240,6 +240,34 @@ before accounts belong to one enabled `smallTech` tenant.
 - **Legacy endpoints** (`/chat-info*`, `/prompts`, `/prompt`, `/domains*`) stay public until the cutover; set
   `LOCK_LEGACY_API=true` to make them admin-only (see DEPLOYMENT.md).
 
+### smallTech staff sign in with Zer0; customers keep email + password
+
+Customers (website owners, each in their own tenant) are not smallTech staff: they keep chatbot0's email +
+password login. smallTech staff (the Zer0 tenant `smalltech`) sign in through **Zer0**, smallTech's identity hub
+("Zer0 identity contract v1"): when `CHATBOT0_ZER0_ISSUER`, `CHATBOT0_ZER0_CLIENT_ID`,
+`CHATBOT0_ZER0_CLIENT_SECRET` and `CHATBOT0_ZER0_TENANT` are set, `/login/` shows **"Sign in with Google
+(smallTech staff)"** above the customer form. It is OIDC authorization code + PKCE (S256) with `state` and
+`nonce` (`GET /auth/zer0/login` -> Zer0 -> `GET /auth/zer0/callback`, code exchange with client_secret_basic,
+RS256 ID token verified against Zer0's JWKS: `iss`, `aud` = client id, `exp` with 60 s skew, `nonce`, `tenant`,
+`email_verified`). Then chatbot0 starts its **own** session (same cookie, CSRF token and session version as a
+password sign-in). Code: `auth/zer0.py` (tokens and keys), `auth/staff.py` (who gets what), `api/zer0_login.py`.
+
+| Zer0 role for chatbot0 | chatbot0 account (smallTech tenant, found by Zer0 `sub`, else email, else created) |
+|---|---|
+| `admin` | admin (`is_admin`): every tenant, `/admin/` |
+| `editor` | staff, not admin: the dashboard of smallTech's own websites, their leads, statuses and remarks |
+| `viewer` | no web sign-in: the dashboard is a list of leads (personal data), which needs editor, as on MCP |
+| none | refused ("Ask a Zer0 admin") |
+
+The role is set again on every sign-in; a change of admin ends the user's other sessions. A Zer0 sign-in never
+takes over a customer account with the same email (refused), nor an account linked to another Zer0 user. While
+Zer0 sign-in is on, smallTech-tenant users cannot use the password login or the shared-password first-admin setup
+(the first admin is whoever Zer0 makes chatbot0 admin); `CHATBOT0_LEGACY_LOGIN=true` is the break-glass that
+allows staff passwords again. Logout ends chatbot0's session only (Zer0's own `/logout` signs out everywhere).
+Register the redirect URI `<PUBLIC_BASE_URL>/auth/zer0/callback` in Zer0 (base: `PUBLIC_BASE_URL`, else the
+scheme and host of `DASHBOARD_URL`), e.g. `https://chatbot0.smalltech.in/auth/zer0/callback`. Later, when Zer0
+is multi-tenant for customers, customer accounts may move to Zer0 tenants too.
+
 ## MCP server (for Zer0)
 
 `POST /mcp` is a **read-only** MCP server (Streamable HTTP, stateless, JSON responses, no sessions; `GET` is 405)
@@ -256,6 +284,15 @@ session and `LOCK_LEGACY_API`, and never skips the bearer check.
 | `get_chat_activity` | Per domain and in total, for conversations started in `since`..`until`: conversations, messages, visitor messages, leads with a stored email or phone, conversion rate. At most 50 domains. No personal data. |
 | `list_prompt_domains` | Domain keys that have prompts, with counts. |
 | `get_domain_prompts` | The prompts (agent type, type, text) of one domain key. |
+
+**Who is asking (Zer0 identity).** Zer0 also sends `X-Zer0-Identity: <JWT>` (RS256; keys from
+`CHATBOT0_ZER0_ISSUER`'s discovery and JWKS, cached for an hour and fetched again once on an unknown `kid`; `iss`,
+`aud` = `chatbot0`, `exp`/`iat` with 60 s skew, `typ` = `zer0-identity`, at most 300 s, `tenant` =
+`CHATBOT0_ZER0_TENANT`). `count_leads`, `get_chat_activity`, `list_prompt_domains` and `get_domain_prompts` need
+the chatbot0 role `viewer` or higher; `list_recent_leads` and `get_lead_conversation` (personal data) need
+`editor`. A refusal is an `isError` tool result with a plain reason. A call without the header works as before
+(logged "no identity") unless `CHATBOT0_REQUIRE_IDENTITY=true`; a call with a header is always checked. The log
+has `sub`, tenant, tool and decision, never the token. `initialize`, `ping` and `tools/list` need only the bearer.
 
 Tools never write and never call an LLM; API keys and secrets are not exposed. Errors in a tool are `isError`
 results. Try it: `curl -s -X POST $URL/mcp -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json'
