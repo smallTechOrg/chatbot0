@@ -143,10 +143,15 @@ if APP_ENV != "local" and missing_zer0_settings():
 # ---------------------------------------------------------------------------
 # Secrets for stored credentials and sessions
 # ---------------------------------------------------------------------------
-# Encrypts the WhatsApp tokens kept in the database and signs the session
-# cookie. Changing it makes stored tokens unreadable: they must be entered
-# again. Unset: nobody can sign in and the WhatsApp webhooks are off.
+# Encrypts the credentials kept in the database (WhatsApp tokens, tenant Slack
+# webhooks, the AI provider key) and signs the session cookie. Unset: nobody
+# can sign in and the WhatsApp webhooks are off.
 CHATBOT0_SECRET_KEY = os.getenv("CHATBOT0_SECRET_KEY", "").strip()
+# Only while rotating CHATBOT0_SECRET_KEY: the old key. Stored values still
+# encrypted with it stay readable, and at startup every one is re-encrypted with
+# the new key (core/key_rotation.py). Remove it once that pass reports nothing
+# left on the old key. Sessions are signed with the new key only.
+CHATBOT0_SECRET_KEY_PREVIOUS = os.getenv("CHATBOT0_SECRET_KEY_PREVIOUS", "").strip()
 
 # ---------------------------------------------------------------------------
 # WhatsApp (Cloud API, see whatsapp/)

@@ -205,7 +205,7 @@ The Docker image builds the frontend in a node stage and copies it to `/app/fron
 app.py          create_app(): wires blueprints, database bootstrap, scheduler
 web/            serves the Next.js export (frontend/out) for paths no API route matched
 frontend/       the Next.js app
-core/           config (every env setting), db_pool, schema (table bootstrap), crypto, paths
+core/           config (every env setting), db_pool, schema (table bootstrap), crypto, key_rotation, paths
 chat/           the chat engine (engine, history, prompts, prompt_store, lead_capture, contact_validation)
 leads/          lead queries and updates (repository)
 summary/        periodic summary, Slack messages, scheduler
@@ -332,7 +332,8 @@ history, lead capture and Slack summaries as the web widget; WhatsApp chats are
 tagged `channel = whatsapp` in `chat_info`. Replies are pull-only: the customer
 writes first.
 
-1. Set `CHATBOT0_SECRET_KEY` and the Zer0 settings in `.env`.
+1. Set `CHATBOT0_SECRET_KEY` and the Zer0 settings in `.env`. To change the key later without losing the stored
+   tokens, see "Rotating CHATBOT0_SECRET_KEY" in DEPLOYMENT.md (`CHATBOT0_SECRET_KEY_PREVIOUS`).
 2. Sign in at `/login/` with Google (a Zer0 admin role for chatbot0) and connect a number under WhatsApp (phone number ID, domain,
    access token, app secret).
 3. Paste the shown webhook URL and verify token into the Meta app (WhatsApp >

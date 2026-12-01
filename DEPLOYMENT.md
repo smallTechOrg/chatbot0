@@ -9,9 +9,10 @@ How the Zer0 sales agent is deployed, monitored and debugged.
 4. [Load Balancer](#load-balancer)
 5. [Monitoring](#monitoring)
 6. [Rollback](#rollback)
-7. [Debugging](#debugging)
-8. [Database Connections](#database-connections)
-9. [Accounts and the cutover](#accounts-and-the-cutover)
+7. [Rotating CHATBOT0_SECRET_KEY](#rotating-chatbot0_secret_key)
+8. [Debugging](#debugging)
+9. [Database Connections](#database-connections)
+10. [Accounts and the cutover](#accounts-and-the-cutover)
 
 ## How Deployment Works
 
@@ -60,10 +61,12 @@ You can re-run a deploy by hand: Actions → *Deploy to Cloud Run* → *Run work
   | `CHATBOT0_SECRET_KEY` | `CHATBOT0_SECRET_KEY` |
   | `CHATBOT0_MCP_TOKEN` | `CHATBOT0_MCP_TOKEN` |
   | `CHATBOT0_ZER0_CLIENT_SECRET` | `CHATBOT0_ZER0_CLIENT_SECRET` (required: Zer0 is the only sign-in) |
+  | `CHATBOT0_SECRET_KEY_PREVIOUS` | `CHATBOT0_SECRET_KEY_PREVIOUS` (only while rotating; mounted only when the secret exists) |
 
-  `CHATBOT0_SECRET_KEY` encrypts the WhatsApp tokens stored in the database
-  and signs the session cookie. **Do not rotate it casually**: stored tokens
-  become unreadable and must be re-entered on the admin page.
+  `CHATBOT0_SECRET_KEY` encrypts the credentials stored in the database (WhatsApp tokens, tenant Slack webhooks,
+  the AI provider key) and signs the session cookie. **Never just replace it**: values encrypted with the old key
+  become unreadable. Follow [Rotating CHATBOT0_SECRET_KEY](#rotating-chatbot0_secret_key), which keeps them
+  readable and moves them to the new key.
   There is no admin password: sign-in is Google through Zer0 only (see "Zer0 identity" below).
 
   `CHATBOT0_MCP_TOKEN` is the bearer token(s) (comma-separated, for rotation) Zer0 sends to `POST /mcp`. Create the
@@ -119,7 +122,8 @@ Agents never create or delete these.
 /admin/ (base URL, API key, primary model, optional backup model, timeout). It is stored in the database (the key
 encrypted with `CHATBOT0_SECRET_KEY`), read through a 60-second per-instance cache, and applies to the chat reply,
 lead capture and summaries together, with no redeploy. "Use the deployment's Groq settings" removes it again. If the
-stored key cannot be decrypted (the secret key changed) the deployment's Groq settings are used and an error is logged.
+stored key cannot be decrypted (the secret key changed without a rotation) the deployment's Groq settings are used
+and an error is logged.
 
 ## One-time Setup
 
@@ -250,6 +254,78 @@ gcloud run services update-traffic zero-sales-agent --region us-central1 \
 
 The next push to the branch deploys normally again and moves traffic to it.
 Or revert the commit and let the workflow deploy the revert.
+
+## Rotating CHATBOT0_SECRET_KEY
+
+`CHATBOT0_SECRET_KEY` encrypts every credential stored in the database:
+
+| Table | Column |
+|---|---|
+| `whatsapp_connections` | `access_token_enc`, `app_secret_enc` |
+| `tenants` | `slack_webhook_enc` |
+| `ai_provider_settings` | `api_key_enc` |
+
+While `CHATBOT0_SECRET_KEY_PREVIOUS` holds the old key, the app decrypts with the current key or else the old
+one, and always encrypts with the current one. At every start it re-encrypts each value still on the old key
+(`core/key_rotation.py`): values already on the current key are left alone, values neither key opens are left as
+they are and counted. It logs counts only, never a value, one line per column:
+
+```
+[KEYS] tenants.slack_webhook_enc: re-encrypted=3 already-current=0 undecryptable=0
+```
+
+The session cookie is signed with the current key only, so everyone signs in again after the switch.
+
+Secret Manager is per project; do the steps in each project, staging first. Never echo a key: pipe it.
+
+1. **PREVIOUS = the old key.** Copy the current value into a new secret, let the runtime account read it and
+   the deploy account see that it exists (`gcp_setup.sh` is safe to re-run), and deploy. The deploy log says
+   `Mounting CHATBOT0_SECRET_KEY_PREVIOUS`; with both keys equal nothing changes yet. This deploy matters:
+   secrets are mounted as `latest`, so after step 2 every new instance gets the new key, and it must also have
+   the old one. If the deploy warns that it could not check for the secret, `gcp_setup.sh` was not run.
+
+   ```bash
+   gcloud secrets versions access latest --secret CHATBOT0_SECRET_KEY \
+     | gcloud secrets create CHATBOT0_SECRET_KEY_PREVIOUS --data-file=-
+   PROJECT_ID=... DEPLOY_SA=... ./scripts/gcp_setup.sh
+   ```
+
+2. **KEY = the new key.**
+
+   ```bash
+   python -c "import secrets; print(secrets.token_urlsafe(48), end='')" \
+     | gcloud secrets versions add CHATBOT0_SECRET_KEY --data-file=-
+   ```
+
+3. **Deploy.** Re-run *Deploy to Cloud Run* for the branch (staging, then main), so every instance restarts
+   with the new key and the startup pass re-encrypts the stored values.
+
+4. **Check the counts.** Every column should show `undecryptable=0`, and a later start `re-encrypted=0`:
+
+   ```bash
+   gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="zero-sales-agent"
+     AND textPayload:"[KEYS]"' --limit 20 --format 'value(timestamp,textPayload)'
+   ```
+
+   Or run the same pass by hand, with the service's environment: `python scripts/reencrypt_secrets.py` (counts
+   only; exit 1 when a value could not be decrypted). An `undecryptable` value was already unreadable before the
+   rotation (an older key); it has to be entered again on the admin page.
+
+5. **Remove PREVIOUS.** Take it off each service that mounts it first, then delete the secret, so no instance
+   starts with a missing secret. Later deploys no longer mount it:
+
+   ```bash
+   gcloud run services update zero-sales-agent --region us-central1 --remove-secrets CHATBOT0_SECRET_KEY_PREVIOUS
+   gcloud secrets delete CHATBOT0_SECRET_KEY_PREVIOUS
+   ```
+
+   (Staging: `zero-sales-agent-staging`.)
+
+Every revision mounts `CHATBOT0_SECRET_KEY` as `latest`, so a rollback target also starts with the new key and,
+once step 4 shows nothing left on the old key, reads every value. To undo a rotation, rotate back the same way
+(PREVIOUS = the new key, KEY = the old one).
+
+Locally, set both in `.env` and restart the app.
 
 ## Debugging
 
@@ -383,8 +459,8 @@ query with nothing else to run on.
 
 ## Accounts and the cutover
 
-Accounts need `CHATBOT0_SECRET_KEY` (it signs the session cookie and encrypts WhatsApp credentials; never
-rotate it, stored tokens become unreadable). Without it sign-in answers 503.
+Accounts need `CHATBOT0_SECRET_KEY` (it signs the session cookie and encrypts stored credentials; change it only
+as in [Rotating CHATBOT0_SECRET_KEY](#rotating-chatbot0_secret_key)). Without it sign-in answers 503.
 
 **Admins:** there is no first-admin setup and no password. Whoever has the chatbot0 `admin` role in Zer0 is a
 chatbot0 admin on their next "Sign in with Google"; `editor` gets the dashboard. People are added and removed

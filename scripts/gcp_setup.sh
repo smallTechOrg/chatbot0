@@ -22,9 +22,11 @@ SCHEDULER_SA="zero-scheduler@${PROJECT_ID}.iam.gserviceaccount.com"
 # CHATBOT0_SECRET_KEY encrypts stored WhatsApp tokens and signs the session
 # cookie. CHATBOT0_ZER0_CLIENT_SECRET is chatbot0's OIDC client secret at Zer0 (the only sign-in): every deploy
 # mounts it, so create it before the first deploy. This script skips it until it exists (then run it again).
+# CHATBOT0_SECRET_KEY_PREVIOUS exists only while CHATBOT0_SECRET_KEY is being rotated (DEPLOYMENT.md): run this
+# again after creating it.
 SECRETS=(GROQ_API_KEY POSTGRES_URL SLACK_WEBHOOK_URL CHATBOT0_SECRET_KEY CHATBOT0_MCP_TOKEN
-  CHATBOT0_ZER0_CLIENT_SECRET)
-OPTIONAL_SECRETS=" CHATBOT0_ZER0_CLIENT_SECRET "
+  CHATBOT0_ZER0_CLIENT_SECRET CHATBOT0_SECRET_KEY_PREVIOUS)
+OPTIONAL_SECRETS=" CHATBOT0_ZER0_CLIENT_SECRET CHATBOT0_SECRET_KEY_PREVIOUS "
 
 gcloud config set project "$PROJECT_ID" >/dev/null
 
@@ -78,7 +80,9 @@ for secret in "${SECRETS[@]}"; do
 done
 
 echo "== Deploy account (${DEPLOY_SA}) can build, deploy and schedule"
-for role in roles/run.admin roles/artifactregistry.writer roles/cloudscheduler.admin; do
+# secretmanager.viewer is metadata only (never a secret's value): the deploy checks whether
+# CHATBOT0_SECRET_KEY_PREVIOUS exists.
+for role in roles/run.admin roles/artifactregistry.writer roles/cloudscheduler.admin roles/secretmanager.viewer; do
   gcloud projects add-iam-policy-binding "$PROJECT_ID" \
     --member "serviceAccount:${DEPLOY_SA}" --role "$role" --condition None >/dev/null
 done

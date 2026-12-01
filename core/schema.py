@@ -13,6 +13,7 @@ from langchain_postgres import PostgresChatMessageHistory
 from chat.prompt_store import check_and_insert_default_prompts
 from core import config
 from core.db_pool import RETRYABLE_ERRORS, run_with_retry
+from core.key_rotation import reencrypt_on_startup
 
 logger = logging.getLogger(__name__)
 
@@ -415,6 +416,8 @@ def _create_schema(sync_connection):
         ensure_tenancy_tables_exist,
         ensure_data_migrations_applied,
         check_and_insert_default_prompts,
+        # Only while CHATBOT0_SECRET_KEY_PREVIOUS is set: stored credentials move to the current key.
+        reencrypt_on_startup,
     )
     for step in steps:
         step(sync_connection)
