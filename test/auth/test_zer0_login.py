@@ -1,6 +1,7 @@
 """Staff sign-in through Zer0 (identity contract v1, section B) against a local fake Zer0; real local database.
 
-smallTech staff sign in with Zer0 and get chatbot0's own session; customers keep email + password.
+Zer0 is the only sign-in: smallTech staff sign in with Zer0 and get chatbot0's own session. There is no password
+login, and accounts of other tenants cannot sign in.
 """
 
 import base64
@@ -8,14 +9,12 @@ import hashlib
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from werkzeug.security import generate_password_hash
 
 from auth import repository
 from core import config, db_pool
 from core.schema import SMALLTECH_TENANT
 from tenancy import repository as tenants
 
-PASSWORD = "correct horse battery"
 DOMAIN = "zer0-test.invalid"
 
 
@@ -27,7 +26,6 @@ def _setup(app, monkeypatch, fake_zer0):
     def wipe():
         with db_pool.get_connection() as conn, conn.cursor() as cur:
             cur.execute("DELETE FROM users WHERE email LIKE %s", (f"%@{DOMAIN}",))
-            cur.execute("DELETE FROM login_attempts")
             cur.execute("DELETE FROM tenants WHERE name LIKE 'zer0-customer-%%'")
 
     wipe()
@@ -110,8 +108,9 @@ def test_a_zer0_admin_becomes_a_chatbot0_admin_with_its_own_session(client, fake
     body = me(client)
     assert body["user"]["is_admin"] is True and body["user"]["email"] == f"root@{DOMAIN}"
     assert body["user"]["tenant_id"] == smalltech["id"]
-    user = repository.find_user_by_zer0_sub("u_root")
-    assert user["password_hash"] is None  # no password: Zer0 is the only way in
+    with db_pool.get_connection() as conn, conn.cursor() as cur:
+        cur.execute("SELECT password_hash FROM users WHERE zer0_sub = 'u_root'")
+        assert cur.fetchone()[0] is None  # no password: Zer0 is the only way in
     assert client.get("/api/admin/tenants").status_code == 200
     # CSRF is intact: a state-changing call needs the session's token
     assert client.post("/api/auth/logout", json={}).status_code == 403
@@ -150,14 +149,14 @@ def test_the_role_follows_zer0_on_every_sign_in_and_a_change_ends_other_sessions
 
 
 def test_an_existing_smalltech_password_user_is_linked_by_email(client, fake_zer0, smalltech):
-    old = repository.create_user(smalltech["id"], f"old@{DOMAIN}", generate_password_hash(PASSWORD), True)
+    old = repository.create_user(smalltech["id"], f"old@{DOMAIN}", True)
     sign_in(client, fake_zer0, roles=["admin"], email=f"OLD@{DOMAIN}", sub="u_old")
     assert me(client)["user"]["id"] == old["id"]
     assert repository.find_user(old["id"])["zer0_sub"] == "u_old"
 
 
 def test_a_customer_account_with_the_same_email_is_never_taken_over(client, fake_zer0, customer_tenant):
-    customer = repository.create_user(customer_tenant, f"cust@{DOMAIN}", generate_password_hash(PASSWORD))
+    customer = repository.create_user(customer_tenant, f"cust@{DOMAIN}")
     location = sign_in(client, fake_zer0, roles=["admin"], email=f"cust@{DOMAIN}", sub="u_cust")
     assert location == "/login/?zer0_error=customer_account"
     assert me(client) is None
@@ -259,39 +258,26 @@ def test_an_id_token_with_a_bad_signature_is_refused(client, fake_zer0):
     assert finish(client, params, code=code, state=params["state"]) == "/login/?zer0_error=token"
 
 
-# ---------------------------------------------------------------- staff vs customers on the password login
+# ---------------------------------------------------------------- Zer0 is the only sign-in
 
 
-def test_status_offers_zer0_and_no_shared_password_setup(client, fake_zer0):
+def test_status_offers_zer0(client, fake_zer0):
     body = client.get("/api/auth/status").get_json()
-    assert body == {"needs_bootstrap": False, "zer0_login": True, "zer0_login_url": "/auth/zer0/login"}
+    assert body == {"zer0_login": True, "zer0_login_url": "/auth/zer0/login"}
 
 
-def test_without_zer0_settings_the_login_is_unchanged(client, monkeypatch):
+def test_without_zer0_settings_nobody_can_sign_in(client, monkeypatch):
     monkeypatch.setattr(config, "CHATBOT0_ZER0_CLIENT_SECRET", "")
     assert client.get("/auth/zer0/login").status_code == 404
     assert client.get("/auth/zer0/callback?code=x&state=y").status_code == 404
-    assert client.get("/api/auth/status").get_json()["zer0_login"] is False
+    assert client.get("/api/auth/status").get_json() == {"zer0_login": False, "zer0_login_url": None}
 
 
-def test_staff_password_login_is_off_while_zer0_is_on_but_customers_keep_it(
-    client, monkeypatch, fake_zer0, smalltech, customer_tenant
-):
-    repository.create_user(smalltech["id"], f"staff@{DOMAIN}", generate_password_hash(PASSWORD), True)
-    repository.create_user(customer_tenant, f"owner@{DOMAIN}", generate_password_hash(PASSWORD))
-    staff = client.post("/api/auth/login", json={"email": f"staff@{DOMAIN}", "password": PASSWORD})
-    assert staff.status_code == 403 and "Zer0" in staff.get_json()["error"]
-    assert me(client) is None
-    customer = client.post("/api/auth/login", json={"email": f"owner@{DOMAIN}", "password": PASSWORD})
-    assert customer.status_code == 200
-    # break-glass
-    monkeypatch.setattr(config, "CHATBOT0_LEGACY_LOGIN", True)
-    assert client.post("/api/auth/login", json={"email": f"staff@{DOMAIN}", "password": PASSWORD}).status_code == 200
-
-
-def test_shared_password_setup_is_off_while_zer0_is_on(client, monkeypatch, fake_zer0):
-    monkeypatch.setattr(config, "CHATBOT0_ADMIN_PASSWORD", "setup-secret")
-    body = {"password": "setup-secret", "email": f"boot@{DOMAIN}", "new_password": PASSWORD}
-    res = client.post("/api/auth/bootstrap", json=body)
-    assert res.status_code == 403 and "Zer0" in res.get_json()["error"]
-    assert repository.find_user_by_email(f"boot@{DOMAIN}") is None
+def test_there_is_no_password_login_for_staff_or_customers(client, fake_zer0, smalltech, customer_tenant):
+    repository.create_user(smalltech["id"], f"staff@{DOMAIN}", True)
+    repository.create_user(customer_tenant, f"owner@{DOMAIN}")
+    for email in (f"staff@{DOMAIN}", f"owner@{DOMAIN}"):
+        res = client.post("/api/auth/login", json={"email": email, "password": "correct horse battery"})
+        assert res.status_code in (404, 405)
+        assert me(client) is None
+    assert client.post("/api/auth/bootstrap", json={}).status_code in (404, 405)

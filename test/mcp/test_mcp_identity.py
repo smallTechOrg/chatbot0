@@ -152,20 +152,14 @@ def test_malformed_tokens_are_refused(client, fake_zer0, value):
     assert "Zer0 identity was not accepted" in refused(call(client, "count_leads", value))
 
 
-# ---------------------------------------------------------------- the rollout switch
+# ---------------------------------------------------------------- the identity is always required
 
 
-def test_without_the_header_and_require_identity_false_calls_work_as_before(client, monkeypatch, caplog):
-    monkeypatch.setattr(config, "CHATBOT0_REQUIRE_IDENTITY", False)
+def test_without_the_header_every_tool_call_is_refused(client, caplog):
     with caplog.at_level(logging.INFO, logger="mcp_server.routes"):
-        for tool in (*VIEWER_TOOLS, "list_recent_leads"):
-            allowed(call(client, tool))
-    assert "no identity" in caplog.text
-
-
-def test_without_the_header_and_require_identity_true_calls_are_refused(client, monkeypatch):
-    monkeypatch.setattr(config, "CHATBOT0_REQUIRE_IDENTITY", True)
-    assert "no Zer0 identity" in refused(call(client, "count_leads"))
+        for tool in (*VIEWER_TOOLS, *EDITOR_TOOLS):
+            assert "no Zer0 identity" in refused(call(client, tool))
+    assert "identity=missing decision=refused" in caplog.text
     # the protocol itself still works; Zer0 filters what it offers
     res = client.post(
         "/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, headers={"Authorization": f"Bearer {TOKEN}"}
@@ -173,10 +167,8 @@ def test_without_the_header_and_require_identity_true_calls_are_refused(client, 
     assert len(res.get_json()["result"]["tools"]) == 6
 
 
-def test_a_header_is_always_checked_even_when_not_required(client, monkeypatch, fake_zer0):
-    monkeypatch.setattr(config, "CHATBOT0_REQUIRE_IDENTITY", False)
-    refused(call(client, "count_leads", fake_zer0.mint(aud="sales0")))
-    refused(call(client, "list_recent_leads", fake_zer0.mint(roles=["viewer"])))
+def test_an_empty_header_is_refused(client):
+    assert "no Zer0 identity" in refused(call(client, "count_leads", "  "))
 
 
 def test_a_header_without_a_configured_issuer_is_refused(client, monkeypatch, fake_zer0):

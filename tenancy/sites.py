@@ -1,21 +1,15 @@
-"""Sign-up, a tenant's websites and their prompts: the rules behind /api/signup and /api/domains."""
+"""A tenant's websites and their prompts: the rules behind /api/domains."""
 
 from __future__ import annotations
 
 import logging
-import re
 from typing import Any
 
-from werkzeug.security import generate_password_hash
-
-from auth import repository as users
-from auth import service as auth
 from auth.service import AuthError
 from chat.prompt_chain import describe
 from chat.prompt_store import upsert_prompt
 from chat.prompts import resolve_prompt
 from domains import DomainAlreadyExistsError, DomainRepository, DomainService, InvalidWebsiteURLError
-from summary.slack import notify_signup
 from tenancy import parents, repository
 
 logger = logging.getLogger(__name__)
@@ -25,7 +19,6 @@ ROOT_DOMAIN_ID = 1  # COMMON: every new site inherits its prompts from it
 PROMPT_TYPES = ("company", "base-prompt", "intro-message")
 AGENT = "sales"
 MAX_PROMPT = 20000
-_PHONE = re.compile(r"^\+?[0-9 ()-]{6,20}$")
 
 
 class SiteError(AuthError):
@@ -43,58 +36,6 @@ def _website(raw: Any) -> str:
         return DomainService.extract_address(raw)
     except InvalidWebsiteURLError:
         raise SiteError("Please check your website address.", 422) from None
-
-
-def _optional_text(raw: Any, limit: int, label: str) -> str | None:
-    if raw is None or raw == "":
-        return None
-    if not isinstance(raw, str) or len(raw) > limit:
-        raise SiteError(f"{label} is too long or not text.", 400)
-    return raw.strip() or None
-
-
-def sign_up(data: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Create a disabled tenant, its first user and its website (with the company prompt when given).
-
-    Returns (user, domain). 409 when the email or the website is already registered.
-    """
-    name = _optional_text(data.get("name"), 200, "Name")
-    if not name:
-        raise SiteError("Enter your name.", 400)
-    email = auth.normalize_email(data.get("email"))
-    password = auth.validate_password(data.get("password"))
-    phone = _optional_text(data.get("phone"), 20, "Phone")
-    if phone and not _PHONE.match(phone):
-        raise SiteError("Please check your phone number.", 422)
-    description = _optional_text(data.get("description"), MAX_PROMPT, "The business description")
-    address = _website(data.get("website"))
-
-    if DomainRepository().find_by_address(address) is not None:
-        raise SiteError("This website is already signed up. Write to us at contact@smalltech.in and we'll help.", 409)
-    created = repository.create_tenant_with_user(address, email, generate_password_hash(password))
-    if created is None:
-        raise SiteError("An account with this email already exists. Sign in instead.", 409)
-
-    try:
-        domain = _domain_service().add_domain(
-            website_url=address,
-            parent_id=ROOT_DOMAIN_ID,
-            contact={"contact_name": name, "email": email, "mobile": phone},
-            tenant_id=created["tenant_id"],
-        )
-    except DomainAlreadyExistsError:  # lost a race with another sign-up for the same site
-        repository.delete_new_tenant(created["tenant_id"])
-        raise SiteError(
-            "This website is already signed up. Write to us at contact@smalltech.in and we'll help.", 409
-        ) from None
-    except Exception:
-        repository.delete_new_tenant(created["tenant_id"])
-        raise
-    if description:
-        upsert_prompt(domain["key"], AGENT, "company", description)
-    notify_signup(domain["address"], {"contact_name": name, "email": email, "mobile": phone})
-    user = users.find_user(created["id"])
-    return user, domain
 
 
 def list_sites(user: dict[str, Any]) -> list[dict[str, Any]]:

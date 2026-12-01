@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { CONTACT_EMAIL } from "@/content/site";
+import { CONTACT_EMAIL, mailto } from "@/content/site";
 import Wordmark from "./Wordmark";
 
 export const NAV_PAGES = [
@@ -30,9 +30,9 @@ export default function SiteHeader() {
             </Link>
           ))}
         </nav>
-        <Link className="pub-btn pub-btn--primary pub-header__cta" href="/signup/">
-          Sign up free
-        </Link>
+        <a className="pub-btn pub-btn--primary pub-header__cta" href={mailto("Getting started with chatbot0")}>
+          Get in touch
+        </a>
         <details className="pub-menu">
           <summary className="pub-menu__toggle" aria-label="Menu">
             Menu
@@ -45,9 +45,9 @@ export default function SiteHeader() {
               </Link>
             ))}
             <a href={`mailto:${CONTACT_EMAIL}`}>Contact</a>
-            <Link className="pub-btn pub-btn--primary" href="/signup/">
-              Sign up free
-            </Link>
+            <a className="pub-btn pub-btn--primary" href={mailto("Getting started with chatbot0")}>
+              Get in touch
+            </a>
           </div>
         </details>
       </div>

@@ -39,12 +39,32 @@ def test_startup_stops_on_an_unknown_app_env():
     assert "APP_ENV='prod' is not one of" in result.stderr
 
 
+ZER0 = {"CHATBOT0_ZER0_ISSUER": "https://zer0.example", "CHATBOT0_ZER0_CLIENT_SECRET": "s"}
+
+
+@pytest.mark.parametrize("app_env", ["production", "staging"])
+@pytest.mark.parametrize("missing", ["CHATBOT0_ZER0_ISSUER", "CHATBOT0_ZER0_CLIENT_SECRET", "CHATBOT0_ZER0_TENANT"])
+def test_a_deployed_chatbot0_does_not_start_without_zer0(app_env, missing):
+    result = _load_config("", APP_ENV=app_env, **{**ZER0, missing: " "})
+    assert result.returncode != 0
+    assert missing in result.stderr and "Zer0 is the only sign-in" in result.stderr
+
+
+def test_a_deployed_chatbot0_starts_with_zer0():
+    assert _load_config("", APP_ENV="production", **ZER0).returncode == 0
+
+
+def test_a_local_chatbot0_starts_without_zer0():
+    assert _load_config("", APP_ENV="local", CHATBOT0_ZER0_ISSUER="", CHATBOT0_ZER0_CLIENT_SECRET="").returncode == 0
+
+
 def test_settings_reach_config():
     result = _load_config(
         "print(config.APP_ENV, config.DATABASE_URL.rsplit('/', 1)[1], config.DASHBOARD_URL)",
         APP_ENV="Staging",
         DB_NAME="staging_chat_db",
         DASHBOARD_URL="https://example.com/dashboard?h=x",
+        **ZER0,
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines()[-1] == "staging staging_chat_db https://example.com/dashboard?h=x"

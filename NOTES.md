@@ -119,8 +119,9 @@ section A (`X-Zer0-Identity` on `/mcp`) and section B (OIDC code + PKCE web sign
   MCP keeps personal data at editor+ too, so a viewer uses counts through Zer0). A read-only web mode was not
   built: it would show leads to viewers. Customers keep email + password; they may move to Zer0 tenants when Zer0
   is multi-tenant for customers.
-- While Zer0 sign-in is on, smallTech-tenant users cannot sign in with a password, and the shared-password
-  first-admin setup is off; `CHATBOT0_LEGACY_LOGIN=true` is the break-glass. Customer passwords are untouched.
+- Superseded (Dec 2026): Zer0 is now the only sign-in. Password login, self-service sign-up, invite/reset links,
+  the shared-password first-admin setup, `CHATBOT0_LEGACY_LOGIN` and `CHATBOT0_REQUIRE_IDENTITY` were removed;
+  every MCP tool call needs `X-Zer0-Identity`. Future customers are onboarded as Zer0 tenants.
 - A Zer0 sign-in finds the user by `users.zer0_sub` (new column, unique), else by email in the smallTech tenant
   (linking it), else creates one without a password. It never touches a customer account with the same email.
   The admin flag follows the Zer0 role on each sign-in; a change bumps the session version.

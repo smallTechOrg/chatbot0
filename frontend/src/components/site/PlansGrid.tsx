@@ -1,4 +1,4 @@
-import Link from "next/link";
+import { mailto } from "@/content/site";
 import { PLANS, yearlySavingPct } from "@/content/plans";
 
 /** The plans grid. Prices and features come from src/content/plans.ts. */
@@ -30,14 +30,14 @@ export default function PlansGrid() {
                 </li>
               ))}
             </ul>
-            <Link
+            <a
               className={`pub-btn ${plan.featured || plan.key === "free" ? "pub-btn--primary" : "pub-btn--secondary"} pub-plan__cta`}
-              href="/signup/"
+              href={mailto(`chatbot0 ${plan.name} plan`)}
               data-ga-event="plan_click"
               data-ga-plan={plan.key}
             >
               {plan.cta}
-            </Link>
+            </a>
           </article>
         );
       })}

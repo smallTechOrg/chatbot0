@@ -14,8 +14,12 @@ AUTH = {"Authorization": f"Bearer {TOKEN}"}
 BASE = "https://chat.example"
 
 
+_zer0 = {}
+
+
 @pytest.fixture(autouse=True)
-def _settings(monkeypatch):
+def _settings(monkeypatch, fake_zer0):
+    _zer0["issuer"] = fake_zer0  # every tool call needs an X-Zer0-Identity (test_mcp_identity.py tests that)
     monkeypatch.setattr(config, "CHATBOT0_MCP_TOKEN", TOKEN)
     monkeypatch.setattr(config, "PUBLIC_BASE_URL", "")
     # An old-style value: its path and its secret query string must never show in a link.
@@ -40,7 +44,8 @@ def rpc(client, method, params=None, headers=AUTH, id=1):
 
 
 def call(client, name, arguments=None):
-    res = rpc(client, "tools/call", {"name": name, "arguments": arguments or {}})
+    identity = {**AUTH, "X-Zer0-Identity": _zer0["issuer"].mint(roles=["admin"])}
+    res = rpc(client, "tools/call", {"name": name, "arguments": arguments or {}}, headers=identity)
     assert res.status_code == 200
     return res.get_json()["result"]
 

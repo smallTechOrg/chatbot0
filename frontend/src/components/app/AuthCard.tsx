@@ -2,7 +2,7 @@ import Link from "next/link";
 import Wordmark from "@/components/site/Wordmark";
 import { card } from "./classes";
 
-/** The centred card the login, accept and similar pages sit in. */
+/** The centred card the login page sits in. */
 export default function AuthCard({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <main className="grid min-h-screen place-items-center bg-readme px-5 py-10 font-[family-name:var(--font-montserrat)] text-ink">
