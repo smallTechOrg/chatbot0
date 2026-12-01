@@ -50,53 +50,81 @@ def _tool_result(payload: dict[str, Any], is_error: bool = False) -> dict[str, A
     return result
 
 
-def _identity_refusal(tool: str) -> str | None:
-    """Why the caller may not use `tool` (contract A), or None when allowed. Every tool call needs a valid
-    X-Zer0-Identity. Logs sub, tenant, tool and decision, never the token."""
+def _identity(tool: str) -> tuple[dict[str, Any] | None, str | None]:
+    """(the verified claims, None) when the caller may use `tool` (contract A), else (None, why not). Every tool
+    call needs a valid X-Zer0-Identity. Logs sub, tenant, tool and decision, never the token."""
     token = request.headers.get("X-Zer0-Identity", "").strip()
     if not token:
         logger.info("[MCP] tool=%s identity=missing decision=refused", tool)
-        return "chatbot0 needs to know who is asking: the call has no Zer0 identity (X-Zer0-Identity)."
+        return None, "chatbot0 needs to know who is asking: the call has no Zer0 identity (X-Zer0-Identity)."
     try:
         claims = zer0.verify_identity(token)
     except zer0.IdentityError as e:
         logger.info("[MCP] tool=%s identity=invalid reason=%r decision=refused", tool, str(e))
-        return f"Your Zer0 identity was not accepted: {e}"
+        return None, f"Your Zer0 identity was not accepted: {e}"
     needed = tools.min_role(tool)
     who = f"sub={claims['sub']} tenant={claims['tenant']}"
     role = zer0.best_role(claims["roles"])
     if role is None:
         logger.info("[MCP] tool=%s %s roles=none decision=refused", tool, who)
-        return "You don't have access to chatbot0. Ask a Zer0 admin."
+        return None, "You don't have access to chatbot0. Ask a Zer0 admin."
     if not zer0.has_role(claims["roles"], needed):
         logger.info("[MCP] tool=%s %s role=%s needed=%s decision=refused", tool, who, role, needed)
-        return (
-            f"{tool} returns personal data (website leads' contact details and conversations), which needs the "
-            f"{needed} role for chatbot0; you have {role}. Ask a Zer0 admin, or use count_leads or "
-            "get_chat_activity for numbers."
+        hint = (
+            " Ask a Zer0 admin."
+            if tools.is_write(tool)
+            else (" Ask a Zer0 admin, or use count_leads or get_chat_activity for numbers.")
         )
+        return None, f"{tool} {tools.why(tool)}, which needs the {needed} role for chatbot0; you have {role}.{hint}"
     logger.info("[MCP] tool=%s %s role=%s decision=allowed", tool, who, role)
-    return None
+    return claims, None
+
+
+def _id_value(value: Any) -> str:
+    """An argument for the audit log: short ids only (anything else is not logged)."""
+    return value if isinstance(value, str) and len(value) <= 100 and value.isprintable() else "-"
+
+
+def _audit(tool: str, claims: dict[str, Any], arguments: dict[str, Any], outcome: str) -> None:
+    """One line per write attempt: who (Zer0 sub, Slack id), which tool, the ids it touched and the outcome.
+    Never the token, note or prompt text, or the lead's contact details."""
+    ids = " ".join(f"{name}={_id_value(arguments.get(name))}" for name in tools.audit_ids(tool))
+    logger.info(
+        "[MCP-AUDIT] tool=%s sub=%s tenant=%s asker_slack_id=%s %s outcome=%s",
+        tool,
+        claims["sub"],
+        claims["tenant"],
+        _id_value(arguments.get("asker_slack_id")),
+        ids,
+        outcome,
+    )
 
 
 def _call_tool(params: dict[str, Any]) -> dict[str, Any]:
     name = str(params.get("name", ""))
-    handler = tools.find_tool(name)
-    if handler is None:
+    if not tools.exists(name):
         return _tool_result({"error": f"Unknown tool '{params.get('name')}'."}, True)
-    refusal = _identity_refusal(name)
-    if refusal is not None:
+    claims, refusal = _identity(name)
+    if claims is None:
         return _tool_result({"error": refusal}, True)
     arguments = params.get("arguments") or {}
     if not isinstance(arguments, dict):
         return _tool_result({"error": "'arguments' must be an object."}, True)
+    write = tools.is_write(name)
     try:
-        return _tool_result(handler(arguments))
+        result = tools.run(name, arguments, claims)
     except tools.ToolError as e:
+        if write:
+            _audit(name, claims, arguments, "refused")
         return _tool_result({"error": str(e)}, True)
     except Exception:
-        logger.exception("[MCP] tool %s failed", params.get("name"))
+        logger.exception("[MCP] tool %s failed", name)
+        if write:
+            _audit(name, claims, arguments, "failed")
         return _tool_result({"error": "The tool failed. Try again later."}, True)
+    if write:
+        _audit(name, claims, arguments, "changed" if result.get("changed", True) else "unchanged")
+    return _tool_result(result)
 
 
 @mcp_bp.route("/mcp", methods=["POST"])

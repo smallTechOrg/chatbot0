@@ -164,7 +164,7 @@ def test_without_the_header_every_tool_call_is_refused(client, caplog):
     res = client.post(
         "/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, headers={"Authorization": f"Bearer {TOKEN}"}
     )
-    assert len(res.get_json()["result"]["tools"]) == 6
+    assert len(res.get_json()["result"]["tools"]) == 11
 
 
 def test_an_empty_header_is_refused(client):

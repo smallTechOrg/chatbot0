@@ -265,8 +265,9 @@ Logout ends chatbot0's session only (Zer0's own `/logout` signs out everywhere).
 
 ## MCP server (for Zer0)
 
-`POST /mcp` is a **read-only** MCP server (Streamable HTTP, stateless, JSON responses, no sessions; `GET` is 405)
-so the Zer0 master agent can ask about leads, chat activity and prompt configuration. Code: `mcp_server/`.
+`POST /mcp` is an MCP server (Streamable HTTP, stateless, JSON responses, no sessions; `GET` is 405) so the Zer0
+master agent can ask about leads, chat activity and prompt configuration, and make a few confirmed changes (lead
+status and notes, a site's company info and intro message). Code: `mcp_server/`.
 It needs `Authorization: Bearer <token>`, compared in constant time with `CHATBOT0_MCP_TOKEN` (comma-separated
 for rotation). Unset or empty: the endpoint is disabled and answers 401 to everyone. It ignores the login
 session and `LOCK_LEGACY_API`, and never skips the bearer check.
@@ -279,16 +280,30 @@ session and `LOCK_LEGACY_API`, and never skips the bearer check.
 | `get_chat_activity` | Per domain and in total, for conversations started in `since`..`until`: conversations, messages, visitor messages, leads with a stored email or phone, conversion rate. At most 50 domains. No personal data. |
 | `list_prompt_domains` | Domain keys that have prompts, with counts. |
 | `get_domain_prompts` | The prompts (agent type, type, text) of one domain key. |
+| `prepare_sales0_handover` | One lead as a sales0 prospect payload (`handover`: name, email, phone, company (always null: not captured), country, summary as notes, `source` with session_id, domain and admin link). Sends nothing: chatbot0 has no connection to sales0, so Zer0 passes the payload to sales0 itself. Read-only. Personal data. |
+| `preview_prompt_change` | Step 1 of a prompt change: `domain`, `prompt` (`company` or `intro-message`), `text`. Returns the unified diff before -> after, sizes, whether the text is now inherited from a parent, `base_hash` and `you_can_apply`. Changes nothing. |
+| `set_lead_status` | **Write.** `session_id`, `status` (OPEN, CLOSED, QUALIFYING). Same service as the dashboard's status change. |
+| `add_lead_note` | **Write.** `session_id`, `note` (max 2000). Appended to the lead's remarks as `[date, via Zer0, <name>] note`; earlier remarks are kept; the remarks stay within the dashboard's 5000 characters. |
+| `update_prompt` | **Write.** Step 2: `domain`, `prompt`, `text` and `base_hash` from the preview (refused if the prompt changed since). Saves for that site only, through the dashboard's prompt service (1 to 20000 characters, trimmed). |
 
 **Who is asking (Zer0 identity).** Zer0 also sends `X-Zer0-Identity: <JWT>` (RS256; keys from
 `CHATBOT0_ZER0_ISSUER`'s discovery and JWKS, cached for an hour and fetched again once on an unknown `kid`; `iss`,
 `aud` = `chatbot0`, `exp`/`iat` with 60 s skew, `typ` = `zer0-identity`, at most 300 s, `tenant` =
-`CHATBOT0_ZER0_TENANT`). `count_leads`, `get_chat_activity`, `list_prompt_domains` and `get_domain_prompts` need
-the chatbot0 role `viewer` or higher; `list_recent_leads` and `get_lead_conversation` (personal data) need
-`editor`. A refusal is an `isError` tool result with a plain reason. **Every tool call needs a valid header**: a
+`CHATBOT0_ZER0_TENANT`). `count_leads`, `get_chat_activity`, `list_prompt_domains`, `get_domain_prompts` and
+`preview_prompt_change` need the chatbot0 role `viewer` or higher; `list_recent_leads`, `get_lead_conversation`
+and `prepare_sales0_handover` (personal data) and the lead changes `set_lead_status` and `add_lead_note` need
+`editor`; `update_prompt` needs `admin`. A refusal is an `isError` tool result with a plain reason. **Every tool call needs a valid header**: a
 call without one is refused. The log has `sub`, tenant, tool and decision, never the token. `initialize`, `ping` and `tools/list` need only the bearer.
 
-Tools never write and never call an LLM; API keys and secrets are not exposed. Errors in a tool are `isError`
+**Writes.** Read tools carry `annotations.readOnlyHint: true`; the three write tools carry none, so Zer0 shows a
+Confirm/Cancel card in Slack and calls them only after the person confirmed. Write tools declare `asker_slack_id`
+(Zer0 fills it in). They use the dashboard's services (`leads.service`, `tenancy.sites`) with every tenant in reach,
+like the read tools; the Zer0 role is the gate. Each result says what changed and has `url` (the lead or the
+site's account on the admin page). Every write attempt logs one `[MCP-AUDIT]` line: tool, Zer0 `sub`, tenant,
+`asker_slack_id`, the ids it touched (session_id and status, or domain and prompt) and the outcome (`changed`,
+`unchanged`, `refused`, `failed`); never the token, the note or prompt text, or contact details.
+
+Tools never call an LLM; API keys and secrets are not exposed. Errors in a tool are `isError`
 results. Try it: `curl -s -X POST $URL/mcp -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json'
 -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'`. Spec: `tools0/spec/mcp.md`.
 
