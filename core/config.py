@@ -104,7 +104,8 @@ DEFAULT_DOMAIN = os.getenv("DEFAULT_DOMAIN", "COMMON")
 # new dashboard is live and the zer0 dashboard has been retired.
 LOCK_LEGACY_API = os.getenv("LOCK_LEGACY_API", "false").lower() == "true"
 
-# Bearer token(s) for the read-only MCP endpoint POST /mcp (Zer0 reads leads and prompts through it).
+# Bearer token(s) for the read-only MCP endpoint POST /mcp (Zer0 reads leads, transcripts, chat activity and
+# prompts through it).
 # Comma-separated to allow rotation. Unset or empty: the endpoint is disabled and answers 401 to everyone.
 CHATBOT0_MCP_TOKEN = os.getenv("CHATBOT0_MCP_TOKEN", "").strip()
 
@@ -129,6 +130,8 @@ WHATSAPP_GRAPH_VERSION = os.getenv("WHATSAPP_GRAPH_VERSION", "v25.0").strip()
 WHATSAPP_TIMEOUT = float(os.getenv("WHATSAPP_TIMEOUT", "10"))
 # Public base URL shown for webhook URLs on the admin page. Unset: the URL the
 # page was requested on.
+# Also the base of the admin links in MCP results (mcp_server/links.py); unset
+# there: the scheme and host of DASHBOARD_URL.
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/")
 
 # ---------------------------------------------------------------------------

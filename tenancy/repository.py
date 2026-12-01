@@ -212,6 +212,19 @@ def domain_key_tenant(conn, key: str) -> int | None:
 
 
 @with_connection
+def domain_key_tenants(conn, keys: list[str]) -> dict[str, int]:
+    """{domain key: tenant id} for the given keys that have an owner (the first row of a key decides). Read-only."""
+    if not keys:
+        return {}
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT DISTINCT ON (key) key, tenant_id FROM domains WHERE key = ANY(%s) ORDER BY key, id",
+            (keys,),
+        )
+        return {key: tenant_id for key, tenant_id in cur.fetchall() if tenant_id is not None}
+
+
+@with_connection
 def domain_key_exists(conn, key: str) -> bool:
     with conn.cursor() as cur:
         cur.execute("SELECT 1 FROM domains WHERE key = %s LIMIT 1", (key,))

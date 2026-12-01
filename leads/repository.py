@@ -189,6 +189,7 @@ def find_lead_owner(conn, session_id: str) -> dict[str, Any] | None:
 _LEAD_FILTER = """
     is_active is TRUE
     AND (%(domain)s::text IS NULL OR domain = %(domain)s::text)
+    AND (%(status)s::text IS NULL OR COALESCE(status, 'OPEN') = %(status)s::text)
     AND (%(since)s::timestamptz IS NULL OR created_at >= %(since)s::timestamptz)
     AND (%(until)s::timestamptz IS NULL OR created_at < %(until)s::timestamptz)
     AND EXISTS (
@@ -198,40 +199,44 @@ _LEAD_FILTER = """
     )
 """
 
+_LEAD_COLUMNS = """
+    session_id,
+    COALESCE(contact_name, '') AS name,
+    COALESCE(email, '') AS email,
+    COALESCE(mobile, '') AS mobile_number,
+    COALESCE(country, '') AS country,
+    COALESCE(status, 'OPEN') AS status,
+    COALESCE(summary, '') AS summary,
+    domain,
+    COALESCE(channel, 'web') AS channel,
+    created_at AS time
+"""
+
+
+def _lead_params(domain=None, since=None, until=None, status=None) -> dict[str, Any]:
+    return {"domain": domain, "since": since, "until": until, "status": status}
+
 
 @with_connection
-def recent_leads(conn, domain: str | None, since, until, limit: int) -> list[dict[str, Any]]:
-    """The newest `limit` leads (optionally of one domain key, created in [since, until)), newest first."""
+def recent_leads(conn, domain: str | None, since, until, limit: int, status: str | None = None) -> list[dict[str, Any]]:
+    """The newest `limit` leads (optionally of one domain key or status, created in [since, until)), newest first."""
     query = sql.SQL(
-        """
-        SELECT session_id,
-               COALESCE(contact_name, '') AS name,
-               COALESCE(email, '') AS email,
-               COALESCE(mobile, '') AS mobile_number,
-               COALESCE(country, '') AS country,
-               COALESCE(status, 'OPEN') AS status,
-               COALESCE(summary, '') AS summary,
-               domain,
-               COALESCE(channel, 'web') AS channel,
-               created_at AS time
-        FROM chat_info
-        WHERE """
+        "SELECT "
+        + _LEAD_COLUMNS
+        + " FROM chat_info WHERE "
         + _LEAD_FILTER
-        + """
-        ORDER BY created_at DESC
-        LIMIT %(limit)s;
-        """
+        + " ORDER BY created_at DESC LIMIT %(limit)s"
     ).format(table=sql.Identifier(config.table_name))
     with conn.cursor(row_factory=dict_row) as cur:
-        cur.execute(query, {"domain": domain, "since": since, "until": until, "limit": limit})
+        cur.execute(query, {**_lead_params(domain, since, until, status), "limit": limit})
         return cur.fetchall()
 
 
 @with_connection
-def lead_counts(conn, domain: str | None, since, until) -> dict[str, Any]:
+def lead_counts(conn, domain: str | None, since, until, status: str | None = None) -> dict[str, Any]:
     """Counts of leads (same filter as recent_leads): total, per domain, per status and per day (newest 31 days)."""
     where = sql.SQL(_LEAD_FILTER).format(table=sql.Identifier(config.table_name))
-    params = {"domain": domain, "since": since, "until": until}
+    params = _lead_params(domain, since, until, status)
 
     def grouped(expr: str, order: str, limit: int) -> sql.Composed:
         head = sql.SQL(f"SELECT {expr} AS k, COUNT(*) AS n FROM chat_info WHERE ")
@@ -249,3 +254,76 @@ def lead_counts(conn, domain: str | None, since, until) -> dict[str, Any]:
             cur.execute(grouped(expr, order, limit), params)
             out[name] = {row["k"]: row["n"] for row in cur.fetchall()}
     return out
+
+
+@with_connection
+def find_lead(conn, session_id: str) -> dict[str, Any] | None:
+    """One lead by session id (same columns and rule as recent_leads, plus summary_generated_at); None if absent."""
+    query = sql.SQL(
+        "SELECT "
+        + _LEAD_COLUMNS
+        + ", summary_generated_at FROM chat_info WHERE session_id = %(session)s AND "
+        + _LEAD_FILTER
+        + " LIMIT 1"
+    ).format(table=sql.Identifier(config.table_name))
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(query, {**_lead_params(), "session": session_id})
+        return cur.fetchone()
+
+
+@with_connection
+def transcript(conn, session_id: str, limit: int) -> tuple[int, list[dict[str, Any]]]:
+    """(stored message count, the oldest `limit` messages as {type, content, time}) of one session, oldest first.
+
+    `session_id` must be a UUID (the history table's column type). Read-only.
+    """
+    table = sql.Identifier(config.table_name)
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(sql.SQL("SELECT COUNT(*) AS n FROM {} WHERE session_id = %s::uuid").format(table), (session_id,))
+        total = cur.fetchone()["n"]
+        cur.execute(
+            sql.SQL(
+                "SELECT message->>'type' AS type, COALESCE(message->'data'->>'content', '') AS content, "
+                "created_at AS time FROM {} WHERE session_id = %s::uuid ORDER BY id LIMIT %s"
+            ).format(table),
+            (session_id, limit),
+        )
+        return total, cur.fetchall()
+
+
+@with_connection
+def chat_activity(conn, domain: str | None, since, until) -> list[dict[str, Any]]:
+    """Per domain key, for the leads of recent_leads' filter (conversations started in [since, until)):
+    conversations, those with a stored email or phone, and their stored messages (all, and the visitor's).
+    Most conversations first. Counts only: no personal data.
+    """
+    query = sql.SQL(
+        """
+        WITH l AS (
+            SELECT session_id, COALESCE(domain, '') AS domain,
+                   (COALESCE(email, '') <> '' OR COALESCE(mobile, '') <> '') AS has_contact
+            FROM chat_info
+            WHERE """
+        + _LEAD_FILTER
+        + """
+        ), m AS (
+            SELECT h.session_id::text AS session_id,
+                   COUNT(*) AS messages,
+                   COUNT(*) FILTER (WHERE h.message->>'type' = 'human') AS visitor_messages
+            FROM {table} h
+            WHERE h.session_id::text IN (SELECT session_id FROM l)
+            GROUP BY 1
+        )
+        SELECT l.domain,
+               COUNT(*) AS conversations,
+               COUNT(*) FILTER (WHERE l.has_contact) AS leads_with_contact,
+               COALESCE(SUM(m.messages), 0)::bigint AS messages,
+               COALESCE(SUM(m.visitor_messages), 0)::bigint AS visitor_messages
+        FROM l LEFT JOIN m USING (session_id)
+        GROUP BY l.domain
+        ORDER BY conversations DESC, l.domain;
+        """
+    ).format(table=sql.Identifier(config.table_name))
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(query, _lead_params(domain, since, until))
+        return cur.fetchall()

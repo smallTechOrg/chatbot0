@@ -250,14 +250,34 @@ session and `LOCK_LEGACY_API`, and never skips the bearer check.
 
 | Tool | Purpose |
 |---|---|
-| `list_recent_leads` | Newest leads first (max 50), by `domain`, `since`, `until`. Personal data: bounded list only. |
+| `list_recent_leads` | Newest leads first (max 50), by `domain`, `status`, `since`, `until`. Personal data: bounded list only. |
 | `count_leads` | Total and per domain, status and day, same filters. No personal data. |
+| `get_lead_conversation` | One lead's stored transcript by `session_id`: lead details, stored summary, message count, messages oldest first (as the dashboard shows them), cut at `max_chars` (default 6000, max 30000) and 200 messages. Personal data. |
+| `get_chat_activity` | Per domain and in total, for conversations started in `since`..`until`: conversations, messages, visitor messages, leads with a stored email or phone, conversion rate. At most 50 domains. No personal data. |
 | `list_prompt_domains` | Domain keys that have prompts, with counts. |
 | `get_domain_prompts` | The prompts (agent type, type, text) of one domain key. |
 
 Tools never write and never call an LLM; API keys and secrets are not exposed. Errors in a tool are `isError`
 results. Try it: `curl -s -X POST $URL/mcp -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json'
 -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'`. Spec: `tools0/spec/mcp.md`.
+
+**Admin links.** Every lead carries `url` (`<base>/dashboard/?lead=<session_id>`, the leads dashboard) and
+`domain_url`; every domain carries a link to the account that owns its key (`<base>/admin/#tenant-<id>`, as `url`,
+or in `domain_urls` for `count_leads`). `<base>` is `PUBLIC_BASE_URL`, else the scheme and host of `DASHBOARD_URL`
+(its path and query are dropped: an old value carries a secret in `?h=`). A link is left out when neither gives a
+base URL, and a domain link also when no account owns the key. The dashboard does not read `?lead=` yet: the link
+opens the lead list, and the lead's row opens the conversation. `/admin/` is for admins.
+
+**What the data does not hold.** A conversation is a `chat_info` row whose visitor wrote at least once, dated by
+`chat_info.created_at`. Widget opens without a message, page views and the page a chat started on are not stored,
+so there is no source-page filter and the conversion rate is "conversations with a stored email or phone /
+conversations" (WhatsApp chats always have a phone number). "Top questions" would need an LLM or text clustering,
+so it is not offered. Leads hidden on the dashboard (`is_active = false`) are left out everywhere.
+
+**Privacy.** Leads and transcripts are personal data. Lists are bounded and newest first (50 leads); a transcript
+is one lead per call, capped in characters and messages; the count and activity tools return numbers only. Staff
+remarks and the capture `metadata` (which holds the visitor's raw message) are never returned, nor are sessions
+that are not leads. Nothing a tool returns is logged.
 
 ## WhatsApp
 
