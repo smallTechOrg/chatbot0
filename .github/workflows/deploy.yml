@@ -153,6 +153,17 @@ jobs:
       - name: Deploy to Cloud Run (no traffic yet)
         run: |
           secrets="GROQ_API_KEY=GROQ_API_KEY:latest,DATABASE_URL=POSTGRES_URL:latest,SLACK_WEBHOOK_URL=SLACK_WEBHOOK_URL:latest,CHATBOT0_SECRET_KEY=CHATBOT0_SECRET_KEY:latest,CHATBOT0_MCP_TOKEN=CHATBOT0_MCP_TOKEN:latest,CHATBOT0_ZER0_CLIENT_SECRET=CHATBOT0_ZER0_CLIENT_SECRET:latest"
+          # The old CHATBOT0_SECRET_KEY, only while a key rotation is under way (DEPLOYMENT.md, "Rotating
+          # CHATBOT0_SECRET_KEY"): mounted when the secret CHATBOT0_SECRET_KEY_PREVIOUS exists. --set-secrets replaces
+          # the whole list, so once the secret is deleted the next deploy drops it. Only metadata is read here.
+          if check=$(gcloud secrets describe CHATBOT0_SECRET_KEY_PREVIOUS --format='value(name)' 2>&1); then
+            secrets="$secrets,CHATBOT0_SECRET_KEY_PREVIOUS=CHATBOT0_SECRET_KEY_PREVIOUS:latest"
+            echo "Mounting CHATBOT0_SECRET_KEY_PREVIOUS: a key rotation is under way."
+          elif grep -q NOT_FOUND <<<"$check"; then
+            echo "No CHATBOT0_SECRET_KEY_PREVIOUS secret: not mounted."
+          else
+            echo "::warning::Could not check for the CHATBOT0_SECRET_KEY_PREVIOUS secret, so it is not mounted. The deploy account needs roles/secretmanager.viewer (scripts/gcp_setup.sh grants it)."
+          fi
           args=(
             --image "$IMAGE"
             --region "$REGION"
