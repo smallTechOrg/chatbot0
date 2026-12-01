@@ -8,8 +8,8 @@
 #   DEPLOY_SA=github-deployer@ai-agent-boilerplate0.iam.gserviceaccount.com \
 #   ./scripts/gcp_setup.sh
 #
-# DEPLOY_SA is the service account whose key is in the GCP_SA_KEY variable of
-# the staging and production GitHub environments. It gets the roles the
+# DEPLOY_SA is the service account the deploy workflow acts as, keyless through
+# Workload Identity Federation (provider chatbot0-github in the infra repo). It gets the roles the
 # workflow needs; nothing else is changed on it.
 set -euo pipefail
 

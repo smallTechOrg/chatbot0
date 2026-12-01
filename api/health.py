@@ -1,13 +1,14 @@
 """GET /health: the app and the database, for Cloud Run and the deploy smoke test."""
 
-import contextlib
+import logging
 
 from flask import Blueprint, jsonify
 
 from core import config
-from core.db_pool import get_connection, get_pool
+from core.db_pool import get_connection
 
 health_bp = Blueprint("health", __name__)
+log = logging.getLogger(__name__)
 
 
 @health_bp.route("/health", methods=["GET"])
@@ -32,10 +33,8 @@ def health():
         status["database"] = "connected"
         code = 200
     except Exception as e:
-        status["database_error"] = str(e)
+        # The endpoint is public: the error (host, user, driver message) goes to the log only.
+        log.warning("health: database check failed: %s", e)
         code = 503
-
-    with contextlib.suppress(Exception):  # the pool could not even be built
-        status["pool"] = get_pool().get_stats()
 
     return jsonify(status), code

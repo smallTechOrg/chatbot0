@@ -17,6 +17,7 @@ concurrency:
 
 permissions:
   contents: read
+  id-token: write # keyless Google Cloud sign-in (Workload Identity Federation)
 
 env:
   PROJECT_ID: ${{ vars.GCP_PROJECT }}
@@ -71,8 +72,8 @@ jobs:
     needs: test
     runs-on: ubuntu-24.04   # ubuntu-latest (26.04) has no Python 3.12.10 build
     # main deploys with the production GitHub environment, staging with
-    # staging. Each holds the variables GCP_PROJECT, GCP_SA_KEY (a secret when set, else a variable; the
-    # github-deployer service account), APP_ENV, DB_NAME and DASHBOARD_URL.
+    # staging. Each holds the variables GCP_PROJECT, APP_ENV and DB_NAME, and the secret DASHBOARD_URL. Google Cloud
+    # access is keyless (no GCP_SA_KEY any more).
     environment: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
     env:
       APP_ENV: ${{ vars.APP_ENV }}
@@ -106,10 +107,9 @@ jobs:
           missing=""
           for setting in \
             "GCP_PROJECT=${{ vars.GCP_PROJECT != '' }}" \
-            "GCP_SA_KEY=${{ (secrets.GCP_SA_KEY || vars.GCP_SA_KEY) != '' }}" \
             "APP_ENV=${{ vars.APP_ENV != '' }}" \
             "DB_NAME=${{ vars.DB_NAME != '' }}" \
-            "DASHBOARD_URL=${{ vars.DASHBOARD_URL != '' }}" \
+            "DASHBOARD_URL=${{ secrets.DASHBOARD_URL != '' }}" \
             "CHATBOT0_ZER0_ISSUER=${{ vars.CHATBOT0_ZER0_ISSUER != '' }}" \
             "CLOUD_RUN_MIN_INSTANCES=${{ vars.CLOUD_RUN_MIN_INSTANCES != '' }}"; do
             [ "${setting#*=}" = "true" ] || missing="$missing ${setting%%=*}"
@@ -127,10 +127,13 @@ jobs:
 
       - uses: actions/checkout@v4
 
+      # Keyless (Workload Identity Federation, provider chatbot0-github in the infra repo): no key is stored in
+      # GitHub. The repository is public, so its Actions logs are too: never pass a credential through a variable.
       - uses: google-github-actions/auth@v2
         with:
           project_id: ${{ vars.GCP_PROJECT }}
-          credentials_json: ${{ secrets.GCP_SA_KEY || vars.GCP_SA_KEY }}
+          workload_identity_provider: projects/870371939888/locations/global/workloadIdentityPools/github/providers/chatbot0-github
+          service_account: github-deployer@ai-agent-boilerplate0.iam.gserviceaccount.com
 
       - uses: google-github-actions/setup-gcloud@v2
 
@@ -153,7 +156,7 @@ jobs:
         # Plain settings. Secrets come from Secret Manager (--set-secrets below).
         env:
           DB_NAME: ${{ vars.DB_NAME }}
-          DASHBOARD_URL: ${{ vars.DASHBOARD_URL }}
+          DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
         run: |
           cat > "$RUNNER_TEMP/env.yaml" <<EOF
           APP_ENV: "${APP_ENV}"
@@ -178,7 +181,8 @@ jobs:
           PERIODIC_SUMMARY_TIMEZONE: "Asia/Kolkata"
           DB_APPLICATION_NAME: "${SERVICE}"
           EOF
-          cat "$RUNNER_TEMP/env.yaml"
+          # Names only: values may carry secrets and this repository's logs are public.
+          sed 's/:.*//' "$RUNNER_TEMP/env.yaml"
 
       - name: Deploy to Cloud Run (no traffic yet)
         run: |
