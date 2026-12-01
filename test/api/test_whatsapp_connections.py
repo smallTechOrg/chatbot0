@@ -17,6 +17,8 @@ def graph(monkeypatch):
     monkeypatch.setattr(config, "CHATBOT0_SECRET_KEY", "unit-test-secret-key")
     state = {"check": GraphResult(True, {"display_phone_number": "+1 555 0100", "verified_name": "Acme"}), "sent": []}
     monkeypatch.setattr(management, "check_number", lambda pnid, token: state["check"])
+    state["waba"] = None
+    monkeypatch.setattr(management, "discover_waba", lambda pnid, token: state["waba"])
 
     def fake_send(pnid, token, to, body):
         state["sent"].append((to, body))

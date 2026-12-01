@@ -8,6 +8,7 @@ import unicodedata
 from whatsapp.client import OUTSIDE_SERVICE_WINDOW
 
 PHONE_NUMBER_ID = re.compile(r"^\d{5,20}$")
+WABA_ID = re.compile(r"^\d{5,20}$")
 RECIPIENT = re.compile(r"^\+?\d{7,15}$")
 
 # Graph API codes with a known fix, shown next to a failed test message.

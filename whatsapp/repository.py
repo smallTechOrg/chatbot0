@@ -13,7 +13,7 @@ from core.db_pool import with_connection
 # Columns safe to show: never the encrypted credentials.
 _PUBLIC = (
     "id, phone_number_id, domain_key, display_number, verified_name, verify_token, status, name_status, number_status, "
-    "last_message_at, last_error, last_error_at, created_at, updated_at"
+    "waba_id, last_message_at, last_error, last_error_at, created_at, updated_at"
 )
 
 
@@ -228,3 +228,86 @@ def ensure_chat_info(conn, session_id: str, domain: str, request_type: str, mobi
             """,
             (session_id, request_type, domain, mobile, name),
         )
+
+
+@with_connection
+def set_waba_id(conn, connection_id: str, waba_id: str | None) -> bool:
+    """Save the WhatsApp Business Account id (None clears it)."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "UPDATE whatsapp_connections SET waba_id = %s, updated_at = NOW() WHERE id = %s;",
+            (waba_id, connection_id),
+        )
+        return cur.rowcount > 0
+
+
+# Delivery progress only moves forward (Meta can deliver "read" before "delivered"); a failure always wins.
+_STATUS_RANK = {"accepted": 0, "sent": 1, "delivered": 2, "read": 3, "failed": 9}
+
+
+@with_connection
+def record_outbound(
+    conn,
+    connection_id: str,
+    to: str,
+    kind: str,
+    template: str | None,
+    body: str | None,
+    status: str,
+    wa_message_id: str | None = None,
+    error: str | None = None,
+    error_code: int | None = None,
+) -> str:
+    """One row per message sent. Returns its id."""
+    row_id = str(uuid.uuid4())
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO whatsapp_outbound
+                (id, connection_id, wa_message_id, "to", kind, template, body, status, error, error_code)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s);
+            """,
+            (row_id, connection_id, wa_message_id, to, kind, template, body, status, (error or None), error_code),
+        )
+    return row_id
+
+
+@with_connection
+def update_outbound_status(
+    conn, connection_id: str, wa_message_id: str, status: str, error: str | None = None, error_code: int | None = None
+) -> bool:
+    """Apply a Meta delivery status to the message it is about. True when a row was changed."""
+    if status not in _STATUS_RANK:
+        return False
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT id, status FROM whatsapp_outbound WHERE connection_id = %s AND wa_message_id = %s FOR UPDATE;",
+            (connection_id, wa_message_id),
+        )
+        row = cur.fetchone()
+        if row is None:
+            return False
+        if status != "failed" and _STATUS_RANK.get(row[1], 0) >= _STATUS_RANK[status]:
+            return False
+        cur.execute(
+            """
+            UPDATE whatsapp_outbound SET status = %s,
+                error = COALESCE(%s, error), error_code = COALESCE(%s, error_code), updated_at = NOW()
+            WHERE id = %s;
+            """,
+            (status, (error or None) and error[:500], error_code, row[0]),
+        )
+        return True
+
+
+@with_connection
+def list_outbound(conn, connection_id: str, limit: int = 20) -> list[dict]:
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            """
+            SELECT id, wa_message_id, "to", kind, template, status, error, error_code, created_at, updated_at
+            FROM whatsapp_outbound WHERE connection_id = %s ORDER BY created_at DESC LIMIT %s;
+            """,
+            (connection_id, limit),
+        )
+        return cur.fetchall()
