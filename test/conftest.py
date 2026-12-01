@@ -316,3 +316,14 @@ def fake_zer0(_fake_zer0_server, monkeypatch):
     zer0.reset_cache()
     yield server
     zer0.reset_cache()
+
+
+@pytest.fixture(autouse=True)
+def _no_graph_api_calls(monkeypatch):
+    """No test may reach the real WhatsApp Graph API: a test that sends or checks stubs its own client call."""
+    from whatsapp import client as wa_client
+
+    def refuse(method, url, **kwargs):
+        raise AssertionError(f"test tried a real HTTP call: {method} {url.split('?')[0]}")
+
+    monkeypatch.setattr(wa_client.requests, "request", refuse)

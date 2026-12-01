@@ -5,6 +5,7 @@ import { ApiError, whatsapp, type GraphCheck, type WhatsAppConnection } from "@/
 import { alertError, alertOk, btnPrimary, btnSecondary, card, input, label } from "./classes";
 import { useMe } from "./SessionContext";
 import DisplayNameStatus from "./DisplayNameStatus";
+import OutreachPanel from "./OutreachPanel";
 
 function describeCheck(check: GraphCheck | null | undefined): { ok: boolean; text: string } | null {
   if (!check) return null;
@@ -114,6 +115,7 @@ function ConnectionCard({ connection, editable, domainKeys, onChanged }: { conne
             </div>
             <button type="submit" className={btnSecondary}>Send test</button>
           </form>
+          <OutreachPanel connection={connection} onChanged={onChanged} />
         </>
       )}
       {notice && (

@@ -1,0 +1,213 @@
+"""
+Outreach: send an approved WhatsApp message template to someone who has not written first.
+
+`send_template` is the one entry point. The manual test send in the dashboard calls it today; business rules or
+the AI agent can call it later. It sends the template, records the message in `whatsapp_outbound` (Meta's delivery
+statuses update that row from the webhook), makes the lead row and adds the rendered text to the chat history so the
+bot has the context when the person replies (the inbound flow takes over from there).
+
+Templates are read from Meta (never stored) and cached in memory for a minute.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import threading
+import time
+from typing import Any
+
+from chat.history import get_session_history
+from core.errors import ServiceError
+from whatsapp import client, repository
+from whatsapp.service import REQUEST_TYPE, session_id_for
+
+logger = logging.getLogger(__name__)
+
+CACHE_SECONDS = 60
+MAX_PARAM_LENGTH = 1024
+RECIPIENT_DIGITS = re.compile(r"^\d{7,15}$")
+_PLACEHOLDER = re.compile(r"\{\{\s*([^{}\s]+)\s*\}\}")
+
+_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_cache_lock = threading.Lock()
+
+
+class OutreachError(ServiceError):
+    """A send that cannot go ahead; `status` is the HTTP status the API answers with."""
+
+
+def clear_cache() -> None:
+    with _cache_lock:
+        _cache.clear()
+
+
+def _placeholders(text: str) -> list[str]:
+    seen: list[str] = []
+    for name in _PLACEHOLDER.findall(text or ""):
+        if name not in seen:
+            seen.append(name)
+    return seen
+
+
+def _numbered(names: list[str]) -> bool:
+    """True when the placeholders are exactly {{1}} .. {{n}}."""
+    return sorted(names, key=lambda n: int(n) if n.isdigit() else 0) == [str(i) for i in range(1, len(names) + 1)]
+
+
+def normalize_template(raw: dict[str, Any]) -> dict[str, Any]:
+    """One Meta template as the UI and the sender use it, with the reason it cannot be sent (if any)."""
+    header, body, footer = "", "", ""
+    problem = None
+    for comp in raw.get("components") or []:
+        kind = (comp.get("type") or "").upper()
+        if kind == "HEADER":
+            if (comp.get("format") or "TEXT").upper() == "TEXT":
+                header = comp.get("text") or ""
+            else:
+                problem = "Its header is an image, video or document, which is not supported yet."
+        elif kind == "BODY":
+            body = comp.get("text") or ""
+        elif kind == "FOOTER":
+            footer = comp.get("text") or ""
+        elif kind == "BUTTONS":
+            for button in comp.get("buttons") or []:
+                if "{{" in (button.get("url") or ""):
+                    problem = problem or "It has a button with a variable link, which is not supported yet."
+    header_names, body_names = _placeholders(header), _placeholders(body)
+    if not (_numbered(header_names) and _numbered(body_names)):
+        problem = problem or "It uses named placeholders, which are not supported yet."
+    status = raw.get("status") or "UNKNOWN"
+    return {
+        "name": raw.get("name") or "",
+        "language": raw.get("language") or "",
+        "status": status,
+        "category": raw.get("category") or "",
+        "header": header,
+        "body": body,
+        "footer": footer,
+        "header_params": len(header_names),
+        "body_params": len(body_names),
+        "sendable": status == "APPROVED" and problem is None,
+        "problem": problem,
+    }
+
+
+def list_templates(connection: dict[str, Any], force: bool = False) -> list[dict[str, Any]]:
+    """The connection's templates from Meta (cached for CACHE_SECONDS). Raises OutreachError."""
+    waba_id = connection.get("waba_id")
+    if not waba_id:
+        raise OutreachError("This number has no WhatsApp Business Account ID yet. Enter it on the connection.", 409)
+    key = f"{connection['id']}:{waba_id}"
+    with _cache_lock:
+        hit = _cache.get(key)
+        if hit and not force and time.monotonic() - hit[0] < CACHE_SECONDS:
+            return hit[1]
+    token = connection["access_token"]
+    result = client.list_templates(waba_id, token)
+    if not result.ok:
+        message = (result.error or "unknown error").replace(token, "[token]")
+        logger.warning(f"[WHATSAPP] connection {connection['id']} template list failed: code={result.code} {message}")
+        raise OutreachError(f"Meta did not return the templates: {message}", 502)
+    templates = [normalize_template(t) for t in (result.data or {}).get("data") or []]
+    templates.sort(key=lambda t: (not t["sendable"], t["name"], t["language"]))
+    with _cache_lock:
+        _cache[key] = (time.monotonic(), templates)
+    return templates
+
+
+def render(template: dict[str, Any], header_params: list[str], body_params: list[str]) -> str:
+    """The text the person sees: header, body (placeholders filled in) and footer."""
+
+    def fill(text: str, params: list[str]) -> str:
+        return _PLACEHOLDER.sub(lambda m: params[int(m.group(1)) - 1] if m.group(1).isdigit() else m.group(0), text)
+
+    parts = [fill(template["header"], header_params), fill(template["body"], body_params), template["footer"]]
+    return "\n\n".join(p for p in parts if p)
+
+
+def _clean_params(values: Any, expected: int, what: str) -> list[str]:
+    values = [] if values is None else values
+    if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+        raise OutreachError(f"The {what} values must be a list of text.", 400)
+    values = [v.strip() for v in values]
+    if len(values) != expected:
+        raise OutreachError(f"This template needs {expected} {what} value(s); {len(values)} given.", 400)
+    for value in values:
+        if not value:
+            raise OutreachError(f"Every {what} value must be filled in.", 400)
+        if len(value) > MAX_PARAM_LENGTH or re.search(r"[\n\r\t]| {4}", value):
+            raise OutreachError(
+                f"A {what} value cannot contain line breaks, tabs or four spaces in a row, "
+                f"or be longer than {MAX_PARAM_LENGTH} characters.",
+                400,
+            )
+    return values
+
+
+def send_template(
+    connection: dict[str, Any],
+    to_wa_id: str,
+    template_name: str,
+    language: str,
+    body_params: list[str],
+    header_params: list[str] | None = None,
+) -> dict[str, Any]:
+    """
+    Send an approved template from *connection* (with credentials) to *to_wa_id*.
+
+    Raises OutreachError for a request that cannot be sent (bad number, unknown or unapproved template, wrong number
+    of values). Returns {"ok": True, "id", "to", "wa_message_id", "status", "text"} once Meta accepted it, or
+    {"ok": False, "error", "code", "id"} when Meta refused it (the refusal is recorded too).
+    """
+    to = (to_wa_id or "").strip().replace(" ", "").replace("-", "").lstrip("+")
+    if not RECIPIENT_DIGITS.match(to):
+        raise OutreachError("Enter the recipient with country code, digits only, e.g. 919876543210.", 400)
+    template = next(
+        (t for t in list_templates(connection) if t["name"] == template_name and t["language"] == language), None
+    )
+    if template is None:
+        raise OutreachError(f"No template {template_name!r} in language {language!r} on this account.", 404)
+    if template["status"] != "APPROVED":
+        raise OutreachError(f"Template {template_name!r} is {template['status']}, not APPROVED.", 400)
+    if not template["sendable"]:
+        raise OutreachError(f"Template {template_name!r} cannot be sent from here. {template['problem']}", 400)
+    body_values = _clean_params(body_params, template["body_params"], "body")
+    header_values = _clean_params(header_params, template["header_params"], "header")
+
+    components = []
+    if header_values:
+        components.append({"type": "header", "parameters": [{"type": "text", "text": v} for v in header_values]})
+    if body_values:
+        components.append({"type": "body", "parameters": [{"type": "text", "text": v} for v in body_values]})
+    text = render(template, header_values, body_values)
+    token = connection["access_token"]
+    result = client.send_template(connection["phone_number_id"], token, to, template_name, language, components)
+    if not result.ok:
+        error = (result.error or "send failed").replace(token, "[token]")
+        logger.warning(f"[WHATSAPP] connection {connection['id']} template send failed: code={result.code} {error}")
+        row_id = repository.record_outbound(
+            connection["id"], to, "template", template_name, text, "failed", error=error, error_code=result.code
+        )
+        return {"ok": False, "id": row_id, "error": error, "code": result.code}
+
+    messages = (result.data or {}).get("messages") or [{}]
+    wa_message_id = messages[0].get("id")
+    row_id = repository.record_outbound(
+        connection["id"], to, "template", template_name, text, "accepted", wa_message_id=wa_message_id
+    )
+    try:
+        session_id = session_id_for(connection["phone_number_id"], to)
+        repository.ensure_chat_info(session_id, connection["domain_key"], REQUEST_TYPE, f"+{to}", None)
+        get_session_history(session_id).add_ai_message(text)
+    except Exception:
+        # The message is already on its way: report it as sent, and leave a trace of the missing context.
+        logger.exception(f"[WHATSAPP] connection {connection['id']}: template sent but the lead or history failed")
+    return {
+        "ok": True,
+        "id": row_id,
+        "to": f"+{to}",
+        "wa_message_id": wa_message_id,
+        "status": "accepted",
+        "text": text,
+    }

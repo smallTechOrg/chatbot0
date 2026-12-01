@@ -282,6 +282,8 @@ export interface WhatsAppConnection {
   verified_name: string | null;
   verify_token: string;
   status: string;
+  /** The WhatsApp Business Account that owns the number (message templates live under it); null until found or entered. */
+  waba_id: string | null;
   /** Meta's display-name review of the number, as of the last token check. */
   name_status: string | null;
   number_status: string | null;
@@ -292,11 +294,49 @@ export interface WhatsAppConnection {
 
 export interface GraphCheck {
   ok: boolean;
+  waba_id?: string | null;
   error?: string;
   display_number?: string;
   verified_name?: string;
   name_status?: string | null;
   number_status?: string | null;
+}
+
+export interface MessageTemplate {
+  name: string;
+  language: string;
+  /** Meta's review status: APPROVED, PENDING, REJECTED, PAUSED... Only APPROVED can be sent. */
+  status: string;
+  category: string;
+  header: string;
+  body: string;
+  footer: string;
+  header_params: number;
+  body_params: number;
+  sendable: boolean;
+  /** Why an approved template still cannot be sent from here (null when it can). */
+  problem: string | null;
+}
+
+export interface OutboundMessage {
+  id: string;
+  to: string;
+  kind: string;
+  /** The template name; null for a free-text test message. */
+  template: string | null;
+  /** accepted (by Meta), sent, delivered, read or failed. */
+  status: string;
+  error: string | null;
+  error_code: number | null;
+  created_at: string;
+}
+
+export interface SendTemplateInput {
+  to: string;
+  template: string;
+  language: string;
+  body_params: string[];
+  header_params?: string[];
 }
 
 export interface NewConnection {
@@ -311,7 +351,7 @@ export const whatsapp = {
   get: (id: string) => request<{ connection: WhatsAppConnection; domain_keys: string[] }>(`/api/whatsapp/connections/${id}`),
   create: (input: NewConnection) =>
     request<{ connection: WhatsAppConnection; check: GraphCheck }>("/api/whatsapp/connections", { method: "POST", body: input }),
-  update: (id: string, changes: Partial<Omit<NewConnection, "phone_number_id">>) =>
+  update: (id: string, changes: Partial<Omit<NewConnection, "phone_number_id">> & { waba_id?: string }) =>
     request<{ check: GraphCheck | null }>(`/api/whatsapp/connections/${id}`, { method: "PATCH", body: changes }),
   check: (id: string) => request<{ check: GraphCheck }>(`/api/whatsapp/connections/${id}/check`, { method: "POST", body: {} }),
   test: (id: string, to: string, body: string) =>
@@ -319,6 +359,13 @@ export const whatsapp = {
       `/api/whatsapp/connections/${id}/test`,
       { method: "POST", body: { to, body } },
     ),
+  templates: (id: string) => request<{ templates: MessageTemplate[] }>(`/api/whatsapp/connections/${id}/templates`),
+  sendTemplate: (id: string, input: SendTemplateInput) =>
+    request<{ result: { ok: boolean; to?: string; error?: string; hint?: string } }>(
+      `/api/whatsapp/connections/${id}/send-template`,
+      { method: "POST", body: input },
+    ),
+  outbound: (id: string) => request<{ outbound: OutboundMessage[] }>(`/api/whatsapp/connections/${id}/outbound`),
 };
 
 export interface SlackStatus {
