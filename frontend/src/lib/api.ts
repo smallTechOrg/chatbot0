@@ -69,7 +69,7 @@ export class ApiError extends Error {
 
 let csrfToken = "";
 
-/** Remember the CSRF token the server issued (login, sign-up, accept and /api/auth/me return it). */
+/** Remember the CSRF token the server issued (/api/auth/me returns it). */
 export function setCsrfToken(token: string): void {
   csrfToken = token;
 }
@@ -144,17 +144,9 @@ export interface Me {
   csrf: string;
 }
 
-interface Signed {
-  user: User;
-  csrf: string;
-}
-
 export const auth = {
-  /** zer0_login: staff sign in through Zer0 at zer0_login_url (a full-page navigation, not fetch). */
-  status: () =>
-    request<{ needs_bootstrap: boolean; zer0_login?: boolean; zer0_login_url?: string | null }>("/api/auth/status", {
-      public: true,
-    }),
+  /** zer0_login: sign in through Zer0 at zer0_login_url (a full-page navigation, not fetch), the only sign-in. */
+  status: () => request<{ zer0_login: boolean; zer0_login_url: string | null }>("/api/auth/status", { public: true }),
   /** The signed-in user, or null when there is no session. */
   async me(): Promise<Me | null> {
     try {
@@ -166,51 +158,8 @@ export const auth = {
       throw err;
     }
   },
-  async login(email: string, password: string): Promise<User> {
-    const out = await request<Signed>("/api/auth/login", { method: "POST", body: { email, password }, public: true });
-    setCsrfToken(out.csrf);
-    return out.user;
-  },
-  async bootstrap(password: string, email: string, newPassword: string): Promise<User> {
-    const out = await request<Signed>("/api/auth/bootstrap", {
-      method: "POST",
-      body: { password, email, new_password: newPassword },
-      public: true,
-    });
-    setCsrfToken(out.csrf);
-    return out.user;
-  },
-  async accept(token: string, newPassword: string): Promise<User> {
-    const out = await request<Signed>("/api/auth/accept", {
-      method: "POST",
-      body: { token, new_password: newPassword },
-      public: true,
-    });
-    setCsrfToken(out.csrf);
-    return out.user;
-  },
   logout: (everywhere = false) => request<unknown>("/api/auth/logout", { method: "POST", body: { everywhere } }),
 };
-
-export interface SignupInput {
-  name: string;
-  website: string;
-  email: string;
-  password: string;
-  phone?: string;
-  description?: string;
-}
-
-/** Create an account (a not-yet-enabled tenant, its user and website). The visitor is signed in afterwards. */
-export async function signUp(input: SignupInput): Promise<{ user: User; domain: { key: string; address: string } }> {
-  const out = await request<Signed & { domain: { key: string; address: string } }>("/api/signup", {
-    method: "POST",
-    body: input,
-    public: true,
-  });
-  setCsrfToken(out.csrf);
-  return { user: out.user, domain: out.domain };
-}
 
 export type LeadStatus = "OPEN" | "QUALIFYING" | "CLOSED";
 
@@ -389,7 +338,8 @@ export interface AdminUser {
   id: number;
   email: string;
   is_admin: boolean;
-  invited: boolean;
+  /** Linked to a Zer0 account (has signed in with Zer0). */
+  zer0_linked: boolean;
   last_login_at: string | null;
 }
 
@@ -426,10 +376,6 @@ export const admin = {
   tenants: async () => (await request<{ tenants: AdminTenant[] }>("/api/admin/tenants")).tenants,
   updateTenant: (id: number, changes: { enabled?: boolean; trial_conversation_limit?: number; name?: string; plan?: string }) =>
     request<unknown>(`/api/admin/tenants/${id}`, { method: "PATCH", body: changes }),
-  invite: async (tenantId: number, email: string) =>
-    (await request<{ invite_link: string }>(`/api/admin/tenants/${tenantId}/users`, { method: "POST", body: { email } })).invite_link,
-  resetLink: async (userId: number) =>
-    (await request<{ link: string }>(`/api/admin/users/${userId}/reset-link`, { method: "POST", body: {} })).link,
   /** Any website under any website. Returns the new chain. */
   setParent: async (key: string, parentKey: string) =>
     (await request<{ chain: PromptChain }>(`/api/admin/domains/${encodeURIComponent(key)}/parent`, { method: "PUT", body: { parent_key: parentKey } })).chain,

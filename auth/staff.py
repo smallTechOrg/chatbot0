@@ -1,9 +1,9 @@
-"""smallTech staff sign in with Zer0; customers keep email + password.
+"""Sign-in through Zer0: the only way into chatbot0's web pages.
 
-chatbot0 has two kinds of account. Customers (website owners, each in their own tenant) sign in with email +
-password, as before. smallTech staff are the people in the Zer0 tenant `smalltech`; with Zer0 sign-in on, they
-sign in only through Zer0 ("Sign in with Google (smallTech staff)") and become users of chatbot0's smallTech
-tenant. Their chatbot0 role follows their Zer0 role for chatbot0, on every sign-in:
+smallTech staff are the people in the Zer0 tenant `smalltech`; they sign in with Google through Zer0 ("Sign in
+with Google") and become users of chatbot0's smallTech tenant. There is no password login, and accounts of other
+chatbot0 tenants (former customer sign-ups) cannot sign in. Their chatbot0 role follows their Zer0 role for
+chatbot0, on every sign-in:
 
 - admin  -> a chatbot0 admin (is_admin: every tenant, /admin/);
 - editor -> a smallTech staff user (not admin): the dashboard of the smallTech tenant's own websites, with
@@ -18,7 +18,6 @@ from typing import Any
 
 from auth import repository, zer0
 from auth.service import AuthError, normalize_email
-from core import config
 from core.schema import SMALLTECH_TENANT
 from tenancy import repository as tenants
 
@@ -34,13 +33,6 @@ class StaffSignInError(AuthError):
 def smalltech_tenant_id() -> int | None:
     tenant = tenants.find_tenant_by_name(SMALLTECH_TENANT)
     return tenant["id"] if tenant else None
-
-
-def password_login_blocked(user: dict[str, Any]) -> bool:
-    """While Zer0 sign-in is on, smallTech staff sign in only with Zer0 (unless CHATBOT0_LEGACY_LOGIN)."""
-    if not zer0.web_sign_in_enabled() or config.CHATBOT0_LEGACY_LOGIN:
-        return False
-    return user["tenant_id"] == smalltech_tenant_id()
 
 
 def sign_in(claims: dict[str, Any]) -> dict[str, Any]:
@@ -68,7 +60,7 @@ def sign_in(claims: dict[str, Any]) -> dict[str, Any]:
     if user is None:
         user = repository.find_user_by_email(email)
         if user is None:
-            user = repository.create_user(tenant_id, email, None, role == "admin")
+            user = repository.create_user(tenant_id, email, role == "admin")
             if user is None:  # created at the same moment by another sign-in
                 user = repository.find_user_by_email(email)
         elif user["zer0_sub"] and user["zer0_sub"] != sub:
@@ -76,10 +68,10 @@ def sign_in(claims: dict[str, Any]) -> dict[str, Any]:
     if user is None:
         raise StaffSignInError("conflict", "The account could not be created. Try again.")
     if user["tenant_id"] != tenant_id:
-        # A customer account with the same email: Zer0 staff sign-in must never take it over or make it admin.
+        # An account of another tenant with the same email: Zer0 staff sign-in must never take it over or make
+        # it admin.
         raise StaffSignInError(
-            "customer_account",
-            "This email belongs to a customer account. Sign in with email and password, or ask a chatbot0 admin.",
+            "customer_account", "This email belongs to a customer account, not to smallTech. Ask a chatbot0 admin."
         )
     updated = repository.set_zer0_staff(user["id"], sub, role == "admin")
     if updated is None:

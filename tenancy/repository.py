@@ -3,7 +3,6 @@
 from datetime import datetime
 from typing import Any
 
-from psycopg.errors import UniqueViolation
 from psycopg.rows import dict_row
 
 from core.db_pool import with_connection
@@ -164,32 +163,6 @@ def trial_status(
 
 
 @with_connection
-def create_tenant_with_user(conn, name: str, email: str, password_hash: str) -> dict[str, Any] | None:
-    """A new disabled tenant and its first user, in one transaction. None when the email is taken."""
-    try:
-        with conn.cursor(row_factory=dict_row) as cur:
-            cur.execute("INSERT INTO tenants (name) VALUES (%s) RETURNING id", (name,))
-            tenant_id = cur.fetchone()["id"]
-            cur.execute(
-                "INSERT INTO users (tenant_id, email, password_hash) VALUES (%s, %s, %s) "
-                "RETURNING id, tenant_id, email, is_admin, session_version",
-                (tenant_id, email, password_hash),
-            )
-            return cur.fetchone()
-    except UniqueViolation:
-        return None
-
-
-@with_connection
-def delete_new_tenant(conn, tenant_id: int) -> None:
-    """Undo a sign-up that failed half way: the tenant, its users and any domain rows it already got."""
-    with conn.cursor() as cur:
-        cur.execute("DELETE FROM domains WHERE tenant_id = %s", (tenant_id,))
-        cur.execute("DELETE FROM users WHERE tenant_id = %s", (tenant_id,))
-        cur.execute("DELETE FROM tenants WHERE id = %s", (tenant_id,))
-
-
-@with_connection
 def list_sites(conn, tenant_id: int) -> list[dict[str, Any]]:
     """The tenant's websites: its main domain rows (the www variants are not listed)."""
     with conn.cursor(row_factory=dict_row) as cur:
@@ -242,7 +215,7 @@ def list_tenants_with_usage(conn, since: datetime) -> list[dict[str, Any]]:
             """
             SELECT t.id, t.name, t.enabled, t.enabled_at, t.trial_conversation_limit, t.plan, t.created_at,
                    COALESCE((SELECT json_agg(json_build_object('id', u.id, 'email', u.email, 'is_admin', u.is_admin,
-                                                                'invited', u.password_hash IS NULL,
+                                                                'zer0_linked', u.zer0_sub IS NOT NULL,
                                                                 'last_login_at', u.last_login_at) ORDER BY u.id)
                              FROM users u WHERE u.tenant_id = t.id), '[]'::json) AS users,
                    COALESCE((SELECT json_agg(DISTINCT d.key) FROM domains d WHERE d.tenant_id = t.id), '[]'::json)

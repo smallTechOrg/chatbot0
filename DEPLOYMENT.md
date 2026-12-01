@@ -11,7 +11,7 @@ How the Zer0 sales agent is deployed, monitored and debugged.
 6. [Rollback](#rollback)
 7. [Debugging](#debugging)
 8. [Database Connections](#database-connections)
-9. [Accounts, the first admin and the cutover](#accounts-the-first-admin-and-the-cutover)
+9. [Accounts and the cutover](#accounts-and-the-cutover)
 
 ## How Deployment Works
 
@@ -58,15 +58,13 @@ You can re-run a deploy by hand: Actions → *Deploy to Cloud Run* → *Run work
   | `DATABASE_URL` | `POSTGRES_URL` |
   | `SLACK_WEBHOOK_URL` | `SLACK_WEBHOOK_URL` |
   | `CHATBOT0_SECRET_KEY` | `CHATBOT0_SECRET_KEY` |
-  | `CHATBOT0_ADMIN_PASSWORD` | `CHATBOT0_ADMIN_PASSWORD` |
   | `CHATBOT0_MCP_TOKEN` | `CHATBOT0_MCP_TOKEN` |
-  | `CHATBOT0_ZER0_CLIENT_SECRET` | `CHATBOT0_ZER0_CLIENT_SECRET` (only when `CHATBOT0_ZER0_ISSUER` is set) |
+  | `CHATBOT0_ZER0_CLIENT_SECRET` | `CHATBOT0_ZER0_CLIENT_SECRET` (required: Zer0 is the only sign-in) |
 
   `CHATBOT0_SECRET_KEY` encrypts the WhatsApp tokens stored in the database
-  and signs the admin login. **Do not rotate it casually**: stored tokens
+  and signs the session cookie. **Do not rotate it casually**: stored tokens
   become unreadable and must be re-entered on the admin page.
-  `CHATBOT0_ADMIN_PASSWORD` is the one-time setup password for the first admin account (`/login/`, "First-time setup"); read it with
-  `gcloud secrets versions access latest --secret CHATBOT0_ADMIN_PASSWORD`.
+  There is no admin password: sign-in is Google through Zer0 only (see "Zer0 identity" below).
 
   `CHATBOT0_MCP_TOKEN` is the bearer token(s) (comma-separated, for rotation) Zer0 sends to `POST /mcp`. Create the
   secret in each project **before** the first deploy that mounts it (`openssl rand -hex 32 | gcloud secrets create
@@ -387,26 +385,22 @@ query with nothing else to run on.
 ---
 *Last Updated: Nov 2026*
 
-## Accounts, the first admin and the cutover
+## Accounts and the cutover
 
 Accounts need `CHATBOT0_SECRET_KEY` (it signs the session cookie and encrypts WhatsApp credentials; never
 rotate it, stored tokens become unreadable). Without it sign-in answers 503.
 
-**First admin (once per environment):** open `<service URL>/login/`, choose "First-time setup", enter
-`CHATBOT0_ADMIN_PASSWORD` (the Secret Manager value), your email and a new password (10+ characters).
-That creates an admin in the smallTech tenant, and only works while no admin exists. Then sign in, open
-`/admin/` and enable the accounts that should be live. New sign-ups stay on a trial (default 20
-conversations) until enabled; Slack's sign-up message tells you when one arrives.
-
-**Invites and resets:** `/admin/` creates one-time links (`/accept/?token=...`) to send by hand. A reset
-signs the user out everywhere.
+**Admins:** there is no first-admin setup and no password. Whoever has the chatbot0 `admin` role in Zer0 is a
+chatbot0 admin on their next "Sign in with Google"; `editor` gets the dashboard. People are added and removed
+in Zer0. On `/admin/`, enable the accounts that should be live; a tenant stays on its trial (default 20
+conversations) until enabled.
 
 **Slack links:** the summary's header links to `DASHBOARD_URL`. Set it to
 `https://chatbot0.smalltech.in/dashboard/` (staging: `<staging URL>/dashboard/`):
 `gh variable set DASHBOARD_URL --env production --body https://chatbot0.smalltech.in/dashboard/`.
 
 **Cutover order (production):**
-1. Create the admin and enable the accounts above; check `/dashboard/` shows your leads.
+1. Sign in with Google (Zer0 admin) and enable the accounts above; check `/dashboard/` shows your leads.
 2. Set `DASHBOARD_URL` as above.
 3. Merge the zer0-frontend-web PR that turns zer0's `/embed.js` into a stub loader and forwards its
    `/dashboard` and `/embed` to chatbot0. Only after production serves `/embed.js` and `/embed/` and the
@@ -415,29 +409,28 @@ signs the user out everywhere.
    endpoints (`/chat-info*`, `/prompts`, `/prompt`, `/domains*`) then need an admin session (401/403);
    `/chat`, `/history`, the webhooks and `/jobs/*` are unaffected. Set it back to `false` to undo.
 
-## Zer0 identity (staff sign-in and MCP identity)
+## Zer0 identity (sign-in and MCP identity)
 
-Off until `CHATBOT0_ZER0_ISSUER` is set; with it unset the deploy and the app behave exactly as before. To turn
-it on for an environment (staging first):
+Zer0 is **required** in every deployed environment: it is the only web sign-in, and every MCP `tools/call` needs
+a valid `X-Zer0-Identity`. The deploy stops early when `CHATBOT0_ZER0_ISSUER` is unset on the GitHub environment,
+it always mounts `CHATBOT0_ZER0_CLIENT_SECRET`, and the app refuses to start (`APP_ENV` production or staging)
+without the issuer, tenant, client id and client secret. Setting up a new environment:
 
 1. In Zer0, register the OIDC client `chatbot0` with the redirect URI `<PUBLIC_BASE_URL>/auth/zer0/callback`
    (production: `https://chatbot0.smalltech.in/auth/zer0/callback`; staging: `<staging URL>/auth/zer0/callback`)
    and give smallTech staff their chatbot0 roles (admin, editor; viewer has no web access).
-2. Store the client secret **before** the variable below, or the deploy fails mounting it:
+2. Store the client secret before the first deploy:
    `printf %s "$SECRET" | gcloud secrets create CHATBOT0_ZER0_CLIENT_SECRET --data-file=-`, then run
-   `scripts/gcp_setup.sh` again (it grants the runtime account `secretAccessor`; it skips the secret until it
-   exists).
-3. Set the GitHub environment variables and re-run the deploy:
+   `scripts/gcp_setup.sh` again (it grants the runtime account `secretAccessor`).
+3. Set the GitHub environment variable and deploy:
    `gh variable set CHATBOT0_ZER0_ISSUER --env staging --body https://zer0.smalltech.in`
    (no trailing slash). Optional: `CHATBOT0_ZER0_TENANT` (default `smalltech`), `CHATBOT0_ZER0_CLIENT_ID`
-   (default `chatbot0`), `CHATBOT0_REQUIRE_IDENTITY` (default `false`; `true` refuses MCP tool calls without a
-   valid `X-Zer0-Identity`), `CHATBOT0_LEGACY_LOGIN` (default `false`; `true` lets smallTech staff use passwords
-   again, break-glass). Set `PUBLIC_BASE_URL` so the redirect URI matches what Zer0 has registered.
-4. Check: `/login/` shows "Sign in with Google (smallTech staff)"; a staff sign-in lands on `/admin/` (Zer0 admin)
-   or `/dashboard/` (editor). Customer accounts still sign in with email + password.
+   (default `chatbot0`). Set `PUBLIC_BASE_URL` so the redirect URI matches what Zer0 has registered.
+4. Check: `/login/` shows only "Sign in with Google"; a sign-in lands on `/admin/` (Zer0 admin) or `/dashboard/`
+   (editor). Zer0's MCP calls carry `X-Zer0-Identity`; a call without it is refused.
 
-Rollback: unset `CHATBOT0_ZER0_ISSUER` and re-run the deploy (staff passwords work again), or set
-`CHATBOT0_LEGACY_LOGIN=true` to keep both.
+There is no fallback to passwords. If Zer0 is down, nobody can sign in until it is back; the public chat widget,
+the WhatsApp webhooks and the scheduler jobs keep working.
 
 ## WhatsApp
 

@@ -1,4 +1,3 @@
-import Link from "next/link";
 import PlansGrid from "@/components/site/PlansGrid";
 import { FREE_CONVERSATIONS, LOWEST_PAID_MONTHLY, MAX_YEARLY_SAVING_PCT } from "@/content/plans";
 import { mailto } from "@/content/site";
@@ -52,9 +51,9 @@ export default function Page() {
               Need a custom setup, a backend integration or help choosing a plan? Write to us and a person will reply.
             </p>
             <div className="pub-actions pub-actions--flush">
-              <Link className="pub-btn pub-btn--primary" href="/signup/">
-                Sign up for free
-              </Link>
+              <a className="pub-btn pub-btn--primary" href={mailto("Getting started with chatbot0")}>
+                Get in touch
+              </a>
               <a className="pub-btn pub-btn--secondary" href={mailto("chatbot0 pricing")}>
                 Email us
               </a>

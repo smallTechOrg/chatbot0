@@ -180,8 +180,8 @@ re-parented key and address at INFO.
 
 ## Frontend (`frontend/`)
 
-Everything a person sees on chatbot0 (the marketing pages, sign-up, and later the
-dashboard) is a Next.js app in `frontend/` (App Router, TypeScript strict,
+Everything a person sees on chatbot0 (the marketing pages, the login page, the
+dashboard and the admin page) is a Next.js app in `frontend/` (App Router, TypeScript strict,
 Tailwind 4), built as a static export. Flask serves the export (`web/`) for any
 GET that no API route matched, at the root of every host; `/api/docs` is the
 OpenAPI UI and `/api/legacy-docs` the old Swagger UI. `/chatbot0/<page>` 301s
@@ -218,39 +218,36 @@ test/           pytest suite (needs a local PostgreSQL)
 
 ## Accounts, tenants and the dashboard
 
-Every customer is a **tenant** (`tenants`), with users who sign in by **email + password** (`users`; scrypt
-hashes, a signed session cookie, a CSRF header on every state-changing call). A tenant owns many websites
-(`domains.tenant_id`; sub-domains still inherit prompts through `domains.parent`). All domains that existed
-before accounts belong to one enabled `smallTech` tenant.
+Accounts live in **tenants** (`tenants`), with **users** (`users`; a signed session cookie, a CSRF header on every
+state-changing call). A tenant owns many websites (`domains.tenant_id`; sub-domains still inherit prompts through
+`domains.parent`). All domains that existed before accounts belong to one enabled `smallTech` tenant.
 
-- **Sign-up** (`/signup/`, `POST /api/signup`) creates a tenant that is **not enabled**, its first user and its
-  website, and signs in. Until a chatbot0 admin enables the tenant (`/admin/`), the widget answers up to
+- **Sign-in is Google through Zer0 only** (below). There is no password login, no self-service sign-up, and no
+  invite or reset links. New customers will be onboarded as Zer0 tenants (tracked separately). The `users`
+  table keeps its old `password_hash` column and the `user_tokens` / `login_attempts` tables stay, unused.
+- **Trial cap:** until a chatbot0 admin enables a tenant (`/admin/`), the widget answers up to
   `trial_conversation_limit` conversations (default 20) and then replies "This assistant isn't active yet."
-  with no LLM call (`tenancy.conversation_allowed`, also checked for WhatsApp). The dashboard shows the leads
-  read-only for prompts and WhatsApp; enabled tenants can edit prompts and connect WhatsApp.
-- **Pages** (`frontend/`): `/login/`, `/accept/?token=` (invite and reset links), `/dashboard/` (leads),
-  `/dashboard/sites/` (embed snippet, prompts, add a website), `/dashboard/whatsapp/`, `/admin/` (admins).
-- **No email service yet:** an admin creates invite and reset links on `/admin/` and sends them by hand.
-  Links are single use and expire (invites after 7 days, resets after 24 hours).
-- **First admin:** while no admin exists, `/login/` shows "First-time setup", which needs
-  `CHATBOT0_ADMIN_PASSWORD` once. After that the shared password logs nobody in.
-- **API:** `/api/auth/*`, `/api/signup`, `/api/leads*`, `/api/domains*`, `/api/whatsapp/connections*`,
+  with no LLM call (`tenancy.conversation_allowed`, also checked for WhatsApp).
+- **Pages** (`frontend/`): `/login/` ("Sign in with Google"), `/dashboard/` (leads), `/dashboard/sites/` (embed
+  snippet, prompts, add a website), `/dashboard/whatsapp/`, `/admin/` (admins).
+- **API:** `/api/auth/status|me|logout`, `/api/leads*`, `/api/domains*`, `/api/whatsapp/connections*`,
   `/api/admin/*` (see `/api/docs` for the older, documented ones). Code: `auth/`, `tenancy/`, `leads/`,
-  `api/`.
+  `api/`. The public chat widget and visitor endpoints (`/chat`, `/history`, `/embed/`) need no sign-in.
 - **Legacy endpoints** (`/chat-info*`, `/prompts`, `/prompt`, `/domains*`) stay public until the cutover; set
   `LOCK_LEGACY_API=true` to make them admin-only (see DEPLOYMENT.md).
 
-### smallTech staff sign in with Zer0; customers keep email + password
+### Sign in with Google through Zer0 (the only sign-in)
 
-Customers (website owners, each in their own tenant) are not smallTech staff: they keep chatbot0's email +
-password login. smallTech staff (the Zer0 tenant `smalltech`) sign in through **Zer0**, smallTech's identity hub
-("Zer0 identity contract v1"): when `CHATBOT0_ZER0_ISSUER`, `CHATBOT0_ZER0_CLIENT_ID`,
-`CHATBOT0_ZER0_CLIENT_SECRET` and `CHATBOT0_ZER0_TENANT` are set, `/login/` shows **"Sign in with Google
-(smallTech staff)"** above the customer form. It is OIDC authorization code + PKCE (S256) with `state` and
-`nonce` (`GET /auth/zer0/login` -> Zer0 -> `GET /auth/zer0/callback`, code exchange with client_secret_basic,
-RS256 ID token verified against Zer0's JWKS: `iss`, `aud` = client id, `exp` with 60 s skew, `nonce`, `tenant`,
-`email_verified`). Then chatbot0 starts its **own** session (same cookie, CSRF token and session version as a
-password sign-in). Code: `auth/zer0.py` (tokens and keys), `auth/staff.py` (who gets what), `api/zer0_login.py`.
+smallTech staff (the Zer0 tenant `smalltech`) sign in through **Zer0**, smallTech's identity hub ("Zer0 identity
+contract v1"). `CHATBOT0_ZER0_ISSUER`, `CHATBOT0_ZER0_CLIENT_ID`, `CHATBOT0_ZER0_CLIENT_SECRET` and
+`CHATBOT0_ZER0_TENANT` must all be set: production and staging **refuse to start** without them; locally, without
+them, nobody can sign in. `/login/` shows only **"Sign in with Google"**. It is OIDC authorization code + PKCE
+(S256) with `state` and `nonce` (`GET /auth/zer0/login` -> Zer0 -> `GET /auth/zer0/callback`, code exchange with
+client_secret_basic, RS256 ID token verified against Zer0's JWKS: `iss`, `aud` = client id, `exp` with 60 s
+skew, `nonce`, `tenant`, `email_verified`). Then chatbot0 starts its **own** session (cookie, CSRF token and
+session version). A session is valid only for a user linked to Zer0 (`users.zer0_sub`), so sessions from the old
+password sign-in have ended. Code: `auth/zer0.py` (tokens and keys), `auth/staff.py` (who gets what),
+`api/zer0_login.py`.
 
 | Zer0 role for chatbot0 | chatbot0 account (smallTech tenant, found by Zer0 `sub`, else email, else created) |
 |---|---|
@@ -259,14 +256,12 @@ password sign-in). Code: `auth/zer0.py` (tokens and keys), `auth/staff.py` (who 
 | `viewer` | no web sign-in: the dashboard is a list of leads (personal data), which needs editor, as on MCP |
 | none | refused ("Ask a Zer0 admin") |
 
-The role is set again on every sign-in; a change of admin ends the user's other sessions. A Zer0 sign-in never
-takes over a customer account with the same email (refused), nor an account linked to another Zer0 user. While
-Zer0 sign-in is on, smallTech-tenant users cannot use the password login or the shared-password first-admin setup
-(the first admin is whoever Zer0 makes chatbot0 admin); `CHATBOT0_LEGACY_LOGIN=true` is the break-glass that
-allows staff passwords again. Logout ends chatbot0's session only (Zer0's own `/logout` signs out everywhere).
-Register the redirect URI `<PUBLIC_BASE_URL>/auth/zer0/callback` in Zer0 (base: `PUBLIC_BASE_URL`, else the
-scheme and host of `DASHBOARD_URL`), e.g. `https://chatbot0.smalltech.in/auth/zer0/callback`. Later, when Zer0
-is multi-tenant for customers, customer accounts may move to Zer0 tenants too.
+The role is set again on every sign-in; a change of admin ends the user's other sessions. People are added in
+Zer0, not on chatbot0's `/admin/` page; they appear there after their first sign-in. A Zer0 sign-in never takes
+over an account of another tenant with the same email (refused), nor an account linked to another Zer0 user.
+Logout ends chatbot0's session only (Zer0's own `/logout` signs out everywhere). Register the redirect URI
+`<PUBLIC_BASE_URL>/auth/zer0/callback` in Zer0 (base: `PUBLIC_BASE_URL`, else the scheme and host of
+`DASHBOARD_URL`), e.g. `https://chatbot0.smalltech.in/auth/zer0/callback`.
 
 ## MCP server (for Zer0)
 
@@ -290,9 +285,8 @@ session and `LOCK_LEGACY_API`, and never skips the bearer check.
 `aud` = `chatbot0`, `exp`/`iat` with 60 s skew, `typ` = `zer0-identity`, at most 300 s, `tenant` =
 `CHATBOT0_ZER0_TENANT`). `count_leads`, `get_chat_activity`, `list_prompt_domains` and `get_domain_prompts` need
 the chatbot0 role `viewer` or higher; `list_recent_leads` and `get_lead_conversation` (personal data) need
-`editor`. A refusal is an `isError` tool result with a plain reason. A call without the header works as before
-(logged "no identity") unless `CHATBOT0_REQUIRE_IDENTITY=true`; a call with a header is always checked. The log
-has `sub`, tenant, tool and decision, never the token. `initialize`, `ping` and `tools/list` need only the bearer.
+`editor`. A refusal is an `isError` tool result with a plain reason. **Every tool call needs a valid header**: a
+call without one is refused. The log has `sub`, tenant, tool and decision, never the token. `initialize`, `ping` and `tools/list` need only the bearer.
 
 Tools never write and never call an LLM; API keys and secrets are not exposed. Errors in a tool are `isError`
 results. Try it: `curl -s -X POST $URL/mcp -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json'
@@ -323,8 +317,8 @@ history, lead capture and Slack summaries as the web widget; WhatsApp chats are
 tagged `channel = whatsapp` in `chat_info`. Replies are pull-only: the customer
 writes first.
 
-1. Set `CHATBOT0_SECRET_KEY` (and `CHATBOT0_ADMIN_PASSWORD` for the first-admin setup) in `.env`.
-2. Sign in at `/login/` and connect a number under WhatsApp (phone number ID, domain,
+1. Set `CHATBOT0_SECRET_KEY` and the Zer0 settings in `.env`.
+2. Sign in at `/login/` with Google (a Zer0 admin role for chatbot0) and connect a number under WhatsApp (phone number ID, domain,
    access token, app secret).
 3. Paste the shown webhook URL and verify token into the Meta app (WhatsApp >
    Configuration), subscribe to `messages`, and message the number.

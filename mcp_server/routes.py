@@ -51,15 +51,12 @@ def _tool_result(payload: dict[str, Any], is_error: bool = False) -> dict[str, A
 
 
 def _identity_refusal(tool: str) -> str | None:
-    """Why the caller may not use `tool` (contract A), or None when allowed. Logs sub, tenant, tool and decision,
-    never the token."""
+    """Why the caller may not use `tool` (contract A), or None when allowed. Every tool call needs a valid
+    X-Zer0-Identity. Logs sub, tenant, tool and decision, never the token."""
     token = request.headers.get("X-Zer0-Identity", "").strip()
     if not token:
-        if config.CHATBOT0_REQUIRE_IDENTITY:
-            logger.info("[MCP] tool=%s identity=missing decision=refused", tool)
-            return "chatbot0 needs to know who is asking: the call has no Zer0 identity (X-Zer0-Identity)."
-        logger.info("[MCP] tool=%s identity=none decision=allowed (no identity, legacy)", tool)
-        return None
+        logger.info("[MCP] tool=%s identity=missing decision=refused", tool)
+        return "chatbot0 needs to know who is asking: the call has no Zer0 identity (X-Zer0-Identity)."
     try:
         claims = zer0.verify_identity(token)
     except zer0.IdentityError as e:

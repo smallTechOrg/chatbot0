@@ -1,4 +1,4 @@
-"""/api/admin/*: tenants, invite and reset links, moving domains. Admins only."""
+"""/api/admin/*: tenants, moving domains. Admins only. (Users are added in Zer0, not here.)"""
 
 import pytest
 from conftest import sign_in
@@ -31,8 +31,6 @@ def test_everything_is_admin_only(app, setup):
     tid = setup["a"]["id"]
     assert client.get("/api/admin/tenants").status_code == 403
     assert client.patch(f"/api/admin/tenants/{tid}", json={"enabled": True}, headers=csrf).status_code == 403
-    assert client.post(f"/api/admin/tenants/{tid}/users", json={"email": "x@y.co"}, headers=csrf).status_code == 403
-    assert client.post("/api/admin/users/1/reset-link", headers=csrf).status_code == 403
     assert (
         client.patch(f"/api/admin/domains/{setup['a']['key']}", json={"tenant_id": tid}, headers=csrf).status_code
         == 403
@@ -52,6 +50,7 @@ def test_tenants_are_listed_with_usage_users_and_domains(app, setup):
     assert {u["email"] for u in a["users"]} == {"user-a@admin-test.invalid", "root@admin-test.invalid"}
     assert a["domain_keys"] == [setup["a"]["key"]]
     assert "password_hash" not in str(a)
+    assert all(u["zer0_linked"] is True for u in a["users"])
 
 
 def test_admin_enables_a_tenant_and_changes_its_limit_and_name(app, setup):
@@ -101,48 +100,12 @@ def test_enabling_lifts_the_trial_cap_for_chat(app, client, setup):
     assert service.conversation_allowed(key, "s-new")
 
 
-def test_inviting_a_user_returns_a_link_that_sets_the_password(app, setup):
-    admin, csrf = as_user(app, "root@admin-test.invalid")
-    res = admin.post(
-        f"/api/admin/tenants/{setup['b']['id']}/users", json={"email": "New@Admin-Test.invalid"}, headers=csrf
-    )
-    assert res.status_code == 201
-    link = res.get_json()["invite_link"]
-    assert "/accept/?token=" in link
-    token = link.split("token=")[1]
-    guest = app.test_client()
-    assert (
-        guest.post("/api/auth/accept", json={"token": token, "new_password": "a good long password"}).status_code == 200
-    )
-    assert guest.get("/api/auth/me").get_json()["tenant"]["id"] == setup["b"]["id"]
-
-
-def test_inviting_an_existing_email_is_a_409_and_bad_input_a_400_or_404(app, setup):
+def test_there_are_no_invite_or_reset_links(app, setup):
     admin, csrf = as_user(app, "root@admin-test.invalid")
     url = f"/api/admin/tenants/{setup['b']['id']}/users"
-    assert admin.post(url, json={"email": "user-a@admin-test.invalid"}, headers=csrf).status_code == 409
-    assert admin.post(url, json={"email": "nope"}, headers=csrf).status_code == 400
-    assert (
-        admin.post("/api/admin/tenants/999999/users", json={"email": "z@admin-test.invalid"}, headers=csrf).status_code
-        == 404
-    )
-
-
-def test_reset_link_signs_the_user_out_when_used(app, setup):
-    admin, csrf = as_user(app, "root@admin-test.invalid")
-    victim, _ = as_user(app, "user-a@admin-test.invalid")
-    uid = sql("SELECT id FROM users WHERE email = 'user-a@admin-test.invalid'")[0][0]
-    link = admin.post(f"/api/admin/users/{uid}/reset-link", headers=csrf).get_json()["link"]
-    assert victim.get("/api/auth/me").status_code == 200  # issuing a link changes nothing yet
-    guest = app.test_client()
-    assert (
-        guest.post(
-            "/api/auth/accept", json={"token": link.split("token=")[1], "new_password": "brand new password!"}
-        ).status_code
-        == 200
-    )
-    assert victim.get("/api/auth/me").status_code == 401
-    assert admin.post("/api/admin/users/999999/reset-link", headers=csrf).status_code == 404
+    res = admin.post(url, json={"email": "n@admin-test.invalid"}, headers=csrf)
+    assert res.status_code in (404, 405)
+    assert admin.post("/api/admin/users/1/reset-link", headers=csrf).status_code in (404, 405)
 
 
 def test_moving_a_domain_moves_its_leads_and_the_trial_count(app, setup):

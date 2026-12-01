@@ -238,9 +238,8 @@
 .pub-card--current { outline: 1px solid var(--ink); }
 :where(.pub) [id] { scroll-margin-top: 96px; }
 
-/* ---------------------------------------------------------------- sign-up form */
+/* ---------------------------------------------------------------- forms */
 .pub [hidden] { display: none !important; }
-.pub-signup { max-width: 760px; }
 .pub-form { display: flex; flex-direction: column; gap: 24px; }
 :where(.pub) fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .pub-field { display: flex; flex-direction: column; gap: 8px; }

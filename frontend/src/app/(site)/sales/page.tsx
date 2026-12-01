@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { mailto } from "@/content/site";
 import ChatMock from "@/components/site/ChatMock";
 import CtaPanel from "@/components/site/CtaPanel";
 import { pageMetadata } from "@/lib/seo";
@@ -45,9 +46,9 @@ export default function Page() {
               would ask and captures contact details. Your team picks up the warm leads, day or night.
             </p>
             <div className="pub-actions">
-              <Link className="pub-btn pub-btn--primary" href="/signup/">
-                Sign up for free
-              </Link>
+              <a className="pub-btn pub-btn--primary" href={mailto("Getting started with chatbot0")}>
+                Get in touch
+              </a>
               <Link className="pub-btn pub-btn--secondary" href="/pricing/">
                 See pricing
               </Link>

@@ -59,9 +59,9 @@ export default function IndustriesView({ selected }: { selected?: Industry }) {
               </>
             )}
             <div className="pub-actions pub-actions--flush">
-              <Link className="pub-btn pub-btn--primary" href="/signup/">
-                Sign up for free
-              </Link>
+              <a className="pub-btn pub-btn--primary" href={mailto("Getting started with chatbot0")}>
+                Get in touch
+              </a>
               <Link className="pub-btn pub-btn--secondary" href="/pricing/">
                 See pricing
               </Link>
