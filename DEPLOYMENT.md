@@ -54,7 +54,7 @@ You can re-run a deploy by hand: Actions → *Deploy to Cloud Run* → *Run work
 
   | Env var | Secret Manager secret |
   |---|---|
-  | `GROQ_API_KEY` | `GROQ_API_KEY` |
+  | `ROUTER0_API_KEY` | `chatbot0-router0-api-key` (production) / `chatbot0-staging-router0-api-key` (staging); mounted only once the secret has a version |
   | `DATABASE_URL` | `POSTGRES_URL` |
   | `SLACK_WEBHOOK_URL` | `SLACK_WEBHOOK_URL` |
   | `CHATBOT0_SECRET_KEY` | `CHATBOT0_SECRET_KEY` |
@@ -80,7 +80,7 @@ You can re-run a deploy by hand: Actions → *Deploy to Cloud Run* → *Run work
 
   A new secret version is picked up by the next deploy (or new instance).
 - **Plain settings** (`APP_ENV`, `DB_NAME`, `DASHBOARD_URL`, `SCHEDULER_ENABLED=false`, the job auth
-  settings, `GROQ_MODEL_NAME`, ...) are written by the *Write service
+  settings, `ROUTER0_BASE_URL`, `LLM_MODEL`, ...) are written by the *Write service
   environment* step of the workflow. Every setting and its default is
   declared in `core/config.py`; `.env.example` lists them.
 - **Sizing**: 1 vCPU, 1 GiB, 8 concurrent requests per instance (= gunicorn's
@@ -107,7 +107,8 @@ You can re-run a deploy by hand: Actions → *Deploy to Cloud Run* → *Run work
 | Repository variable (optional) | `PERIODIC_SUMMARY_CRON` | default `0 * * * *` (Asia/Kolkata) |
 | Repository variable (optional) | `CLOUD_RUN_CONCURRENCY` | default `8`; keep it equal to gunicorn's `--threads` |
 | Repository variable | `CLOUD_SCHEDULER_ENABLED` | the summary job runs only when this is `true`; paused otherwise |
-| Repository variable (optional) | `GROQ_MODEL_NAME` | default `openai/gpt-oss-120b` |
+| Repository or environment variable (optional) | `LLM_MODEL`, `LLM_BACKUP_MODEL` | router0 model names; default `claude-haiku-5-5`, no backup |
+| Repository variable (optional) | `ROUTER0_BASE_URL` | default `https://api.router0.smalltech.in/v1` |
 
 **Moving `GCP_SA_KEY` from a variable to a secret (owner step).** A variable is shown in plain text to anyone
 with access to the repository settings; a secret is not. The workflow reads `secrets.GCP_SA_KEY || vars.GCP_SA_KEY`
@@ -120,12 +121,18 @@ breaks when it does. For each of the `staging` and `production` environments:
 
 Agents never create or delete these.
 
-**AI provider.** By default every LLM call uses the Groq settings of the deployment (`GROQ_API_KEY`,
-`GROQ_MODEL_NAME`, `GROQ_BACKUP_MODEL_NAME`). A chatbot0 admin can instead save an OpenAI-compatible endpoint on
-/admin/ (base URL, API key, primary model, optional backup model, timeout). It is stored in the database (the key
-encrypted with `CHATBOT0_SECRET_KEY`), read through a 60-second per-instance cache, and applies to the chat reply,
-lead capture and summaries together, with no redeploy. "Use the deployment's Groq settings" removes it again. If the
-stored key cannot be decrypted (the secret key changed) the deployment's Groq settings are used and an error is logged.
+**LLM: router0 only.** Every LLM call (chat reply, lead capture, summaries) goes through router0, smallTech's
+OpenAI-compatible LLM gateway (`ROUTER0_BASE_URL`, default `https://api.router0.smalltech.in/v1`), with the
+deployment's router0 token (`ROUTER0_API_KEY`) and the models `LLM_MODEL` / `LLM_BACKUP_MODEL` (router0 names).
+router0 picks the upstream provider and keeps the cost ledger. There is no other provider (Groq, OpenAI, Gemini and
+OpenRouter were removed, SMA-120) and no per-app provider setting (the old /admin/ "AI provider" form is gone; the
+`ai_provider_settings` table, if present, is no longer read).
+
+The token is created by a person on the router0 dashboard (Keys) and added as a version of
+`chatbot0-router0-api-key` (production) or `chatbot0-staging-router0-api-key` (staging), never printed:
+`gcloud secrets versions add chatbot0-router0-api-key --data-file=-`. The deploy mounts it only once the secret has an
+enabled version; redeploy after adding one. Without a token every LLM call fails as an outage: the visitor gets the
+busy reply and Slack gets one alert an hour.
 
 ## One-time Setup
 
@@ -160,7 +167,7 @@ variable of the same name. To gate production deploys behind an approval, add
 
 The database is the Cloud SQL instance `ai-agent-db`, on a private IP only.
 The service reaches it through Direct VPC egress on the `default`
-network/subnet (private ranges only; Groq and Slack go out directly), the same
+network/subnet (private ranges only; router0 and Slack go out directly), the same
 way the project's other Cloud Run services do. `POSTGRES_URL` holds the
 private IP. If the database cannot be reached, the deploy fails at the smoke
 test and no traffic moves.
@@ -281,7 +288,7 @@ docker run --rm -p 8080:8080 \
   -e APP_ENV=local -e DB_NAME=chatdb -e SCHEDULER_ENABLED=false \
   -e DASHBOARD_URL=http://localhost:3001/dashboard \
   -e DATABASE_URL=postgresql://postgres:postgres@host.docker.internal:5432/ \
-  -e GROQ_API_KEY=... zero
+  -e ROUTER0_API_KEY=... zero
 curl localhost:8080/health
 ```
 
