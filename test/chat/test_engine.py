@@ -22,7 +22,7 @@ def test_reply_and_lead_capture_overlap(monkeypatch):
     monkeypatch.setattr(engine, "process_conversation", _slow("capture", calls))
 
     started = time.monotonic()
-    reply = engine.get_groq_response("hi", "s1", "sales", "COMMON")
+    reply = engine.get_bot_response("hi", "s1", "sales", "COMMON")
     elapsed = time.monotonic() - started
 
     assert reply == "the reply"
@@ -36,12 +36,12 @@ def test_a_failing_lead_capture_does_not_lose_the_reply(monkeypatch):
 
     monkeypatch.setattr(engine, "_generate_reply", lambda *a: "the reply")
     monkeypatch.setattr(engine, "process_conversation", boom)
-    assert engine.get_groq_response("hi", "s1", "sales", "COMMON") == "the reply"
+    assert engine.get_bot_response("hi", "s1", "sales", "COMMON") == "the reply"
 
 
 def test_the_request_waits_for_lead_capture_to_finish(monkeypatch):
     done = []
     monkeypatch.setattr(engine, "_generate_reply", lambda *a: "the reply")
     monkeypatch.setattr(engine, "process_conversation", lambda *a: (time.sleep(DELAY), done.append(1)))
-    engine.get_groq_response("hi", "s1", "sales", "COMMON")
+    engine.get_bot_response("hi", "s1", "sales", "COMMON")
     assert done == [1], "capture must finish inside the request (Cloud Run freezes CPU afterwards)"

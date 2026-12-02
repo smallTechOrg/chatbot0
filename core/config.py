@@ -83,11 +83,18 @@ def _frontend_dir() -> Path:
 FRONTEND_DIR = _frontend_dir()
 
 # ---------------------------------------------------------------------------
-# LLM (Groq)
+# LLM (router0, see core/llm.py)
 # ---------------------------------------------------------------------------
-GROQ_API_KEY = os.environ.get("GROQ_API_KEY")
-GROQ_MODEL_NAME = os.environ.get("GROQ_MODEL_NAME", "openai/gpt-oss-120b")  # default if not set
-GROQ_BACKUP_MODEL_NAME = os.environ.get("GROQ_BACKUP_MODEL_NAME")
+# Every LLM call goes through router0, smallTech's OpenAI-compatible LLM gateway. No other provider is supported.
+ROUTER0_BASE_URL = os.getenv("ROUTER0_BASE_URL", "https://api.router0.smalltech.in/v1").strip().rstrip("/")
+# This deployment's router0 token (Secret Manager chatbot0-router0-api-key / chatbot0-staging-router0-api-key).
+# Unset: every LLM call fails as an outage (the visitor gets the busy reply, Slack gets one alert an hour).
+ROUTER0_API_KEY = os.getenv("ROUTER0_API_KEY", "").strip()
+# Model names as router0 knows them. The backup (optional) answers when the primary fails.
+LLM_MODEL = os.getenv("LLM_MODEL", "").strip() or "claude-haiku-5-5"
+LLM_BACKUP_MODEL = os.getenv("LLM_BACKUP_MODEL", "").strip() or None
+# Seconds to wait for one LLM call.
+LLM_TIMEOUT_SECONDS = float(os.getenv("LLM_TIMEOUT_SECONDS", "60"))
 
 # ---------------------------------------------------------------------------
 # Chat
