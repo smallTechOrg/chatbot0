@@ -138,11 +138,11 @@ jobs:
           CHATBOT0_ZER0_CLIENT_ID: "${{ vars.CHATBOT0_ZER0_CLIENT_ID || 'chatbot0' }}"
           JOBS_OIDC_AUDIENCE: "${JOBS_AUDIENCE}"
           JOBS_ALLOWED_INVOKERS: "${SCHEDULER_SA}"
-          # Groq rate limits are per model. Production answers with gpt-oss-120b and falls back to
-          # gpt-oss-20b when 120b is rate limited; staging uses 20b only, so tests on staging can
-          # never use up production's daily quota (they share one API key).
-          GROQ_MODEL_NAME: "${{ vars.GROQ_MODEL_NAME || (github.ref_name == 'main' && 'openai/gpt-oss-120b' || 'openai/gpt-oss-20b') }}"
-          GROQ_BACKUP_MODEL_NAME: "${{ vars.GROQ_BACKUP_MODEL_NAME || (github.ref_name == 'main' && 'openai/gpt-oss-20b' || '') }}"
+          # Every LLM call goes through router0 (core/llm.py). Model names are router0's; the token is the
+          # ROUTER0_API_KEY secret mounted below.
+          ROUTER0_BASE_URL: "${{ vars.ROUTER0_BASE_URL || 'https://api.router0.smalltech.in/v1' }}"
+          LLM_MODEL: "${{ vars.LLM_MODEL || 'claude-haiku-5-5' }}"
+          LLM_BACKUP_MODEL: "${{ vars.LLM_BACKUP_MODEL || '' }}"
           SLACK_TIMEOUT: "10"
           PERIODIC_SUMMARY_TIMEZONE: "Asia/Kolkata"
           DB_APPLICATION_NAME: "${SERVICE}"
@@ -152,7 +152,7 @@ jobs:
 
       - name: Deploy to Cloud Run (no traffic yet)
         run: |
-          secrets="GROQ_API_KEY=GROQ_API_KEY:latest,DATABASE_URL=POSTGRES_URL:latest,SLACK_WEBHOOK_URL=SLACK_WEBHOOK_URL:latest,CHATBOT0_SECRET_KEY=CHATBOT0_SECRET_KEY:latest,CHATBOT0_MCP_TOKEN=CHATBOT0_MCP_TOKEN:latest,CHATBOT0_ZER0_CLIENT_SECRET=CHATBOT0_ZER0_CLIENT_SECRET:latest"
+          secrets="DATABASE_URL=POSTGRES_URL:latest,SLACK_WEBHOOK_URL=SLACK_WEBHOOK_URL:latest,CHATBOT0_SECRET_KEY=CHATBOT0_SECRET_KEY:latest,CHATBOT0_MCP_TOKEN=CHATBOT0_MCP_TOKEN:latest,CHATBOT0_ZER0_CLIENT_SECRET=CHATBOT0_ZER0_CLIENT_SECRET:latest"
           # The old CHATBOT0_SECRET_KEY, only while a key rotation is under way (DEPLOYMENT.md, "Rotating
           # CHATBOT0_SECRET_KEY"): mounted when the secret CHATBOT0_SECRET_KEY_PREVIOUS exists. --set-secrets replaces
           # the whole list, so once the secret is deleted the next deploy drops it. Only metadata is read here.
@@ -163,6 +163,17 @@ jobs:
             echo "No CHATBOT0_SECRET_KEY_PREVIOUS secret: not mounted."
           else
             echo "::warning::Could not check for the CHATBOT0_SECRET_KEY_PREVIOUS secret, so it is not mounted. The deploy account needs roles/secretmanager.viewer (scripts/gcp_setup.sh grants it)."
+          fi
+          # This deployment's router0 token: chatbot0-router0-api-key (production) or
+          # chatbot0-staging-router0-api-key (staging). Mounted only once the secret has an enabled version (a
+          # token is added in router0 by a person); until then the app runs and every LLM call fails as an
+          # outage (busy reply, one Slack alert an hour). Only metadata is read here.
+          ROUTER0_SECRET=$([ "$APP_ENV" = "production" ] && echo chatbot0-router0-api-key || echo chatbot0-staging-router0-api-key)
+          if version=$(gcloud secrets versions list "$ROUTER0_SECRET" --filter='state=ENABLED' --limit=1 --format='value(name)' 2>/dev/null) && [ -n "$version" ]; then
+            secrets="$secrets,ROUTER0_API_KEY=${ROUTER0_SECRET}:latest"
+            echo "Mounting ROUTER0_API_KEY from $ROUTER0_SECRET."
+          else
+            echo "::warning::$ROUTER0_SECRET has no enabled version (or could not be read): ROUTER0_API_KEY is not mounted, so every LLM call fails until a router0 token is added to it."
           fi
           args=(
             --image "$IMAGE"
@@ -183,7 +194,7 @@ jobs:
             --quiet
           )
           # Reach the database's private IP through Direct VPC egress. Only
-          # private ranges go through the VPC; Groq and Slack go out directly.
+          # private ranges go through the VPC; router0 and Slack go out directly.
           if [ "$VPC_NETWORK" != "none" ]; then
             args+=(--network "$VPC_NETWORK" --subnet "$VPC_SUBNET" --vpc-egress private-ranges-only)
           fi

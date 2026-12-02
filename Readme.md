@@ -12,7 +12,7 @@ Prompts are stored per domain in the `prompts` table (`base-prompt`, `company`, 
 ## Features
 
 - Fast, production-ready backend (Flask)
-- Modular integration with Groq's LLM via LangChain
+- Every LLM call goes through [router0](https://router0.smalltech.in), smallTech's OpenAI-compatible LLM gateway, via LangChain
 - Runs on Windows, Linux, and macOS
 
 
@@ -55,11 +55,11 @@ python3 --version
 </details>
 
 ---
-### Get a valid Groq API
+### Get a router0 token
 
 
-- Go to [Groq](https://console.groq.com/keys) and create API Key
-- Put your Groq API key in `.env` file
+- Every LLM call goes through router0 (`https://api.router0.smalltech.in/v1`, OpenAI-compatible). No other provider is supported.
+- Create a token on the [router0 dashboard](https://router0.smalltech.in) (Keys) and put it in `.env` as `ROUTER0_API_KEY`
 
 ---
 ### Setup PostgreSQL
@@ -126,7 +126,7 @@ cp .env.example .env
 
 Replace the values (get it from team members?)
 ```
-GROQ_API_KEY=randomstring
+ROUTER0_API_KEY=randomstring
 DATABASE_URL=postgresql://username:password@localhost:5432/
 ```
 

@@ -139,16 +139,6 @@ def sign_in(client, email: str) -> str:
     return csrf
 
 
-@pytest.fixture(autouse=True)
-def _fresh_ai_settings_cache():
-    """The AI provider setting is cached in the process; no test may see another test's value."""
-    from core import ai_settings
-
-    ai_settings.invalidate()
-    yield
-    ai_settings.invalidate()
-
-
 # ---------------------------------------------------------------- a fake Zer0 issuer (identity contract v1)
 
 import base64  # noqa: E402

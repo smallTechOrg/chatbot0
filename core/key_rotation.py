@@ -22,7 +22,6 @@ logger = logging.getLogger(__name__)
 ENCRYPTED_COLUMNS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("whatsapp_connections", "id", ("access_token_enc", "app_secret_enc")),
     ("tenants", "id", ("slack_webhook_enc",)),
-    ("ai_provider_settings", "id", ("api_key_enc",)),
 )
 
 

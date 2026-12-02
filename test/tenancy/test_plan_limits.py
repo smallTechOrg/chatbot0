@@ -104,7 +104,7 @@ def test_the_chat_api_answers_the_fixed_reply_without_an_llm_call(world, client,
     for _ in range(2):
         world.lead(t["key"])
     calls = []
-    monkeypatch.setattr(chat_api, "get_groq_response", lambda *a: calls.append(a) or "llm")
+    monkeypatch.setattr(chat_api, "get_bot_response", lambda *a: calls.append(a) or "llm")
     monkeypatch.setattr(chat_api, "chat_api_validate", _valid_for(t["key"]))
     res = client.post("/chat", json={"input": "hi", "session_id": "0b8a6c0e-7a3c-4a5e-9d8f-444444444444"})
     assert res.status_code == 200

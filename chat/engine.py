@@ -26,7 +26,7 @@ _PROMPT = ChatPromptTemplate.from_messages(
 )
 
 
-def get_groq_response(input_text: str, session_id: str, request_type: str, domain: str) -> str:
+def get_bot_response(input_text: str, session_id: str, request_type: str, domain: str) -> str:
     """
     The bot's reply to *input_text*, with the session's earlier messages as memory. Lead capture runs
     concurrently and never raises: a failure there must not cost the visitor their answer.
@@ -39,13 +39,13 @@ def get_groq_response(input_text: str, session_id: str, request_type: str, domai
 
 def _generate_reply(input_text: str, session_id: str, request_type: str, domain: str) -> str:
     system_prompt = get_prompt(domain, request_type, "system")
-    chain_with_history = RunnableWithMessageHistory(
-        _PROMPT | get_chat_model(),
-        get_session_history,
-        input_messages_key="input",
-        history_messages_key="history",
-    )
     try:
+        chain_with_history = RunnableWithMessageHistory(
+            _PROMPT | get_chat_model(),
+            get_session_history,
+            input_messages_key="input",
+            history_messages_key="history",
+        )
         response = chain_with_history.invoke(
             {"input": input_text, "system": system_prompt},
             config={"configurable": {"session_id": session_id}},

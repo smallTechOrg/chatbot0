@@ -165,7 +165,7 @@ def test_widget_chat_contract_origin_selects_the_domain(client, monkeypatch):
         seen["domain"] = domain
         return "stubbed"
 
-    monkeypatch.setattr(chat_api, "get_groq_response", fake_reply)
+    monkeypatch.setattr(chat_api, "get_bot_response", fake_reply)
     res = client.post(
         "/chat?origin=https%3A%2F%2Fexample.com",
         json={"input": "hi", "session_id": "0b8a6c0e-7a3c-4a5e-9d8f-111111111111", "request_type": "sales"},

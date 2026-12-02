@@ -147,3 +147,9 @@ section A (`X-Zer0-Identity` on `/mcp`) and section B (OIDC code + PKCE web sign
 - Not verified against the real Zer0 (built in parallel): the exact discovery document, the token endpoint's
   error shapes and client_secret_basic encoding of special characters in the secret.
 
+
+## router0 only (SMA-120, 2026-12-02)
+
+Groq is gone: every LLM call goes through router0 (`core/llm.py`, `ROUTER0_API_KEY`, `LLM_MODEL`), and the /admin/
+"AI provider" setting (`ai_provider_settings`, which let an admin point chatbot0 at any endpoint) was retired so no
+call can bypass router0. The table is left in the database, unread. The Groq note above is history.
