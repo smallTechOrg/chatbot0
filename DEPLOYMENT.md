@@ -111,7 +111,7 @@ You can re-run a deploy by hand: Actions → *Deploy to Cloud Run* → *Run work
 
 **Google Cloud access is keyless.** The workflow signs in through Workload Identity Federation (provider
 `chatbot0-github` in the infra repo, allowed for pushes and manual runs on `main` and `staging`) as
-`github-deployer@`. No key is stored in GitHub. This repository is public and so are its Actions logs: never put a
+`zer0-deployer@`. No key is stored in GitHub. This repository is public and so are its Actions logs: never put a
 credential in a GitHub *variable* (variables are printed in logs), and never print `env.yaml` (the deploy prints only
 its names).
 
@@ -136,7 +136,7 @@ Run once per GCP project, as a project Owner:
 
 ```bash
 PROJECT_ID=ai-agent-boilerplate0 REGION=us-central1 \
-DEPLOY_SA=github-deployer@ai-agent-boilerplate0.iam.gserviceaccount.com \
+DEPLOY_SA=zer0-deployer@ai-agent-boilerplate0.iam.gserviceaccount.com \
 ./scripts/gcp_setup.sh
 ```
 

@@ -99,7 +99,7 @@ jobs:
         with:
           project_id: ${{ vars.GCP_PROJECT }}
           workload_identity_provider: projects/870371939888/locations/global/workloadIdentityPools/github/providers/chatbot0-github
-          service_account: github-deployer@ai-agent-boilerplate0.iam.gserviceaccount.com
+          service_account: zer0-deployer@ai-agent-boilerplate0.iam.gserviceaccount.com
 
       - uses: google-github-actions/setup-gcloud@v2
 

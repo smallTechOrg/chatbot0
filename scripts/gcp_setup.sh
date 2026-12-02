@@ -5,7 +5,7 @@
 # Admin) on the project. It is safe to run again: every step skips what exists.
 #
 #   PROJECT_ID=ai-agent-boilerplate0 REGION=us-central1 \
-#   DEPLOY_SA=github-deployer@ai-agent-boilerplate0.iam.gserviceaccount.com \
+#   DEPLOY_SA=zer0-deployer@ai-agent-boilerplate0.iam.gserviceaccount.com \
 #   ./scripts/gcp_setup.sh
 #
 # DEPLOY_SA is the service account the deploy workflow acts as, keyless through
