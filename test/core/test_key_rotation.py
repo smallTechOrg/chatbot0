@@ -89,7 +89,6 @@ def conn():
     with db_pool.get_connection() as c:
         with c.cursor() as cur:
             cur.execute("DELETE FROM whatsapp_connections")
-            cur.execute("DELETE FROM ai_provider_settings")
             cur.execute("UPDATE tenants SET slack_webhook_enc = NULL")
         yield c
         c.rollback()
@@ -135,17 +134,12 @@ def test_the_pass_rewrites_every_column_with_the_current_key(monkeypatch, conn):
         _insert_connection(cur, new, old)
         _insert_tenant(cur, old)
         bad_tenant = _insert_tenant(cur, stranger)
-        cur.execute(
-            "INSERT INTO ai_provider_settings (id, base_url, api_key_enc, model) VALUES (1, 'https://x.test', %s, 'm')",
-            (old,),
-        )
 
     _keys(monkeypatch, NEW, OLD)
     assert _as_dict(key_rotation.reencrypt_all(conn)) == {
         "whatsapp_connections.access_token_enc": (1, 1, 0),
         "whatsapp_connections.app_secret_enc": (2, 0, 0),
         "tenants.slack_webhook_enc": (1, 0, 1),
-        "ai_provider_settings.api_key_enc": (1, 0, 0),
     }
 
     # Idempotent: a second run finds everything on the current key.
@@ -153,7 +147,6 @@ def test_the_pass_rewrites_every_column_with_the_current_key(monkeypatch, conn):
         "whatsapp_connections.access_token_enc": (0, 2, 0),
         "whatsapp_connections.app_secret_enc": (0, 2, 0),
         "tenants.slack_webhook_enc": (0, 1, 1),
-        "ai_provider_settings.api_key_enc": (0, 1, 0),
     }
 
     # Every value but the undecryptable one now opens with the new key alone; that one is untouched.
@@ -161,7 +154,7 @@ def test_the_pass_rewrites_every_column_with_the_current_key(monkeypatch, conn):
     with conn.cursor() as cur:
         values = _all_values(cur)
         assert values.count(stranger) == 1
-        assert [crypto.decrypt(v) for v in values if v != stranger] == [PLAIN] * 6
+        assert [crypto.decrypt(v) for v in values if v != stranger] == [PLAIN] * 5
         cur.execute("SELECT slack_webhook_enc FROM tenants WHERE id = %s", (bad_tenant,))
         assert cur.fetchone()[0] == stranger
 

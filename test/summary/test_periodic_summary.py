@@ -1,6 +1,6 @@
 """
 Tests for the periodic summary chain against the real schema.
-The LLM call is stubbed, so no Groq key is needed.
+The LLM call is stubbed, so no router0 token is needed.
 """
 
 import uuid
@@ -124,7 +124,7 @@ def fake_slack(monkeypatch):
 
 @pytest.fixture
 def fake_llm(monkeypatch):
-    """Replace the Groq call. Records the prompt it was given."""
+    """Replace the LLM call. Records the prompt it was given."""
 
     calls = []
 
@@ -488,7 +488,7 @@ class TestPeriodicSummary:
 
 
 class TestExtractLlmErrorReason:
-    def test_groq_style_body_gives_the_code(self):
+    def test_openai_style_body_gives_the_code(self):
         from summary.periodic import extract_llm_error_reason
 
         exc = RuntimeError("Error code: 429 - {...}")

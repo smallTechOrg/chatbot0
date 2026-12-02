@@ -55,7 +55,7 @@ You can re-run a deploy by hand: Actions → *Deploy to Cloud Run* → *Run work
 
   | Env var | Secret Manager secret |
   |---|---|
-  | `GROQ_API_KEY` | `GROQ_API_KEY` |
+  | `ROUTER0_API_KEY` | `chatbot0-router0-api-key` (production) / `chatbot0-staging-router0-api-key` (staging); mounted only once the secret has a version |
   | `DATABASE_URL` | `POSTGRES_URL` |
   | `SLACK_WEBHOOK_URL` | `SLACK_WEBHOOK_URL` |
   | `CHATBOT0_SECRET_KEY` | `CHATBOT0_SECRET_KEY` |
@@ -63,8 +63,7 @@ You can re-run a deploy by hand: Actions → *Deploy to Cloud Run* → *Run work
   | `CHATBOT0_ZER0_CLIENT_SECRET` | `CHATBOT0_ZER0_CLIENT_SECRET` (required: Zer0 is the only sign-in) |
   | `CHATBOT0_SECRET_KEY_PREVIOUS` | `CHATBOT0_SECRET_KEY_PREVIOUS` (only while rotating; mounted only when the secret exists) |
 
-  `CHATBOT0_SECRET_KEY` encrypts the credentials stored in the database (WhatsApp tokens, tenant Slack webhooks,
-  the AI provider key) and signs the session cookie. **Never just replace it**: values encrypted with the old key
+  `CHATBOT0_SECRET_KEY` encrypts the credentials stored in the database (WhatsApp tokens and tenant Slack webhooks) and signs the session cookie. **Never just replace it**: values encrypted with the old key
   become unreadable. Follow [Rotating CHATBOT0_SECRET_KEY](#rotating-chatbot0_secret_key), which keeps them
   readable and moves them to the new key.
   There is no admin password: sign-in is Google through Zer0 only (see "Zer0 identity" below).
@@ -81,7 +80,7 @@ You can re-run a deploy by hand: Actions → *Deploy to Cloud Run* → *Run work
 
   A new secret version is picked up by the next deploy (or new instance).
 - **Plain settings** (`APP_ENV`, `DB_NAME`, `DASHBOARD_URL`, `SCHEDULER_ENABLED=false`, the job auth
-  settings, `GROQ_MODEL_NAME`, ...) are written by the *Write service
+  settings, `ROUTER0_BASE_URL`, `LLM_MODEL`, ...) are written by the *Write service
   environment* step of the workflow. Every setting and its default is
   declared in `core/config.py`; `.env.example` lists them.
 - **Sizing**: 1 vCPU, 1 GiB, 8 concurrent requests per instance (= gunicorn's
@@ -107,7 +106,8 @@ You can re-run a deploy by hand: Actions → *Deploy to Cloud Run* → *Run work
 | Repository variable (optional) | `PERIODIC_SUMMARY_CRON` | default `0 * * * *` (Asia/Kolkata) |
 | Repository variable (optional) | `CLOUD_RUN_CONCURRENCY` | default `8`; keep it equal to gunicorn's `--threads` |
 | Repository variable | `CLOUD_SCHEDULER_ENABLED` | the summary job runs only when this is `true`; paused otherwise |
-| Repository variable (optional) | `GROQ_MODEL_NAME` | default `openai/gpt-oss-120b` |
+| Repository or environment variable (optional) | `LLM_MODEL`, `LLM_BACKUP_MODEL` | router0 model names; default `claude-haiku-5-5`, no backup |
+| Repository variable (optional) | `ROUTER0_BASE_URL` | default `https://api.router0.smalltech.in/v1` |
 
 **Google Cloud access is keyless.** The workflow signs in through Workload Identity Federation (provider
 `chatbot0-github` in the infra repo, allowed for pushes and manual runs on `main` and `staging`) as
@@ -117,13 +117,18 @@ its names).
 
 Agents never create or delete these.
 
-**AI provider.** By default every LLM call uses the Groq settings of the deployment (`GROQ_API_KEY`,
-`GROQ_MODEL_NAME`, `GROQ_BACKUP_MODEL_NAME`). A chatbot0 admin can instead save an OpenAI-compatible endpoint on
-/admin/ (base URL, API key, primary model, optional backup model, timeout). It is stored in the database (the key
-encrypted with `CHATBOT0_SECRET_KEY`), read through a 60-second per-instance cache, and applies to the chat reply,
-lead capture and summaries together, with no redeploy. "Use the deployment's Groq settings" removes it again. If the
-stored key cannot be decrypted (the secret key changed without a rotation) the deployment's Groq settings are used
-and an error is logged.
+**LLM: router0 only.** Every LLM call (chat reply, lead capture, summaries) goes through router0, smallTech's
+OpenAI-compatible LLM gateway (`ROUTER0_BASE_URL`, default `https://api.router0.smalltech.in/v1`), with the
+deployment's router0 token (`ROUTER0_API_KEY`) and the models `LLM_MODEL` / `LLM_BACKUP_MODEL` (router0 names).
+router0 picks the upstream provider and keeps the cost ledger. There is no other provider (Groq, OpenAI, Gemini and
+OpenRouter were removed, SMA-120) and no per-app provider setting (the old /admin/ "AI provider" form is gone; the
+`ai_provider_settings` table, if present, is no longer read).
+
+The token is created by a person on the router0 dashboard (Keys) and added as a version of
+`chatbot0-router0-api-key` (production) or `chatbot0-staging-router0-api-key` (staging), never printed:
+`gcloud secrets versions add chatbot0-router0-api-key --data-file=-`. The deploy mounts it only once the secret has an
+enabled version; redeploy after adding one. Without a token every LLM call fails as an outage: the visitor gets the
+busy reply and Slack gets one alert an hour.
 
 ## One-time Setup
 
@@ -158,7 +163,7 @@ variable of the same name. To gate production deploys behind an approval, add
 
 The database is the Cloud SQL instance `ai-agent-db`, on a private IP only.
 The service reaches it through Direct VPC egress on the `default`
-network/subnet (private ranges only; Groq and Slack go out directly), the same
+network/subnet (private ranges only; router0 and Slack go out directly), the same
 way the project's other Cloud Run services do. `POSTGRES_URL` holds the
 private IP. If the database cannot be reached, the deploy fails at the smoke
 test and no traffic moves.
@@ -263,7 +268,6 @@ Or revert the commit and let the workflow deploy the revert.
 |---|---|
 | `whatsapp_connections` | `access_token_enc`, `app_secret_enc` |
 | `tenants` | `slack_webhook_enc` |
-| `ai_provider_settings` | `api_key_enc` |
 
 While `CHATBOT0_SECRET_KEY_PREVIOUS` holds the old key, the app decrypts with the current key or else the old
 one, and always encrypts with the current one. At every start it re-encrypts each value still on the old key
@@ -351,7 +355,7 @@ docker run --rm -p 8080:8080 \
   -e APP_ENV=local -e DB_NAME=chatdb -e SCHEDULER_ENABLED=false \
   -e DASHBOARD_URL=http://localhost:3001/dashboard \
   -e DATABASE_URL=postgresql://postgres:postgres@host.docker.internal:5432/ \
-  -e GROQ_API_KEY=... zero
+  -e ROUTER0_API_KEY=... zero
 curl localhost:8080/health
 ```
 
