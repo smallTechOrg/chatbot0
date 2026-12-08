@@ -11,12 +11,17 @@ are pull-only: the customer writes first, so free-form replies are allowed
 from __future__ import annotations
 
 import logging
+import time
 import uuid
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 
-from chat.engine import get_bot_response
+from chat.engine import draft_reply
+from chat.history import get_session_history
 from chat.outage import BUSY_REPLY, LLMUnavailable
 from core.config import agent_type
+from inbox import alerts, handoff
+from inbox import repository as inbox_repo
 from summary.slack import notify_whatsapp_problem
 from tenancy import service as tenancy
 from whatsapp import repository
@@ -133,9 +138,7 @@ def handle_payload(connection: dict, payload: dict) -> None:
                     logger.info(f"[WHATSAPP] event for unconnected number {event['phone_number_id']}; ignoring")
                     continue
             if event["kind"] == "status":
-                repository.update_outbound_status(
-                    conn["id"], event["message_id"], event["status"], event["error"], event["code"]
-                )
+                _handle_status(conn, event)
                 continue
             if event["kind"] == "failed_status":
                 _record_failure(conn, event["error"], token_problem=False)
@@ -145,43 +148,158 @@ def handle_payload(connection: dict, payload: dict) -> None:
                 logger.info(f"[WHATSAPP] message {event['message_id']} already handled; ignoring the redelivery")
                 continue
             if event["kind"] == "media":
-                _send(conn, event["wa_id"], [TEXT_ONLY_REPLY])
+                handle_media(conn, event["wa_id"], event["message_id"], event["type"])
             else:
-                handle_text(conn, event["wa_id"], event["name"], event["text"])
+                handle_text(conn, event["wa_id"], event["name"], event["text"], event["message_id"])
         except Exception:
             logger.exception(f"[WHATSAPP] failed handling {event['kind']} event")
 
 
-def handle_text(conn: dict, wa_id: str, name: str | None, text: str) -> None:
-    session_id = session_id_for(conn["phone_number_id"], wa_id)
+def _handle_status(conn: dict, event: dict) -> None:
+    started = time.monotonic()
+    repository.update_outbound_status(conn["id"], event["message_id"], event["status"], event["error"], event["code"])
+    changed = inbox_repo.apply_status(event["message_id"], event["status"], event["error"], event["code"])
+    logger.info(
+        f"[INBOX] action=status conversation=- tenant=- user=- outcome={event['status']}"
+        f"{'' if changed else '_ignored'} latency_ms={_ms(started)}"
+    )
+
+
+def _ms(started: float) -> int:
+    return int((time.monotonic() - started) * 1000)
+
+
+def _log_inbox(action: str, inbound: inbox_repo.Inbound, outcome: str, started: float) -> None:
+    """One INFO line per record and per gate decision: ids and outcomes only, never text, names or numbers."""
+    logger.info(
+        f"[INBOX] action={action} conversation={inbound.conversation_id} "
+        f"tenant={inbound.tenant_id if inbound.tenant_id is not None else '-'} user=- "
+        f"outcome={outcome} latency_ms={_ms(started)}"
+    )
+
+
+def _conversation(inbound: inbox_repo.Inbound, wa_id: str, name: str | None) -> dict:
+    """The few fields the Slack alerts read."""
+    return {"id": inbound.conversation_id, "domain_key": inbound.domain_key, "wa_id": wa_id, "contact_name": name}
+
+
+def _record(conn: dict, wa_id: str, name: str | None, wamid: str, kind: str, body: str | None):
+    """Record the customer message in the inbox thread. None when it was already recorded (a redelivery)."""
+    started = time.monotonic()
+    inbound = inbox_repo.record_inbound(conn, wa_id, name, wamid, kind, body)
+    _log_inbox("record_inbound", inbound, "recorded" if inbound.created else "duplicate", started)
+    return inbound if inbound.created else None
+
+
+def handle_media(conn: dict, wa_id: str, wamid: str, kind: str) -> None:
+    """A message that is not text: recorded in the thread; the bot answers with the fixed text-only notice."""
+    inbound = _record(conn, wa_id, None, wamid, kind, None)
+    if inbound is None:
+        return
+    if inbound.mode == "human":
+        alerts.customer_waiting(_conversation(inbound, wa_id, None), f"[{kind}]")
+        return
+    _send_through_gate(conn, inbound, wa_id, [TEXT_ONLY_REPLY])
+
+
+def handle_text(conn: dict, wa_id: str, name: str | None, text: str, wamid: str) -> None:
+    inbound = _record(conn, wa_id, name, wamid, "text", text)
+    if inbound is None:
+        return
+    session_id = inbound.session_id
     domain = conn["domain_key"]
+    try:  # the bot needs the message in its memory in both modes (after a hand back it reads the whole chat)
+        get_session_history(session_id).add_user_message(text)
+    except Exception:
+        logger.exception("[WHATSAPP] could not save the customer message in the bot history")
+    conversation = _conversation(inbound, wa_id, name)
+    if inbound.mode == "human":
+        alerts.customer_waiting(conversation, text)
+        return  # a person has the chat: no LLM call, no classifier, no send
+    save = False  # whether the bodies are bot words worth keeping in the bot's memory
     try:
         blocked = tenancy.block_reply(domain, session_id)
-        if blocked is None:
-            repository.ensure_chat_info(session_id, domain, REQUEST_TYPE, f"+{wa_id}", name)
-            reply = get_bot_response(text, session_id, REQUEST_TYPE, domain)
+        if blocked is not None:  # trial or plan cap used up (WhatsApp is also locked for tenants not enabled)
+            bodies = split_message(to_whatsapp(blocked)) or [FALLBACK_REPLY]
         else:
-            reply = blocked  # trial or plan cap used up (WhatsApp is also locked for tenants not enabled)
-        bodies = split_message(to_whatsapp(reply)) or [FALLBACK_REPLY]
-    except LLMUnavailable:
-        bodies = [BUSY_REPLY]  # already logged and alerted by the engine
+            repository.ensure_chat_info(session_id, domain, REQUEST_TYPE, f"+{wa_id}", name)
+            bodies, save = _draft_and_classify(inbound, conversation, domain, text)
     except Exception:
         logger.exception("Unhandled error")
         bodies = [FALLBACK_REPLY]
-    _send(conn, wa_id, bodies)
+    if not bodies:
+        bodies = [FALLBACK_REPLY]
+    _send_through_gate(conn, inbound, wa_id, bodies, save_to_history=save)
 
 
-def _send(conn: dict, wa_id: str, bodies: list[str]) -> bool:
+def _draft_and_classify(
+    inbound: inbox_repo.Inbound, conversation: dict, domain: str, text: str
+) -> tuple[list[str], bool]:
+    """
+    Draft the bot's reply and ask whether the customer wants a person, in parallel (no database connection is held
+    meanwhile). Returns (bodies to send, whether they are bot words to keep in the bot's memory).
+    """
+    try:
+        context = inbox_repo.recent_context(inbound.conversation_id, inbound.message_id, 4)
+    except Exception:
+        logger.exception("[WHATSAPP] could not read the chat context for the classifier")
+        context = []
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        draft_f = pool.submit(draft_reply, inbound.session_id, REQUEST_TYPE, domain, text)
+        verdict_f = pool.submit(handoff.detect, text, context, inbound.conversation_id)
+        verdict = verdict_f.result()  # never raises
+        try:
+            bodies, save = split_message(to_whatsapp(draft_f.result())) or [FALLBACK_REPLY], True
+        except LLMUnavailable:
+            bodies, save = [BUSY_REPLY], False  # already logged and alerted by the engine
+        except Exception:
+            logger.exception("Unhandled error")
+            bodies, save = [FALLBACK_REPLY], False
+    if verdict.wants_human:
+        try:
+            inbox_repo.flag_handoff(inbound.conversation_id)
+        except Exception:
+            logger.exception("[INBOX] could not flag the person request")
+        alerts.person_requested(conversation, text)  # throttled by the alerts module
+        bodies, save = [handoff.HANDOFF_REPLY], True  # the draft is discarded
+    return bodies, save
+
+
+def _send_through_gate(
+    conn: dict, inbound: inbox_repo.Inbound, wa_id: str, bodies: list[str], save_to_history: bool = False
+) -> None:
+    """
+    Send each body only while the chat is still in the bot mode the reply was started under (the bot gate): a
+    takeover that committed first suppresses this part and the rest. Parts claimed are added to the bot's memory
+    as one AI message when they are bot words (save_to_history).
+    """
+    claimed: list[str] = []
     for body in bodies:
+        started = time.monotonic()
+        message_id = inbox_repo.claim_bot_message(inbound.conversation_id, inbound.mode_version, body)
+        if message_id is None:
+            _log_inbox("bot_suppressed", inbound, "mode_changed", started)
+            break
+        claimed.append(body)
         result = send_text(conn["phone_number_id"], conn["access_token"], wa_id, body)
-        if not result.ok:
-            # Any error Meta answers with (bad token, recipient not allowed,
-            # rate limit) needs a person; a network blip does not.
-            _record_failure(
-                conn, result.error or "send failed", token_problem=result.token_problem or result.code is not None
-            )
-            return False
-    return True
+        if result.ok:
+            wamid = (((result.data or {}).get("messages") or [{}])[0]).get("id")
+            inbox_repo.mark_sent(message_id, True, wamid, None, None)
+            _log_inbox("bot_sent", inbound, "ok", started)
+            continue
+        inbox_repo.mark_sent(message_id, False, None, result.error or "send failed", result.code)
+        _log_inbox("bot_sent", inbound, "failed", started)
+        # Any error Meta answers with (bad token, recipient not allowed,
+        # rate limit) needs a person; a network blip does not.
+        _record_failure(
+            conn, result.error or "send failed", token_problem=result.token_problem or result.code is not None
+        )
+        break
+    if save_to_history and claimed:
+        try:
+            get_session_history(inbound.session_id).add_ai_message("\n\n".join(claimed))
+        except Exception:
+            logger.exception("[WHATSAPP] could not save the bot reply in the bot history")
 
 
 def _record_failure(conn: dict, error: str, token_problem: bool) -> None:

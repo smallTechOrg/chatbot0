@@ -1,0 +1,400 @@
+"""
+What the WhatsApp inbox lets a person see and do: who may open which chat, the list / thread / incremental reads
+shaped for the API (opaque `since` and `cursor` strings), take over, hand back, and send a text as a person.
+
+The tenant rule lives here and nowhere else: a user sees the chats of their own tenant, an admin all of them; a chat
+of another tenant answers "No such chat." (404) so ids leak nothing. Writes also need an enabled tenant or an admin.
+No database connection is held across the Graph call.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import json
+import logging
+import time
+from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from cryptography.fernet import InvalidToken
+
+from core.errors import ServiceError
+from inbox import repository
+from tenancy import repository as tenants
+from whatsapp import client
+from whatsapp import repository as whatsapp_repository
+from whatsapp.input import SEND_HINTS
+
+logger = logging.getLogger(__name__)
+
+WINDOW = timedelta(hours=24)
+WINDOW_MARGIN = timedelta(seconds=60)
+MAX_TEXT = 4096
+LIST_DEFAULT, LIST_MAX = 30, 50
+THREAD_DEFAULT, THREAD_MAX = 50, 100
+CHANGES_MAX = 200
+REASONS = ("button", "typing")
+_NO_TENANT = -1  # a non-admin without a tenant sees nothing (None would mean "every tenant")
+
+
+class InboxError(ServiceError):
+    """An inbox request the API answers with `status`, a safe message and an optional machine `code`."""
+
+    def __init__(self, message: str, status: int, code: str | None = None):
+        super().__init__(message, status)
+        self.code = code
+
+
+def _no_chat() -> InboxError:
+    return InboxError("No such chat.", 404)
+
+
+# -- cursors ---------------------------------------------------------------------------------------------------
+
+
+def _encode(payload: Any) -> str:
+    raw = json.dumps(payload, separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def _decode(text: str, what: str) -> Any:
+    try:
+        return json.loads(base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)))
+    except (ValueError, binascii.Error) as exc:
+        raise InboxError(f"Invalid {what}.", 400) from exc
+
+
+def encode_since(moment: datetime) -> str:
+    return _encode(moment.astimezone(UTC).isoformat())
+
+
+def decode_since(text: str | None) -> datetime:
+    if not text:
+        raise InboxError("since is required.", 400)
+    value = _decode(text, "since")
+    try:
+        moment = datetime.fromisoformat(value)
+    except (TypeError, ValueError) as exc:
+        raise InboxError("Invalid since.", 400) from exc
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+
+
+def _encode_cursor(row: dict) -> str:
+    return _encode([row["last_message_at"].astimezone(UTC).isoformat(), row["id"]])
+
+
+def _decode_cursor(text: str) -> tuple[datetime, int]:
+    value = _decode(text, "cursor")
+    try:
+        at = datetime.fromisoformat(value[0])
+        return (at if at.tzinfo else at.replace(tzinfo=UTC)), int(value[1])
+    except (TypeError, ValueError, IndexError, KeyError) as exc:
+        raise InboxError("Invalid cursor.", 400) from exc
+
+
+# -- access ----------------------------------------------------------------------------------------------------
+
+
+def _tenant_scope(user: dict, params: Mapping[str, str] | None = None) -> int | None:
+    """The tenant id a query is limited to; None = every tenant (admins without a tenant filter)."""
+    if not user["is_admin"]:
+        return user["tenant_id"] if user.get("tenant_id") is not None else _NO_TENANT
+    raw = (params or {}).get("tenant_id")
+    if raw in (None, ""):
+        return None
+    try:
+        return int(raw)
+    except ValueError as exc:
+        raise InboxError("Invalid tenant_id.", 400) from exc
+
+
+def _require_active(user: dict) -> None:
+    tenant = tenants.find_tenant(user["tenant_id"]) if user.get("tenant_id") is not None else None
+    if not user["is_admin"] and not (tenant and tenant["enabled"]):
+        raise InboxError("Your account is not active yet, so the inbox is read-only.", 403)
+
+
+def _visible(user: dict, conversation_id: int) -> dict:
+    row = repository.get_conversation(conversation_id)
+    if row is None:
+        raise _no_chat()
+    if not user["is_admin"] and row["tenant_id"] != user.get("tenant_id"):
+        raise _no_chat()
+    return row
+
+
+# -- shaping ---------------------------------------------------------------------------------------------------
+
+
+def _iso(moment: datetime | None) -> str | None:
+    return moment.isoformat() if moment else None
+
+
+def conversation_json(row: dict) -> dict:
+    inbound = row.get("last_inbound_at")
+    return {
+        "id": row["id"],
+        "session_id": row["session_id"],
+        "connection_id": row["connection_id"],
+        "business_number": row.get("display_number") or row["phone_number_id"],
+        "domain_key": row["domain_key"],
+        "tenant_id": row["tenant_id"],
+        "tenant_name": row.get("tenant_name"),
+        "wa_id": row["wa_id"],
+        "contact_name": row["contact_name"],
+        "display_name": row["contact_name"] or f"+{row['wa_id']}",
+        "mode": row["mode"],
+        "mode_changed_at": _iso(row["mode_changed_at"]),
+        "mode_changed_by_name": row.get("mode_changed_by_name"),
+        "handoff_requested_at": _iso(row["handoff_requested_at"]),
+        "needs_reply": row["needs_reply"],
+        "last_inbound_at": _iso(inbound),
+        "window_closes_at": _iso(inbound + WINDOW) if inbound else None,
+        "last_message_at": _iso(row["last_message_at"]),
+        "last_message_preview": row["last_message_preview"],
+        "last_message_sender": row["last_message_sender"],
+        "last_message_sender_name": row["last_message_sender_name"],
+        "last_outbound_failed": row["last_outbound_failed"],
+        "updated_at": _iso(row["updated_at"]),
+    }
+
+
+def message_json(row: dict) -> dict:
+    return {
+        "id": row["id"],
+        "conversation_id": row["conversation_id"],
+        "direction": row["direction"],
+        "sender": row["sender"],
+        "sender_user_id": row["sender_user_id"],
+        "sender_name": row["sender_name"],
+        "kind": row["kind"],
+        "body": row["body"],
+        "event": row["event"],
+        "template_name": row["template_name"],
+        "status": row["status"],
+        "error": row["error"],
+        "error_code": row["error_code"],
+        "hint": SEND_HINTS.get(row["error_code"]) if row["error_code"] is not None else None,
+        "media": None,
+        "created_at": _iso(row["created_at"]),
+        "updated_at": _iso(row["updated_at"]),
+    }
+
+
+# -- reads -----------------------------------------------------------------------------------------------------
+
+
+def _int_param(params: Mapping[str, str], name: str, default: int, low: int, high: int) -> int:
+    raw = params.get(name)
+    if raw in (None, ""):
+        return default
+    try:
+        return max(low, min(high, int(raw)))
+    except ValueError as exc:
+        raise InboxError(f"Invalid {name}.", 400) from exc
+
+
+def _filters(user: dict, params: Mapping[str, str]) -> repository.Filters:
+    view = (params.get("view") or "all").strip()
+    if view not in ("all", "needs_reply", "mine"):
+        raise InboxError("Unknown view.", 400)
+    return repository.Filters(
+        view=view,
+        user_id=user["id"],
+        q=(params.get("q") or "").strip()[:100],
+        connection_id=(params.get("connection_id") or "").strip() or None,
+        domain_key=(params.get("domain") or "").strip() or None,
+    )
+
+
+def list_conversations(user: dict, params: Mapping[str, str]) -> dict:
+    since = repository.db_now()
+    limit = _int_param(params, "limit", LIST_DEFAULT, 1, LIST_MAX)
+    cursor = params.get("cursor")
+    rows = repository.list_conversations(
+        _tenant_scope(user, params),
+        _filters(user, params),
+        _decode_cursor(cursor) if cursor else None,
+        limit + 1,
+    )
+    page = rows[:limit]
+    return {
+        "conversations": [conversation_json(r) for r in page],
+        "next_cursor": _encode_cursor(page[-1]) if len(rows) > limit else None,
+        "since": encode_since(since),
+    }
+
+
+def conversation_changes(user: dict, params: Mapping[str, str]) -> dict:
+    since = repository.db_now()
+    after = decode_since(params.get("since"))
+    rows = repository.changed_conversations(_tenant_scope(user, params), _filters(user, params), after, CHANGES_MAX)
+    return {
+        "conversations": [{**conversation_json(r), "matches": bool(r["matches"])} for r in rows],
+        "since": encode_since(since),
+    }
+
+
+def open_conversation(user: dict, conversation_id: int) -> dict:
+    since = repository.db_now()
+    conversation = _visible(user, conversation_id)
+    rows = repository.thread(conversation_id, None, THREAD_DEFAULT + 1)
+    return {
+        "conversation": conversation_json(conversation),
+        "messages": [message_json(r) for r in reversed(rows[:THREAD_DEFAULT])],
+        "has_more": len(rows) > THREAD_DEFAULT,
+        "since": encode_since(since),
+    }
+
+
+def older_messages(user: dict, conversation_id: int, before_id: int, limit: int = THREAD_DEFAULT) -> dict:
+    _visible(user, conversation_id)
+    limit = max(1, min(THREAD_MAX, limit))
+    rows = repository.thread(conversation_id, before_id, limit + 1)
+    return {"messages": [message_json(r) for r in reversed(rows[:limit])], "has_more": len(rows) > limit}
+
+
+def thread_changes(user: dict, conversation_id: int, since: str | None) -> dict:
+    now = repository.db_now()
+    conversation = _visible(user, conversation_id)
+    after = decode_since(since)
+    rows = repository.changed_messages(conversation_id, after, CHANGES_MAX)
+    return {
+        "conversation": conversation_json(conversation),
+        "messages": [message_json(r) for r in rows],
+        "since": encode_since(now),
+    }
+
+
+def filters(user: dict) -> dict:
+    options = repository.filter_options(_tenant_scope(user))
+    return {
+        "connections": [
+            {
+                "id": c["id"],
+                "business_number": c["display_number"] or c["phone_number_id"],
+                "verified_name": c["verified_name"],
+                "domain_key": c["domain_key"],
+            }
+            for c in options["connections"]
+        ],
+        "domain_keys": options["domain_keys"],
+    }
+
+
+# -- writes ----------------------------------------------------------------------------------------------------
+
+
+def _log_write(action: str, conversation: dict, user: dict, outcome: str, started: float) -> None:
+    logger.info(
+        "[INBOX] action=%s conversation=%s tenant=%s user=%s outcome=%s latency_ms=%d",
+        action,
+        conversation["id"],
+        conversation["tenant_id"],
+        user["id"],
+        outcome,
+        (time.monotonic() - started) * 1000,
+    )
+
+
+def _change_mode(user: dict, conversation_id: int, mode: str, reason: str, action: str) -> dict:
+    started = time.monotonic()
+    _require_active(user)
+    conversation = _visible(user, conversation_id)
+    try:
+        changed = repository.set_mode(conversation_id, mode, user, reason)
+    except repository.ConversationNotFound as exc:
+        raise _no_chat() from exc
+    _log_write(action, conversation, user, "changed" if changed else "unchanged", started)
+    return {"conversation": conversation_json(repository.get_conversation(conversation_id)), "changed": changed}
+
+
+def take_over(user: dict, conversation_id: int, reason: str) -> dict:
+    if reason not in REASONS:
+        raise InboxError("Unknown reason.", 400)
+    return _change_mode(user, conversation_id, "human", reason, "takeover")
+
+
+def hand_back(user: dict, conversation_id: int) -> dict:
+    return _change_mode(user, conversation_id, "bot", "button", "handback")
+
+
+def _clean_text(text: Any) -> str:
+    value = text.strip() if isinstance(text, str) else ""
+    if not value:
+        raise InboxError("Type a message.", 400)
+    if len(value) > MAX_TEXT:
+        raise InboxError(f"A message can be at most {MAX_TEXT} characters.", 400)
+    return value
+
+
+def _window_open(conversation: dict) -> bool:
+    inbound = conversation.get("last_inbound_at")
+    return inbound is not None and datetime.now(UTC) < inbound + WINDOW - WINDOW_MARGIN
+
+
+def _credentials(conversation: dict) -> dict:
+    """The connection with its decrypted token; `no_connection` when it was removed or cannot be decrypted."""
+    try:
+        connection = whatsapp_repository.get_connection_with_credentials(conversation["connection_id"])
+    except InvalidToken:
+        connection = None
+    if connection is None:
+        raise InboxError("This chat's WhatsApp number is no longer connected.", 409, "no_connection")
+    return connection
+
+
+def _remember_in_bot_history(conversation: dict, user: dict, text: str) -> None:
+    """The bot must know what the person said: an AI message tagged with who wrote it."""
+    from langchain_core.messages import AIMessage
+
+    from chat.history import get_session_history
+
+    try:
+        get_session_history(conversation["session_id"]).add_messages(
+            [AIMessage(content=text, additional_kwargs={"chatbot0_sender": "human", "user_id": user["id"]})]
+        )
+    except Exception:
+        logger.exception("[INBOX] conversation=%s sent but the bot history write failed", conversation["id"])
+
+
+def send_text(user: dict, conversation_id: int, text: str) -> dict:
+    started = time.monotonic()
+    _require_active(user)
+    conversation = _visible(user, conversation_id)
+    body = _clean_text(text)
+    if not _window_open(conversation):
+        _log_write("send", conversation, user, "window_closed", started)
+        raise InboxError("The 24-hour window is closed. Only an approved template can be sent.", 409, "window_closed")
+    try:
+        connection = _credentials(conversation)
+    except InboxError:
+        _log_write("send", conversation, user, "no_connection", started)
+        raise
+    try:
+        message_id, _ = repository.claim_human_message(conversation_id, user, "text", body)
+    except repository.ConversationNotFound as exc:
+        raise _no_chat() from exc
+
+    # No database connection is held here: the Graph call can take seconds.
+    result = client.send_text(connection["phone_number_id"], connection["access_token"], conversation["wa_id"], body)
+
+    if result.ok:
+        messages = (result.data or {}).get("messages") or [{}]
+        repository.mark_sent(message_id, True, messages[0].get("id"), None, None)
+        _remember_in_bot_history(conversation, user, body)
+        outcome = "sent"
+    else:
+        token = connection["access_token"]
+        error = (result.error or "send failed").replace(token, "[token]")
+        repository.mark_sent(message_id, False, None, error, result.code)
+        if result.token_problem:
+            whatsapp_repository.mark_error(connection["id"], error, needs_attention=True)
+        outcome = f"failed_{result.code}" if result.code is not None else "failed"
+    _log_write("send", conversation, user, outcome, started)
+    return {
+        "message": message_json(repository.get_message(message_id)),
+        "conversation": conversation_json(repository.get_conversation(conversation_id)),
+    }

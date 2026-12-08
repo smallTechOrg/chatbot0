@@ -14,6 +14,7 @@ from chat.prompt_store import check_and_insert_default_prompts
 from core import config
 from core.db_pool import RETRYABLE_ERRORS, run_with_retry
 from core.key_rotation import reencrypt_on_startup
+from inbox.backfill import import_legacy_whatsapp
 from inbox.schema import ensure_inbox_tables
 
 logger = logging.getLogger(__name__)
@@ -434,6 +435,7 @@ def _create_schema(sync_connection):
         ensure_whatsapp_tables_exist,
         ensure_tenancy_tables_exist,
         ensure_inbox_tables,
+        import_legacy_whatsapp,
         ensure_data_migrations_applied,
         check_and_insert_default_prompts,
         # Only while CHATBOT0_SECRET_KEY_PREVIOUS is set: stored credentials move to the current key.
