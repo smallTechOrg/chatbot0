@@ -1,0 +1,312 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/lib/api", async () => {
+  class ApiError extends Error {
+    constructor(
+      public readonly status: number,
+      message: string,
+      public readonly code?: string,
+    ) {
+      super(message);
+    }
+  }
+  return {
+    ApiError,
+    inbox: { open: vi.fn(), messages: vi.fn(), threadChanges: vi.fn(), takeover: vi.fn(), handback: vi.fn(), send: vi.fn() },
+  };
+});
+import { ApiError, inbox } from "@/lib/api";
+import Thread from "./Thread";
+import { conv, msg, user } from "./testkit";
+
+const onBack = vi.fn();
+const onConversation = vi.fn();
+
+function open(conversation = conv(), messages = [msg()], hasMore = false) {
+  vi.mocked(inbox.open).mockResolvedValue({ conversation, messages, has_more: hasMore, since: "m0" });
+}
+async function mount() {
+  render(<Thread conversationId={1} me={user} onBack={onBack} onConversation={onConversation} />);
+  await screen.findByRole("heading", { name: /Ravi|Asha/ });
+}
+const box = () => screen.getByPlaceholderText("Write a reply") as HTMLTextAreaElement;
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  vi.mocked(inbox.threadChanges).mockResolvedValue({ conversation: conv(), messages: [], since: "m1" });
+});
+afterEach(cleanup);
+
+describe("messages", () => {
+  it("renders bubbles by sender with labels, times of day and event lines", async () => {
+    open(conv(), [
+      msg({ id: 1, body: "Hi from customer" }),
+      msg({ id: 2, direction: "out", sender: "bot", body: "Bot answer", status: "sent" }),
+      msg({ id: 3, direction: "out", sender: "human", sender_user_id: 7, sender_name: "Mina", body: "Mine", status: "delivered" }),
+      msg({ id: 4, direction: "out", sender: "human", sender_user_id: 9, sender_name: "Asha", body: "Theirs", status: "read" }),
+      msg({ id: 5, direction: "event", sender: "system", event: "takeover", sender_name: "Asha", body: null, status: null, created_at: "2026-12-09T10:42:00" }),
+      msg({ id: 6, direction: "event", sender: "system", event: "person_requested", body: null, status: null }),
+      msg({ id: 7, direction: "event", sender: "system", event: "handback", sender_name: "Asha", body: null, status: null }),
+    ]);
+    await mount();
+    expect(screen.getByText("Hi from customer").closest("[data-sender]")?.getAttribute("data-sender")).toBe("customer");
+    expect(screen.getByText("Bot answer").closest("[data-sender]")?.getAttribute("data-sender")).toBe("bot");
+    expect(screen.getByText("Bot")).toBeTruthy();
+    expect(screen.getByText("You")).toBeTruthy();
+    expect(screen.getByText("Asha")).toBeTruthy();
+    expect(screen.getByText("Asha took over · 10:42")).toBeTruthy();
+    expect(screen.getByText(/Customer asked for a person/)).toBeTruthy();
+    expect(screen.getByText(/Asha handed the chat back to the bot/)).toBeTruthy();
+    expect(screen.getByText("Sent")).toBeTruthy();
+    expect(screen.getByText("Delivered")).toBeTruthy();
+    expect(screen.getByText("Read")).toBeTruthy();
+    expect(screen.getByText("Today")).toBeTruthy();
+  });
+
+  it("shows delivery words, a failure with code and hint, and nothing for imported history", async () => {
+    open(conv(), [
+      msg({ id: 1, direction: "out", sender: "bot", body: "a", status: "accepted" }),
+      msg({
+        id: 2,
+        direction: "out",
+        sender: "bot",
+        body: "b",
+        status: "failed",
+        error: "Re-engagement message",
+        error_code: 131047,
+        hint: "Use a template.",
+      }),
+      msg({ id: 3, direction: "out", sender: "bot", body: "old", status: null }),
+      msg({ id: 4, direction: "out", sender: "bot", body: "stale", status: "pending", created_at: new Date(Date.now() - 600_000).toISOString() }),
+    ]);
+    await mount();
+    expect(screen.getByText("Accepted by WhatsApp, not delivered yet")).toBeTruthy();
+    expect(screen.getByText(/Not delivered: Re-engagement message \(code 131047\)/)).toBeTruthy();
+    expect(screen.getByText("Use a template.")).toBeTruthy();
+    expect(screen.getByText("Not confirmed - may not have been sent")).toBeTruthy();
+    expect(screen.getByText("old")).toBeTruthy();
+  });
+
+  it("shows customer media as a labelled chip with the later-update note", async () => {
+    open(conv(), [
+      msg({ id: 1, kind: "image", body: null }),
+      msg({ id: 2, kind: "audio", body: null }),
+      msg({ id: 3, kind: "document", body: null }),
+    ]);
+    await mount();
+    expect(screen.getByText("[Photo]")).toBeTruthy();
+    expect(screen.getByText("[Voice message]")).toBeTruthy();
+    expect(screen.getByText("[Document]")).toBeTruthy();
+    expect(screen.getAllByText("Files arrive in a later update")).toHaveLength(3);
+  });
+
+  it("loads earlier messages and merges them above", async () => {
+    open(conv(), [msg({ id: 10, body: "newer" })], true);
+    vi.mocked(inbox.messages).mockResolvedValue({ messages: [msg({ id: 5, body: "older" })], has_more: false });
+    await mount();
+    fireEvent.click(screen.getByRole("button", { name: "Load earlier messages" }));
+    await screen.findByText("older");
+    expect(inbox.messages).toHaveBeenCalledWith(1, 10);
+    expect(screen.queryByRole("button", { name: "Load earlier messages" })).toBeNull();
+    const texts = screen.getAllByText(/older|newer/).map((e) => e.textContent);
+    expect(texts).toEqual(["older", "newer"]);
+  });
+
+  it("merges polled messages into the thread every 3 seconds", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      open();
+      vi.mocked(inbox.threadChanges).mockResolvedValue({ conversation: conv(), messages: [msg({ id: 2, body: "Fresh one" })], since: "m1" });
+      await mount();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3100);
+      });
+      expect(screen.getByText("Fresh one")).toBeTruthy();
+      expect(inbox.threadChanges).toHaveBeenCalledWith(1, "m0");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows Reconnecting... when the poll fails", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      open();
+      vi.mocked(inbox.threadChanges).mockRejectedValue(new Error("down"));
+      await mount();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3100);
+      });
+      expect(screen.getByText("Reconnecting...")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("header, mode bar and window timer", () => {
+  it("shows the bot mode bar and takes over with the button", async () => {
+    open();
+    vi.mocked(inbox.takeover).mockResolvedValue({
+      conversation: conv({ mode: "human", mode_changed_by_name: "Mina", mode_changed_at: "2026-12-09T10:42:00" }),
+      changed: true,
+    });
+    await mount();
+    expect(screen.getByText("The bot is replying")).toBeTruthy();
+    expect(screen.getByText("+919876543210 · shop.example · 15550001111")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
+    await screen.findByText("A person is replying - taken over by Mina, 10:42");
+    expect(inbox.takeover).toHaveBeenCalledWith(1, "button");
+    expect(onConversation).toHaveBeenCalled();
+  });
+
+  it("hands back to the bot from human mode", async () => {
+    open(conv({ mode: "human", mode_changed_by_name: "Asha", mode_changed_at: "2026-12-09T09:05:00" }));
+    vi.mocked(inbox.handback).mockResolvedValue({ conversation: conv(), changed: true });
+    await mount();
+    expect(screen.getByText("A person is replying - taken over by Asha, 09:05")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Hand back to bot" }));
+    await screen.findByText("The bot is replying");
+  });
+
+  it("shows the window timer for open, closing, closed and never-wrote", async () => {
+    open(conv({ last_inbound_at: new Date(Date.now() - 20.5 * 3600_000).toISOString() }));
+    await mount();
+    expect(screen.getByText(/Reply window: 3 h \d+ min left/)).toBeTruthy();
+    cleanup();
+    open(conv({ last_inbound_at: new Date(Date.now() - (23.5 * 3600_000)).toISOString() }));
+    await mount();
+    expect(screen.getByText(/Reply window: \d+ min left/).getAttribute("data-window")).toBe("closing");
+    cleanup();
+    open(conv({ last_inbound_at: new Date(Date.now() - 26 * 3600_000).toISOString() }));
+    await mount();
+    expect(screen.getByText("Reply window closed 2 h ago")).toBeTruthy();
+    cleanup();
+    open(conv({ last_inbound_at: null }));
+    await mount();
+    expect(screen.getByText("No message from the customer yet")).toBeTruthy();
+  });
+
+  it("updates the window timer every 30 seconds", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const c = conv({ last_inbound_at: new Date(Date.now() - 24 * 3600_000 + 125_000).toISOString() });
+      open(c);
+      vi.mocked(inbox.threadChanges).mockResolvedValue({ conversation: c, messages: [], since: "m1" });
+      await mount();
+      expect(screen.getByText("Reply window: 3 min left")).toBeTruthy();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(31_000);
+      });
+      expect(screen.getByText("Reply window: 2 min left")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("composer", () => {
+  it("takes over once on the first keystroke in bot mode and shows the notice", async () => {
+    open();
+    let resolve: (v: { conversation: ReturnType<typeof conv>; changed: boolean }) => void = () => undefined;
+    vi.mocked(inbox.takeover).mockReturnValue(new Promise((r) => (resolve = r)));
+    await mount();
+    fireEvent.change(box(), { target: { value: "H" } });
+    fireEvent.change(box(), { target: { value: "He" } });
+    resolve({ conversation: conv({ mode: "human", mode_changed_by_name: "Mina" }), changed: true });
+    await screen.findByText("You took over. The bot is paused until you hand back.");
+    fireEvent.change(box(), { target: { value: "Hey" } });
+    expect(inbox.takeover).toHaveBeenCalledTimes(1);
+    expect(inbox.takeover).toHaveBeenCalledWith(1, "typing");
+    expect(screen.getByText("A person is replying - taken over by Mina")).toBeTruthy();
+  });
+
+  it("does not take over when already in human mode", async () => {
+    open(conv({ mode: "human", mode_changed_by_name: "Mina" }));
+    await mount();
+    fireEvent.change(box(), { target: { value: "Hey" } });
+    expect(inbox.takeover).not.toHaveBeenCalled();
+  });
+
+  it("sends with Enter on desktop, shows Sending... at once, then the confirmed message", async () => {
+    open(conv({ mode: "human" }));
+    let resolve: (v: { message: ReturnType<typeof msg>; conversation: ReturnType<typeof conv> }) => void = () => undefined;
+    vi.mocked(inbox.send).mockReturnValue(new Promise((r) => (resolve = r)));
+    await mount();
+    fireEvent.change(box(), { target: { value: "On my way" } });
+    fireEvent.keyDown(box(), { key: "Enter" });
+    expect(await screen.findByText("Sending...")).toBeTruthy();
+    expect(screen.getByText("On my way")).toBeTruthy();
+    expect(box().value).toBe("");
+    expect(inbox.send).toHaveBeenCalledWith(1, "On my way");
+    resolve({
+      message: msg({ id: 20, direction: "out", sender: "human", sender_user_id: 7, sender_name: "Mina", body: "On my way", status: "accepted" }),
+      conversation: conv({ mode: "human" }),
+    });
+    await screen.findByText("Accepted by WhatsApp, not delivered yet");
+    expect(screen.getAllByText("On my way")).toHaveLength(1);
+    expect(screen.queryByText("Sending...")).toBeNull();
+  });
+
+  it("does not send on Shift+Enter, and the Send button works", async () => {
+    open(conv({ mode: "human" }));
+    vi.mocked(inbox.send).mockResolvedValue({ message: msg({ id: 21, direction: "out", sender: "human", body: "x", status: "sent" }), conversation: conv({ mode: "human" }) });
+    await mount();
+    fireEvent.change(box(), { target: { value: "x" } });
+    fireEvent.keyDown(box(), { key: "Enter", shiftKey: true });
+    expect(inbox.send).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(inbox.send).toHaveBeenCalledTimes(1));
+  });
+
+  it("keeps Enter as a new line on a phone", async () => {
+    const original = window.matchMedia;
+    window.matchMedia = (() => ({ matches: false })) as unknown as typeof window.matchMedia;
+    try {
+      open(conv({ mode: "human" }));
+      await mount();
+      fireEvent.change(box(), { target: { value: "line" } });
+      fireEvent.keyDown(box(), { key: "Enter" });
+      expect(inbox.send).not.toHaveBeenCalled();
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+
+  it("shows the server message above the composer and puts the text back when a send fails", async () => {
+    open(conv({ mode: "human" }));
+    vi.mocked(inbox.send).mockRejectedValue(new ApiError(502, "WhatsApp is not reachable"));
+    await mount();
+    fireEvent.change(box(), { target: { value: "retry me" } });
+    fireEvent.keyDown(box(), { key: "Enter" });
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe("WhatsApp is not reachable");
+    await waitFor(() => expect(box().value).toBe("retry me"));
+    expect(screen.queryByText("Sending...")).toBeNull();
+  });
+
+  it("switches to the closed-window panel when the server says window_closed", async () => {
+    open(conv({ mode: "human" }));
+    vi.mocked(inbox.send).mockRejectedValue(new ApiError(409, "The reply window is closed.", "window_closed"));
+    await mount();
+    fireEvent.change(box(), { target: { value: "late" } });
+    fireEvent.keyDown(box(), { key: "Enter" });
+    expect((await screen.findByRole("alert")).textContent).toBe("The reply window is closed.");
+    expect(await screen.findByText("The 24-hour reply window is closed. WhatsApp only allows an approved template now.")).toBeTruthy();
+  });
+
+  it("replaces the text box with the closed-window panel and a disabled template button", async () => {
+    open(conv({ last_inbound_at: new Date(Date.now() - 30 * 3600_000).toISOString() }));
+    await mount();
+    expect(screen.getByText("The 24-hour reply window is closed. WhatsApp only allows an approved template now.")).toBeTruthy();
+    expect(screen.queryByPlaceholderText("Write a reply")).toBeNull();
+    expect((screen.getByRole("button", { name: "Choose a template - coming next" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("labels the paper clip as a disabled stub", async () => {
+    open();
+    await mount();
+    expect((screen.getByRole("button", { name: "Images and files - coming soon" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+});

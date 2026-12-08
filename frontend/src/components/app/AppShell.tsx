@@ -12,13 +12,24 @@ import { SessionProvider } from "./SessionContext";
 
 const NAV = [
   { href: "/dashboard/", label: "Leads" },
+  { href: "/dashboard/inbox/", label: "Inbox" },
   { href: "/dashboard/sites/", label: "Websites" },
   { href: "/dashboard/whatsapp/", label: "WhatsApp" },
   { href: "/dashboard/settings/", label: "Settings" },
 ] as const;
 
 /** The frame of every signed-in page: sends visitors without a session to /login/, shows the nav and the trial banner. */
-export default function AppShell({ children, adminOnly = false }: { children: React.ReactNode; adminOnly?: boolean }) {
+export default function AppShell({
+  children,
+  adminOnly = false,
+  layout = "page",
+}: {
+  children: React.ReactNode;
+  adminOnly?: boolean;
+  /** "page" (default): a centred column with padding. "app": full width, no padding, fills the screen below the header. */
+  layout?: "page" | "app";
+}) {
+  const fill = layout === "app";
   const { state, refresh } = useSession();
   const router = useRouter();
   const pathname = usePathname() ?? "";
@@ -48,7 +59,7 @@ export default function AppShell({ children, adminOnly = false }: { children: Re
 
   return (
     <SessionProvider value={{ me, refresh }}>
-      <div className="min-h-screen bg-readme font-[family-name:var(--font-montserrat)] text-ink">
+      <div className={`${fill ? "flex h-dvh flex-col overflow-hidden" : "min-h-screen"} bg-readme font-[family-name:var(--font-montserrat)] text-ink`}>
         <header className="border-b border-line bg-readme">
           <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-6 gap-y-2 px-5 py-3">
             <Link href="/" aria-label="chatbot0 home">
@@ -82,7 +93,11 @@ export default function AppShell({ children, adminOnly = false }: { children: Re
             {banner}
           </div>
         )}
-        <main className="mx-auto max-w-6xl px-5 py-8">{children}</main>
+        {fill ? (
+          <main className="flex min-h-0 flex-1 flex-col">{children}</main>
+        ) : (
+          <main className="mx-auto max-w-6xl px-5 py-8">{children}</main>
+        )}
       </div>
     </SessionProvider>
   );
