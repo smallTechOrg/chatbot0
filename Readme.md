@@ -343,6 +343,20 @@ Code: `whatsapp/` (client, formatting, repository, service),
 `api/whatsapp.py` (webhook), `whatsapp/management.py` and `api/whatsapp_connections.py` (the
 connection APIs behind the dashboard's WhatsApp page).
 
+### Template outreach
+
+Outside the 24-hour window only an approved message template may be sent. `whatsapp.outreach.send_template(connection,
+to_wa_id, template_name, language, body_params, header_params=None)` sends one, records it in `whatsapp_outbound`
+(Meta's delivery statuses from the webhook update the row), makes the lead row and adds the rendered text to the chat
+history, so the bot has the context when the person replies. The dashboard's "Send a template" panel is a manual test
+send to one number; automation can call the same function later. Templates are read from Meta
+(`GET /{waba_id}/message_templates`), cached in memory for 60 seconds and never stored. Only APPROVED templates with
+numbered text placeholders (no media header, no variable button link) can be sent. The WhatsApp Business Account ID
+(`waba_id`) is found from the token with `GET /debug_token` (`granular_scopes` of `whatsapp_business_management`) when
+a connection is created or checked, and can be entered by hand. APIs: `GET .../<id>/templates`,
+`POST .../<id>/send-template`, `GET .../<id>/outbound`; Zer0 admins for any connection, Zer0 editors for the smallTech tenant's own
+(while it is enabled).
+
 ## Test Flask APIs 
 
 If flask is rendered successfully, then test APIs by:

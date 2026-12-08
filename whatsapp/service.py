@@ -62,6 +62,7 @@ def iter_events(payload: dict) -> Iterator[dict]:
       {"kind": "text", phone_number_id, wa_id, name, message_id, text}
       {"kind": "media", phone_number_id, wa_id, message_id, type}
       {"kind": "failed_status", phone_number_id, error}
+      {"kind": "status", phone_number_id, message_id, status, error, code}   (sent, delivered, read or failed)
     """
     if payload.get("object") != "whatsapp_business_account":
         return
@@ -97,10 +98,18 @@ def iter_events(payload: dict) -> Iterator[dict]:
                         "type": msg.get("type"),
                     }
             for status in value.get("statuses") or []:
+                err = (status.get("errors") or [{}])[0]
+                detail = (err.get("error_data") or {}).get("details") or err.get("message") or err.get("title")
+                if status.get("id") and status.get("status") in ("sent", "delivered", "read", "failed"):
+                    yield {
+                        "kind": "status",
+                        "phone_number_id": pnid,
+                        "message_id": status["id"],
+                        "status": status["status"],
+                        "error": f"({err.get('code')}) {detail}" if status["status"] == "failed" else None,
+                        "code": err.get("code") if status["status"] == "failed" else None,
+                    }
                 if status.get("status") == "failed":
-                    errs = status.get("errors") or [{}]
-                    err = errs[0]
-                    detail = (err.get("error_data") or {}).get("details") or err.get("message") or err.get("title")
                     yield {
                         "kind": "failed_status",
                         "phone_number_id": pnid,
@@ -123,6 +132,11 @@ def handle_payload(connection: dict, payload: dict) -> None:
                 if not conn or conn["app_secret"] != connection["app_secret"]:
                     logger.info(f"[WHATSAPP] event for unconnected number {event['phone_number_id']}; ignoring")
                     continue
+            if event["kind"] == "status":
+                repository.update_outbound_status(
+                    conn["id"], event["message_id"], event["status"], event["error"], event["code"]
+                )
+                continue
             if event["kind"] == "failed_status":
                 _record_failure(conn, event["error"], token_problem=False)
                 continue

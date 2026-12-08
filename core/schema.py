@@ -229,7 +229,35 @@ def ensure_whatsapp_tables_exist(sync_connection):
             ALTER TABLE whatsapp_connections ADD COLUMN IF NOT EXISTS number_status TEXT;
             """
         )
-    logger.info("Tables 'whatsapp_connections' and 'whatsapp_messages' created/verified successfully.")
+        # waba_id: the WhatsApp Business Account that owns the number; message templates live under it.
+        # whatsapp_outbound: one row per message the business sent (template outreach, test sends), updated by
+        # Meta's delivery statuses. No foreign key: the log outlives a disconnected connection.
+        cur.execute(
+            """
+            ALTER TABLE whatsapp_connections ADD COLUMN IF NOT EXISTS waba_id TEXT;
+            CREATE TABLE IF NOT EXISTS whatsapp_outbound (
+                id TEXT PRIMARY KEY,
+                connection_id TEXT NOT NULL,
+                wa_message_id TEXT,
+                "to" TEXT NOT NULL,
+                kind TEXT NOT NULL DEFAULT 'template',
+                template TEXT,
+                body TEXT,
+                status TEXT NOT NULL DEFAULT 'accepted',
+                error TEXT,
+                error_code INT,
+                created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE INDEX IF NOT EXISTS idx_whatsapp_outbound_connection
+            ON whatsapp_outbound(connection_id, created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_whatsapp_outbound_wamid
+            ON whatsapp_outbound(wa_message_id);
+            """
+        )
+    logger.info(
+        "Tables 'whatsapp_connections', 'whatsapp_messages' and 'whatsapp_outbound' created/verified successfully."
+    )
 
 
 SMALLTECH_TENANT = "smallTech"
