@@ -357,6 +357,75 @@ a connection is created or checked, and can be entered by hand. APIs: `GET .../<
 `POST .../<id>/send-template`, `GET .../<id>/outbound`; Zer0 admins for any connection, Zer0 editors for the smallTech tenant's own
 (while it is enabled).
 
+## Inbox (WhatsApp chats and human takeover)
+
+Signed-in users read their WhatsApp chats at `/dashboard/inbox/` (the **Inbox** link in the dashboard), see the
+bot's replies with their delivery status, and can take a chat over and answer as a person. Every user sees their
+tenant's chats; a Zer0 admin sees all of them. The page lists chats newest first (tabs: All, Needs reply, Mine;
+search by name or the last digits of a number; filter by WhatsApp number and site), refreshes by itself (list every
+4 s, open thread every 3 s) and works on a phone: list, then chat, with a back arrow.
+
+**Endpoints** (`api/inbox.py`, session cookie, `X-CSRF-Token` on every POST, tenant-scoped):
+
+| Method and path | What it does |
+|---|---|
+| `GET /api/inbox/conversations` | the chat list (`view`, `q`, `connection_id`, `domain`, `cursor`, `limit`) |
+| `GET /api/inbox/conversations/changes?since=` | chats changed since a cursor (the list poll) |
+| `GET /api/inbox/conversations/<id>` | one chat with its latest messages |
+| `GET /api/inbox/conversations/<id>/messages?before=` | earlier messages |
+| `GET /api/inbox/conversations/<id>/changes?since=` | new and updated messages (the thread poll) |
+| `POST /api/inbox/conversations/<id>/takeover` | `{"reason": "button" or "typing"}`: a person takes the chat |
+| `POST /api/inbox/conversations/<id>/handback` | the bot takes the chat back |
+| `POST /api/inbox/conversations/<id>/messages` | `{"text"}`: send a text as a person (201) |
+| `GET /api/inbox/filters` | the numbers and sites for the filter boxes |
+
+**Settings** (`core/config.py`, all optional):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `HANDOFF_MODEL` | `LLM_MODEL` | the small, fast router0 model that decides whether a customer asks for a person |
+| `HANDOFF_TIMEOUT_SECONDS` | `15` | how long that check may take; on a timeout or a bad answer the check says "no" and the chat goes on |
+| `WHATSAPP_GRAPH_BASE_URL` | `https://graph.facebook.com` | where WhatsApp sends go; tests point it at a fake |
+
+**How it works**
+
+- **Takeover.** A chat is in `bot` or `human` mode. **Take over** (or typing a character in the reply box of a bot
+  chat) switches it to `human`: the timeline gets "<name> took over" and the bot stops answering. While a person has
+  the chat, a customer message is only recorded (no LLM call, no classifier, no send), the chat shows **Needs
+  reply**, and Slack is alerted (at most once per 15 minutes per chat). **Hand back to bot** switches back; the bot
+  then reads the whole chat, including what the person wrote.
+- **The bot gate.** Before the bot sends, the message is claimed under the chat's current mode version in the
+  database. A takeover that commits first wins: the bot's reply is dropped, never sent after the takeover line.
+- **Person requests.** For each customer message the classifier (`inbox/handoff.py`) runs next to the bot's draft.
+  When the customer asks for a person, the draft is replaced by a fixed reply (`prompts/handoff_reply.txt`: someone
+  from the team will reply), the chat shows **Asked for a person** and **Needs reply**, and Slack gets an alert with
+  a link to `/dashboard/inbox/?c=<id>` (to the tenant's Slack webhook if set, and to `SLACK_WEBHOOK_URL`; at most
+  once per 30 minutes per chat). The chat stays in bot mode until a person takes over.
+- **Delivery status.** Each message from the bot or a person shows its status in words: Sending, Accepted by
+  WhatsApp, Sent, Delivered, Read, or Not delivered with Meta's reason and code. Statuses come from Meta's webhook.
+- **24-hour window.** WhatsApp allows free text only within 24 hours of the customer's last message. After that the
+  reply box is replaced by a "window closed" panel, and the API answers 409 to a text send.
+- **Past chats.** At every start `inbox/backfill.py` imports the WhatsApp chats and bot history that existed before the
+  inbox (idempotent, bounded). Those bot messages have no delivery status line.
+- **Stubbed until later phases** (visible but disabled, each labelled): **New chat** and **Choose a template** in the
+  window-closed panel (coming next), and the paper clip and `[Photo]`-style chips for media (coming soon: images and
+  files).
+
+Code: `inbox/` (schema, repository, service, handoff, alerts, backfill), `api/inbox.py`, and the page in
+`frontend/src/components/inbox/`.
+
+### Live end-to-end tests
+
+`test/live/test_inbox_journey.py` (HTTP) and `test/live/test_inbox_browser.py` (Playwright, at 1280x800 and 390x844)
+run the real app on a local socket with the **real router0**, a fake Graph API (records every send) and a fake Slack
+(`test/live/harness.py`), so no WhatsApp message is sent. They skip without `ROUTER0_API_KEY`; `REQUIRE_LIVE=1` makes
+them fail instead. The browser tests need the built frontend (`npm run build` in `frontend/`).
+
+```bash
+pip install -r requirements-e2e.txt && python -m playwright install chromium
+REQUIRE_LIVE=1 python -m pytest test/live --timeout=120 -p no:cacheprovider -q -rs
+```
+
 ## Test Flask APIs 
 
 If flask is rendered successfully, then test APIs by:
