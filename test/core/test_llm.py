@@ -27,6 +27,13 @@ def test_the_model_calls_router0_with_the_deployment_token(router0):
     assert model.openai_api_key.get_secret_value() == TOKEN
 
 
+def test_the_classifier_model_makes_one_attempt_only(router0):
+    model = llm.get_classifier_model()
+    assert isinstance(model, ChatOpenAI)
+    assert model.max_retries == 0
+    assert model.request_timeout == config.HANDOFF_TIMEOUT_SECONDS
+
+
 def test_backup_model_becomes_a_fallback(router0, monkeypatch):
     monkeypatch.setattr(config, "LLM_BACKUP_MODEL", "backup-model")
     model = llm.get_chat_model()

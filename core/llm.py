@@ -28,6 +28,25 @@ def _router0(model: str) -> ChatOpenAI:
     )
 
 
+def get_classifier_model() -> Runnable:
+    """
+    The small, fast model for yes/no classifiers (person-request detection): HANDOFF_MODEL, its own short timeout,
+    temperature 0, a few output tokens, no backup model. Router0 only, like get_chat_model.
+    Raises LLMNotConfigured without a token.
+    """
+    if not config.ROUTER0_API_KEY:
+        raise LLMNotConfigured("ROUTER0_API_KEY is not set: no router0 token for this deployment")
+    return ChatOpenAI(
+        base_url=config.ROUTER0_BASE_URL,
+        api_key=config.ROUTER0_API_KEY,
+        model=config.HANDOFF_MODEL,
+        timeout=config.HANDOFF_TIMEOUT_SECONDS,
+        temperature=0,
+        max_tokens=20,
+        max_retries=0,  # one attempt: the reply never waits on retries
+    )
+
+
 def models_for() -> list[tuple[str, str, Runnable]]:
     """[(role, model name, chat model)] for the primary model and, when set, the backup."""
     if not config.ROUTER0_API_KEY:

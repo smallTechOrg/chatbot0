@@ -9,7 +9,7 @@ from core.db_pool import with_connection
 
 User = dict[str, Any]
 
-_USER_COLUMNS = "id, tenant_id, email, is_admin, session_version, created_at, last_login_at, zer0_sub"
+_USER_COLUMNS = "id, tenant_id, email, is_admin, session_version, created_at, last_login_at, zer0_sub, display_name"
 
 
 @with_connection
@@ -48,6 +48,16 @@ def set_zer0_staff(conn, user_id: int, sub: str, is_admin: bool) -> User | None:
             return cur.fetchone()
     except UniqueViolation:
         return None
+
+
+@with_connection
+def set_display_name(conn, user_id: int, display_name: str | None) -> User | None:
+    """Store the user's display name (the Zer0 `name`); the updated user, or None when there is no such user."""
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            f"UPDATE users SET display_name = %s WHERE id = %s RETURNING {_USER_COLUMNS}", (display_name, user_id)
+        )
+        return cur.fetchone()
 
 
 @with_connection

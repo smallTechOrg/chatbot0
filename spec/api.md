@@ -1,0 +1,98 @@
+# API: /api/inbox (SMA-158)
+
+Blueprint `api/inbox.py`, `url_prefix="/api/inbox"`, every view `@guarded` + `@login_required` (session cookie;
+`X-CSRF-Token` on POST). Access: `architecture.md`, "Interfaces" (access rule). Errors: `{"success": false, "error":
+"<safe message>", "code": "<code or absent>"}`. Unknown or foreign conversation: 404 `"No such chat."`. Writes by a
+user whose tenant is not enabled: 403.
+
+## Shapes
+
+`Conversation`:
+
+```json
+{
+  "id": 123, "session_id": "uuid", "connection_id": "uuid", "business_number": "+91 91878 78068",
+  "domain_key": "SMALLTECH", "tenant_id": 1, "tenant_name": "smallTech",
+  "wa_id": "919876543210", "contact_name": "Asha", "display_name": "Asha",
+  "mode": "bot", "mode_changed_at": null, "mode_changed_by_name": null,
+  "handoff_requested_at": null, "needs_reply": false,
+  "last_inbound_at": "2026-12-09T10:00:00+00:00", "window_closes_at": "2026-12-10T10:00:00+00:00",
+  "last_message_at": "...", "last_message_preview": "Thanks!", "last_message_sender": "bot", "last_message_sender_name": null,
+  "last_outbound_failed": false, "updated_at": "..."
+}
+```
+
+`display_name` = `contact_name`, else `"+" + wa_id`. `business_number` = the connection's `display_number`, else its
+`phone_number_id`. `window_closes_at` = `last_inbound_at + 24h` or null. Times are ISO 8601 with offset.
+
+`Message`:
+
+```json
+{
+  "id": 9001, "conversation_id": 123, "direction": "out", "sender": "human", "sender_user_id": 7, "sender_name": "Asha K",
+  "kind": "text", "body": "Hello!", "event": null, "template_name": null,
+  "status": "delivered", "error": null, "error_code": null, "hint": null,
+  "media": null, "created_at": "...", "updated_at": "..."
+}
+```
+
+`hint` = `whatsapp.input.SEND_HINTS[error_code]` when known. `media` (phase 3): `{"url":
+"/api/inbox/media/9001", "mime": "image/jpeg", "filename": "photo.jpg", "size": 48213, "status": "stored"}`.
+
+Cursors are opaque strings; clients pass back exactly what they got.
+
+## Phase 1
+
+| Method + path | Query / body | 200 response |
+|---|---|---|
+| `GET /conversations` | `view=all\|needs_reply\|mine` (default all), `q`, `connection_id`, `domain`, `tenant_id` (admins), `cursor`, `limit` (1–50, default 30) | `{"conversations": [Conversation], "next_cursor": str\|null, "since": str}`; order `last_message_at DESC, id DESC` |
+| `GET /conversations/changes` | `since` (required) + the same filters | `{"conversations": [Conversation + "matches": bool], "since": str}`; max 200 rows |
+| `GET /conversations/<id>` | – | `{"conversation": Conversation, "messages": [Message] (newest 50, oldest first), "has_more": bool, "since": str}` |
+| `GET /conversations/<id>/messages` | `before` (message id, required), `limit` (1–100, default 50) | `{"messages": [Message] oldest first, "has_more": bool}` |
+| `GET /conversations/<id>/changes` | `since` (required) | `{"conversation": Conversation, "messages": [Message] changed or new, by id, "since": str}` |
+| `POST /conversations/<id>/takeover` | `{"reason": "button"\|"typing"}` | `{"conversation": Conversation, "changed": bool}` |
+| `POST /conversations/<id>/handback` | `{}` | `{"conversation": Conversation, "changed": bool}` |
+| `POST /conversations/<id>/messages` | `{"text": str}` 1–4096 chars after trim | **201** `{"message": Message, "conversation": Conversation}` |
+| `GET /filters` | – | `{"connections": [{"id", "business_number", "verified_name", "domain_key"}], "domain_keys": [str]}` (only what the user may see) |
+
+Rules:
+
+- `q`: trimmed, max 100 chars. With 3+ digits (after removing `+`, spaces, `-`) it matches `wa_id` containing those
+  digits; otherwise `lower(contact_name)` containing `lower(q)`. `%` and `_` are escaped.
+- `view=mine`: conversations where the user is in `wa_participants`.
+- `changes` returns every changed row of the scope (tenant, connection, domain filters applied) with `matches`
+  telling whether it still fits `view` and `q`; the client removes rows with `matches: false`.
+- `POST .../messages` errors: 400 `"Type a message."` / `"A message can be at most 4096 characters."`; 409 code
+  `window_closed` `"The 24-hour window is closed. Only an approved template can be sent."`; 409 code
+  `no_connection` when the connection was removed or its credentials cannot be decrypted. A Meta refusal is a 201
+  with `message.status = "failed"`, `error`, `error_code`, `hint`.
+- `takeover`/`handback` on a chat already in that mode: 200, `changed: false`, no new event line.
+
+## Phase 2
+
+| Method + path | Body | Response |
+|---|---|---|
+| `POST /conversations/<id>/template` | `{"template", "language", "body_params": [str], "header_params": [str]}` | **201** `{"message": Message, "conversation": Conversation}`; allowed in and outside the window; takes over like any human send |
+| `POST /conversations` | `{"connection_id", "to", "template", "language", "body_params", "header_params"}` | **201** `{"conversation", "message"}` for a new chat; **200** with the existing chat when that number already has one with this business number (the template is sent into it) |
+
+The template list is PR #119's `GET /api/whatsapp/connections/<connection_id>/templates` (sendable first). Errors
+are `whatsapp.outreach.OutreachError` messages and statuses (400/404/409/502). A Meta refusal is a 201/200 with
+`message.status = "failed"`.
+
+## Phase 3
+
+| Method + path | Body | Response |
+|---|---|---|
+| `POST /conversations/<id>/media` | `multipart/form-data`: `file` (required), `caption` (optional, max 1024) | **201** `{"message": Message, "conversation": Conversation}` |
+| `GET /media/<message_id>` | – | The file bytes, streamed. `Content-Type` = stored mime; `Content-Disposition: inline` for `image/*`, `audio/*`, `video/*`, else `attachment; filename="<name>"`; `Cache-Control: private, max-age=3600`; `X-Content-Type-Options: nosniff`. 404 when not visible; 502 code `media_unavailable` when Meta and storage both fail |
+
+Upload rules: max `MEDIA_UPLOAD_MAX_BYTES`; images `image/jpeg`, `image/png` (max 5 MiB, Meta's limit) are sent
+as `image`; `application/pdf`, `text/plain`, `application/msword`, `application/vnd.openxmlformats-officedocument.*`,
+`application/vnd.ms-excel`, `application/vnd.ms-powerpoint` are sent as `document`; anything else 400 `"This file
+type can't be sent on WhatsApp."`. The 24-hour window rule applies (409 `window_closed`).
+
+## Changed existing endpoints
+
+- `GET /api/auth/me`: `user.display_name` added (string or null).
+- `/api/whatsapp/connections/<id>/send-template` (PR #119 test panel): the send also appears in the inbox thread
+  (sender `system`); response unchanged.

@@ -1,0 +1,91 @@
+"""
+Slack alerts for the inbox: a customer asked for a person, or wrote while a human has the chat.
+Each alert goes to the tenant's own webhook (when set and on) and to the global SLACK_WEBHOOK_URL, with a link
+to the chat. Throttled per conversation. Never raises: a Slack problem must not fail the webhook flow.
+"""
+
+import logging
+from typing import Any
+
+from core import config, throttle
+from mcp_server import links
+from summary import slack
+from tenancy import repository as tenancy_repository
+from tenancy import slack_settings
+
+logger = logging.getLogger(__name__)
+
+PERSON_INTERVAL = 1800
+WAITING_INTERVAL = 900
+TEXT_LIMIT = 200
+
+
+def conversation_url(conversation_id: int) -> str | None:
+    """The inbox page opened on this conversation; None when no public base URL is configured."""
+    base = links.base_url()
+    return f"{base}/dashboard/inbox/?c={conversation_id}" if base else None
+
+
+def person_requested(conversation: dict[str, Any], customer_text: str) -> bool:
+    """Alert that the customer asked for a person. At most once per 30 minutes per conversation."""
+    return _alert("person", f"inbox-person:{conversation.get('id')}", PERSON_INTERVAL, conversation, customer_text)
+
+
+def customer_waiting(conversation: dict[str, Any], customer_text: str) -> bool:
+    """Alert that a customer wrote while a human has the chat. At most once per 15 minutes per conversation."""
+    return _alert("waiting", f"inbox-waiting:{conversation.get('id')}", WAITING_INTERVAL, conversation, customer_text)
+
+
+def _alert(kind: str, key: str, interval: int, conversation: dict[str, Any], customer_text: str) -> bool:
+    try:
+        urls = _destinations(conversation)
+        if not urls:
+            logger.warning("[INBOX] action=alert_skipped type=%s reason=no_webhook", kind)
+            return False
+        if not throttle.claim(key, interval):
+            return False
+        payload = {"username": slack.SENDER, "text": _text(kind, conversation, customer_text)}
+        posted = False
+        for url in urls:
+            try:
+                slack.post_to_slack(payload, url)
+                posted = True
+            except Exception as exc:
+                logger.error("[INBOX] action=alert_failed type=%s error=%s", kind, type(exc).__name__)
+        return posted
+    except Exception as exc:
+        logger.error("[INBOX] action=alert_failed type=%s error=%s", kind, type(exc).__name__)
+        return False
+
+
+def _destinations(conversation: dict[str, Any]) -> list[str]:
+    """The tenant's webhook first (when set and on), then the global one; one entry per distinct URL."""
+    urls: list[str] = []
+    domain_key = conversation.get("domain_key")
+    if domain_key:
+        try:
+            route = tenancy_repository.slack_routes([domain_key]).get(domain_key)
+            tenant_url = slack_settings.webhook_for(route[0]) if route else None
+        except Exception as exc:
+            logger.error("[INBOX] action=alert_route_failed error=%s", type(exc).__name__)
+            tenant_url = None
+        if tenant_url:
+            urls.append(tenant_url)
+    if config.SLACK_WEBHOOK_URL and config.SLACK_WEBHOOK_URL not in urls:
+        urls.append(config.SLACK_WEBHOOK_URL)
+    return urls
+
+
+def _text(kind: str, conversation: dict[str, Any], customer_text: str) -> str:
+    headline = "Customer asked for a person" if kind == "person" else "Customer is waiting for a reply"
+    domain = slack._escape(str(conversation.get("domain_key") or "unknown").upper())
+    name = slack._escape((conversation.get("contact_name") or "").strip() or "Unknown")
+    digits = "".join(ch for ch in str(conversation.get("wa_id") or "") if ch.isdigit())
+    who = f"WhatsApp, {name}, ...{digits[-4:]}" if digits else f"WhatsApp, {name}"
+    quote = slack._escape(slack._clip((customer_text or "").strip(), TEXT_LIMIT))
+    text = f'*{headline}* - {domain} ({who}): "{quote}"'
+    url = conversation_url(conversation["id"]) if conversation.get("id") is not None else None
+    if url:
+        text += f" - <{url}|Open the chat>"
+    label = config.environment_label()
+    return f"*[{label}]* {text}" if label else text

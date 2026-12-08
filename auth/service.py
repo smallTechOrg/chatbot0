@@ -26,7 +26,13 @@ def normalize_email(email: Any) -> str:
 
 
 def public_user(user: dict[str, Any]) -> dict[str, Any]:
-    return {"id": user["id"], "email": user["email"], "is_admin": user["is_admin"], "tenant_id": user["tenant_id"]}
+    return {
+        "id": user["id"],
+        "email": user["email"],
+        "is_admin": user["is_admin"],
+        "tenant_id": user["tenant_id"],
+        "display_name": user.get("display_name"),
+    }
 
 
 def load_session_user(user_id: Any, session_version: Any) -> dict[str, Any] | None:

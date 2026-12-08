@@ -153,3 +153,18 @@ section A (`X-Zer0-Identity` on `/mcp`) and section B (OIDC code + PKCE web sign
 Groq is gone: every LLM call goes through router0 (`core/llm.py`, `ROUTER0_API_KEY`, `LLM_MODEL`), and the /admin/
 "AI provider" setting (`ai_provider_settings`, which let an admin point chatbot0 at any endpoint) was retired so no
 call can bypass router0. The table is left in the database, unread. The Groq note above is history.
+
+## Human takeover, phase 1 (SMA-158, 2026-12-09)
+
+Branch `feature/human-takeover-20261209`, PR #130 (draft). Spec: `spec/`. Phase 0 (baseline) and phase 1 (text takeover) are built.
+
+- **The first test run hung for 47 minutes.** Symptom: `pytest -q test` sat at 0% CPU. Cause: the throwaway Postgres had been stopped, and the schema bootstrap retries up to 600 times. A stale ignored `frontend/.next` also broke `tsc` (types for deleted pages). Fix: run Postgres in the foreground of a background task, run pytest with `--timeout=60` (pytest-timeout), delete `frontend/.next` before `tsc`. Lesson: check the database answers (`pg_isready`) before a suite, and never wait on a run without a timeout.
+- **A second `conftest.py` shadows the root one.** Symptom: `ImportError: cannot import name 'sign_in' from 'conftest'` in unrelated tests. Cause: with no `__init__.py` files, every `conftest.py` is the module `conftest`. Fix: the inbox builders are `test/inbox_fixtures.py`, loaded with `pytest_plugins` in `test/conftest.py`. (`test/inbox/__init__.py` would instead shadow the real `inbox` package.)
+- **A test set `row_factory` on a pooled connection** and every later test got dict rows (`KeyError: 0` in `test/leads`). Use `cursor(row_factory=...)`, never set it on the connection.
+- **Slices that change a function signature break its old tests elsewhere.** `handle_text` gained the wamid; `test/chat/test_outage.py` was not in any slice. Grep for the old name across all of `test/` when a signature changes.
+- **No `ROUTER0_API_KEY` here.** The live gate (G4) and the live classifier eval were not run against the real router0; the journey and browser tests were proven against a local fake OpenAI-compatible server kept outside the repo. The eval fails on that fake by design.
+- **Deviations from the spec:** inbox test builders in `test/inbox_fixtures.py` (not `test/inbox/conftest.py`); `detect(text, context, conversation_id=None)` takes the conversation id for the `[HANDOFF]` log line; `flag_handoff` returns False in human mode; the backfill gives imported rows higher message ids than live rows already in a chat (thread order is by id); user-visible dashes in the UI are plain hyphens; local Postgres is 14, not 16.
+
+### Phase 1 audit fixes (2026-12-09)
+
+Classifier: `max_retries=0` and the reply waits at most `HANDOFF_TIMEOUT_SECONDS` for it (executor shut down without waiting). Person-request alert is skipped when a person took over in between. A failing `mark_sent` no longer stops the rest of a split reply. Backfill: lead-overwritten 10-digit mobiles match through the connection's country code (unambiguous only); a new conversation imports its own legacy history at creation; the recompute only moves forward. Out-of-range `before`/`since`/cursor values are 400. Spec "Backfill" updated.

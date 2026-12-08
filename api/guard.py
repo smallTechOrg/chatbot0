@@ -16,7 +16,11 @@ def guarded(view):
         try:
             return view(*args, **kwargs)
         except ServiceError as exc:
-            return jsonify({"success": False, "error": exc.message}), exc.status
+            body = {"success": False, "error": exc.message}
+            code = getattr(exc, "code", None)
+            if code:
+                body["code"] = code
+            return jsonify(body), exc.status
         except Exception:
             logger.exception("[API] unhandled error in %s", view.__name__)
             return jsonify({"success": False, "error": "Something went wrong."}), 500

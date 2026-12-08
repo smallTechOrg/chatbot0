@@ -125,18 +125,20 @@ def test_a_failing_slack_post_does_not_break_the_reply(client, failing_model, al
     assert _post(client, session_id).status_code == 200
 
 
-def test_whatsapp_replies_with_the_busy_text(monkeypatch):
+def test_whatsapp_replies_with_the_busy_text(monkeypatch, inbox_world):
     sent = []
     monkeypatch.setattr(wa_service, "send_text", lambda pnid, token, to, body: sent.append(body) or _ok())
     monkeypatch.setattr(wa_service.tenancy, "block_reply", lambda *a: None)
     monkeypatch.setattr(wa_service.repository, "ensure_chat_info", lambda *a: None)
+    monkeypatch.setattr(wa_service.handoff, "detect", lambda *a, **k: wa_service.handoff.Verdict(False, 0, None))
 
     def unavailable(*a):
         raise outage.LLMUnavailable("429")
 
-    monkeypatch.setattr(wa_service, "get_bot_response", unavailable)
-    conn = {"phone_number_id": "1", "domain_key": "COMMON", "access_token": "t", "id": "c"}
-    wa_service.handle_text(conn, "919999999999", "Ann", "hi")
+    monkeypatch.setattr(wa_service, "draft_reply", unavailable)
+    tenant = inbox_world.tenant("busy")
+    conn = {**inbox_world.connection(tenant["key"]), "access_token": "t"}
+    wa_service.handle_text(conn, "919999999999", "Ann", "hi", "wamid.busy-1")
     assert sent == [outage.BUSY_REPLY]
 
 

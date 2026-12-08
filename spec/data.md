@@ -1,0 +1,140 @@
+# Data: WhatsApp inbox (SMA-158)
+
+Only the entities this capability adds or touches. The rest of the database is unchanged (see `core/schema.py`).
+All new tables are created idempotently by `inbox/schema.py::ensure_inbox_tables` (one step of the schema bootstrap,
+the same `CREATE ... IF NOT EXISTS` / `ADD COLUMN IF NOT EXISTS` style as `core/schema.py`). Timestamps are
+`TIMESTAMPTZ`. Every `updated_at` is written with `clock_timestamp()` (not `NOW()`), because the incremental fetch
+(api.md, "Freshness") orders by it.
+
+> **Assumed (PR #119 is in main):** `whatsapp_connections.waba_id`, the `whatsapp_outbound` table,
+> `whatsapp/outreach.py`, `repository.update_outbound_status` and the `"status"` events of
+> `whatsapp.service.iter_events` exist exactly as on branch `feature/wa-template-outreach`.
+
+## wa_conversations: one row per WhatsApp chat (business number + customer)
+
+| Column | Type | Notes |
+|---|---|---|
+| id | BIGSERIAL PK | The conversation id used in URLs and the API. |
+| session_id | TEXT UNIQUE NOT NULL | `whatsapp.service.session_id_for(phone_number_id, wa_id)`; the same id as `chat_info.session_id` and the bot's history (`chat_table.session_id`, a UUID). |
+| connection_id | TEXT NOT NULL | `whatsapp_connections.id`. No foreign key (as `whatsapp_outbound`). |
+| phone_number_id | TEXT NOT NULL | The business number's Meta id. |
+| wa_id | TEXT NOT NULL | The customer's number, digits only, as Meta sends it. |
+| tenant_id | INT NULL | Owner of `domain_key` (first `domains` row of the key, as `tenancy.repository.domain_key_tenant`). NULL: no tenant owns the key (admins only see it). Kept in sync, see "Tenant sync". |
+| domain_key | TEXT NOT NULL | The connection's domain key (the "site"). |
+| contact_name | TEXT NULL | WhatsApp profile name from the latest inbound webhook; NULL: unknown. |
+| mode | TEXT NOT NULL DEFAULT 'bot' | CHECK `mode IN ('bot','human')`. |
+| mode_version | INT NOT NULL DEFAULT 0 | +1 on every mode change. The bot's send guard compares it (architecture.md, "Bot gate"). |
+| mode_changed_at | TIMESTAMPTZ NULL | |
+| mode_changed_by | INT NULL | `users.id` of who took over or handed back. |
+| handoff_requested_at | TIMESTAMPTZ NULL | Set when the customer asked for a person; cleared by a takeover, a hand back or any human send. |
+| needs_reply | BOOLEAN NOT NULL DEFAULT FALSE | Maintained by every write, rule below. |
+| last_inbound_at | TIMESTAMPTZ NULL | The customer's latest message: the 24-hour window closes at `last_inbound_at + 24h`. |
+| last_message_at | TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() | Latest customer, bot or human message (events do not count). List order. |
+| last_message_preview | TEXT NULL | First 120 characters of that message (media: `[Photo]`, `[Document] name.pdf`, ...; template: the rendered text). |
+| last_message_sender | TEXT NULL | `customer`, `bot`, `human` or `system`. |
+| last_message_sender_name | TEXT NULL | The person's `sender_name` when `last_message_sender = 'human'`, else NULL. |
+| last_outbound_failed | BOOLEAN NOT NULL DEFAULT FALSE | The latest bot/human message failed (Meta refused it or a `failed` status arrived). |
+| live_since | TIMESTAMPTZ NULL | First write by the inbox code (`COALESCE(live_since, clock_timestamp())` on every write). Backfill boundary. |
+| created_at | TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() | |
+| updated_at | TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() | Every change. |
+
+Constraints and indexes:
+
+- `UNIQUE (phone_number_id, wa_id)`
+- `idx_wac_tenant_recent (tenant_id, last_message_at DESC, id DESC)`
+- `idx_wac_recent (last_message_at DESC, id DESC)` (admin "all tenants")
+- `idx_wac_tenant_needs_reply (tenant_id, last_message_at DESC, id DESC) WHERE needs_reply`
+- `idx_wac_needs_reply (last_message_at DESC, id DESC) WHERE needs_reply`
+- `idx_wac_connection_recent (connection_id, last_message_at DESC, id DESC)`
+- `idx_wac_domain_recent (domain_key, last_message_at DESC, id DESC)`
+- `idx_wac_tenant_updated (tenant_id, updated_at)` and `idx_wac_updated (updated_at)` (incremental fetch)
+- Search, only when the `pg_trgm` extension exists: `idx_wac_name_trgm` GIN `(lower(contact_name) gin_trgm_ops)` and
+  `idx_wac_waid_trgm` GIN `(wa_id gin_trgm_ops)`. The bootstrap tries `CREATE EXTENSION IF NOT EXISTS pg_trgm` inside a
+  `DO` block that catches `insufficient_privilege`, `feature_not_supported` and `undefined_file`, then creates the two
+  indexes only `IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm')`. The search query is the same either
+  way.
+
+**needs_reply rule** (the only definition; every UPDATE of a conversation sets it with this expression, evaluated on
+the new values):
+
+```
+needs_reply = (mode = 'human' AND last_message_sender = 'customer') OR handoff_requested_at IS NOT NULL
+```
+
+**Tenant sync.** `tenant_id` is denormalized for indexed, tenant-scoped lists. Two writes keep it right:
+`tenancy.repository.move_domain(key, tenant_id)` also runs `UPDATE wa_conversations SET tenant_id = %s, updated_at =
+clock_timestamp() WHERE domain_key = %s`; `whatsapp.repository.update_credentials(...)` with a new `domain_key` also
+runs `UPDATE wa_conversations SET domain_key = %s, tenant_id = (owner of the new key), updated_at = clock_timestamp()
+WHERE connection_id = %s`. Both in the same transaction as their existing statement.
+
+## wa_messages: the thread (every customer, bot and human message, and the mode-change lines)
+
+| Column | Type | Notes |
+|---|---|---|
+| id | BIGSERIAL PK | Thread order and the "older messages" cursor. |
+| conversation_id | BIGINT NOT NULL REFERENCES wa_conversations(id) ON DELETE CASCADE | |
+| direction | TEXT NOT NULL | CHECK `IN ('in','out','event')`. |
+| sender | TEXT NOT NULL | CHECK `IN ('customer','bot','human','system')`. `system`: event lines and sends from the PR #119 test panel. |
+| sender_user_id | INT NULL | `users.id` for `human` messages and events caused by a person. |
+| sender_name | TEXT NULL | Snapshot at write time: `users.display_name`, else `users.email`. |
+| kind | TEXT NOT NULL | `text`, `template`, `image`, `document`, `audio`, `video`, `sticker`, `location`, `contacts`, `unsupported`, `event`. |
+| body | TEXT NULL | Text, rendered template text, media caption, or the event line ("Asha took over"). |
+| event | TEXT NULL | `takeover`, `handback`, `person_requested` (only on `direction = 'event'`). |
+| template_name | TEXT NULL | Phase 2. |
+| template_language | TEXT NULL | Phase 2. |
+| wa_message_id | TEXT NULL | Meta's `wamid`. |
+| status | TEXT NULL | `in`: `received`. `out`: `pending`, `accepted`, `sent`, `delivered`, `read`, `failed`. NULL: imported history, delivery unknown. |
+| error | TEXT NULL | Meta's error text (max 500 chars), token replaced by `[token]`. |
+| error_code | INT NULL | Meta's error code (e.g. 131047: outside the 24-hour window). |
+| legacy_history_id | BIGINT NULL | `chat_table.id` this row was imported from (backfill only). |
+| created_at | TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() | |
+| updated_at | TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() | Every change (status updates included). |
+
+Phase 3 adds (via `ADD COLUMN IF NOT EXISTS` in `inbox/schema.py`): `media_id TEXT` (Meta media id), `media_mime
+TEXT`, `media_filename TEXT`, `media_size BIGINT`, `media_object TEXT` (storage key), `media_status TEXT` (`pending`,
+`stored`, `failed`, `too_large`).
+
+Indexes:
+
+- `idx_wam_thread (conversation_id, id DESC)`
+- `idx_wam_changed (conversation_id, updated_at)`
+- `UNIQUE idx_wam_wamid (wa_message_id) WHERE wa_message_id IS NOT NULL` (status updates; redelivered inbound)
+- `UNIQUE idx_wam_legacy (legacy_history_id) WHERE legacy_history_id IS NOT NULL` (backfill idempotence)
+
+**Status rank** (same as PR #119's `_STATUS_RANK`): `pending 0 < accepted 1 < sent 2 < delivered 3 < read 4`;
+`failed` always wins; a status never moves backwards.
+
+## wa_participants: who has worked a chat ("Mine")
+
+| Column | Type | Notes |
+|---|---|---|
+| conversation_id | BIGINT NOT NULL REFERENCES wa_conversations(id) ON DELETE CASCADE | |
+| user_id | INT NOT NULL | `users.id` |
+| last_action_at | TIMESTAMPTZ NOT NULL | Latest takeover, hand back or send by this user. |
+
+`PRIMARY KEY (conversation_id, user_id)`, `idx_wap_user (user_id, last_action_at DESC)`.
+A user becomes a participant on take over, hand back, or any send. There is no owner: every user who may see a chat
+may reply (shared inbox).
+
+## inbox_backfill_state: high-water marks of the history import
+
+One row, `id = 1`: `last_chat_info_id BIGINT NOT NULL DEFAULT 0`, `last_history_id BIGINT NOT NULL DEFAULT 0`,
+`updated_at TIMESTAMPTZ`. See architecture.md, "Backfill".
+
+## Changed existing tables
+
+- `users.display_name TEXT NULL` (added in `inbox/schema.py`): the Zer0 `name` claim, set on every Zer0 sign-in.
+  Shown as the sender of human messages and in event lines.
+- `alert_throttle`: new keys `inbox-person:<conversation_id>` (30 min) and `inbox-waiting:<conversation_id>` (15 min).
+- `chat_table` (the bot's memory, LangChain): unchanged schema. Human and template sends are added as AI messages
+  with `additional_kwargs = {"chatbot0_sender": "human", "user_id": <id>}` (human) or `{"chatbot0_sender":
+  "template"}`, so the bot has the context after a hand back.
+
+## Lifecycle
+
+1. **Created** by the first inbound message of a sender (`record_inbound`), by a human-started chat (phase 2), by a
+   PR #119 test-panel template send (phase 2), or by the backfill. Starts in `bot` mode, except a chat a person starts
+   from the inbox (`human`).
+2. **bot -> human**: the "Take over" button, the first keystroke in the reply box, or any human send.
+3. **human -> bot**: only "Hand back to bot". Nothing else ever returns a chat to the bot.
+4. Conversations and messages are never deleted by this capability.

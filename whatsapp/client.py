@@ -16,7 +16,7 @@ import requests
 
 from core import config
 
-GRAPH = "https://graph.facebook.com/{version}/{path}"
+GRAPH = "{base}/{version}/{path}"  # base: config.WHATSAPP_GRAPH_BASE_URL (tests point it at a fake Graph)
 
 # The recipient has not written in the last 24 hours: only a template may be sent.
 OUTSIDE_SERVICE_WINDOW = 131047
@@ -45,7 +45,7 @@ def signature_is_valid(raw_body: bytes, header: str | None, app_secret: str) -> 
 
 
 def _call(method: str, path: str, token: str, **kwargs) -> GraphResult:
-    url = GRAPH.format(version=config.WHATSAPP_GRAPH_VERSION, path=path)
+    url = GRAPH.format(base=config.WHATSAPP_GRAPH_BASE_URL, version=config.WHATSAPP_GRAPH_VERSION, path=path)
     try:
         resp = requests.request(
             method,

@@ -127,7 +127,19 @@ def update_credentials(
                 connection_id,
             ),
         )
-        return cur.rowcount > 0
+        found = cur.rowcount > 0
+        if found and domain_key:
+            # The inbox copies the site and its owner onto each chat (data.md, "Tenant sync"): same transaction.
+            cur.execute(
+                """
+                UPDATE wa_conversations SET domain_key = %(key)s,
+                    tenant_id = (SELECT tenant_id FROM domains WHERE key = %(key)s ORDER BY id LIMIT 1),
+                    updated_at = clock_timestamp()
+                WHERE connection_id = %(id)s
+                """,
+                {"key": domain_key, "id": connection_id},
+            )
+        return found
 
 
 @with_connection

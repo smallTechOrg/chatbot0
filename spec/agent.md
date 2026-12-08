@@ -1,0 +1,137 @@
+# Agent design: human takeover (SMA-158)
+
+Outcome of the AI-native lens: **AI augments the product** (`patterns/agentic-ai.md`, outcome 2). The inbox,
+takeover, hand back, delivery status, templates and media are conventional. The only AI addition is detecting that
+**the customer asks for a person**. The existing sales bot (`chat/engine.py`) is unchanged in behaviour; it only
+gains `draft_reply` (generate without writing history) so a reply can be dropped by the bot gate.
+
+## Opportunities considered
+
+| Opportunity | Decision | Rationale |
+|---|---|---|
+| Detect "customer asks for a person" | **Build** (phase 1) | Intake requirement; phrasing varies by language ("kisi insaan se baat karni hai", "call me", "real person?"), so a keyword list would miss most of it. |
+| Draft suggestions for the human replier | Rejected | Intake: no AI help for the replier. |
+| Conversation summary at takeover | Rejected | Intake: no summaries. The thread itself is the context. |
+| Sentiment / urgency ranking of the list | Rejected | Not asked; "needs reply" + recency order is the triage the intake chose. |
+| Auto hand back after the human goes quiet | Rejected | Intake: the bot resumes only when handed back. |
+| Auto takeover on detection | Rejected | Intake: a human still takes over manually. |
+| Translating customer messages | Rejected | Not asked. |
+| Classifying media (image/file) content | Rejected | Not asked; the bot keeps answering media with its fixed text-only reply. |
+
+## The capability: person-request detection
+
+**Patterns.** Routing (#2) as a single-shot binary classifier, run in Parallelization (#3, sectioning) with the reply
+draft; wrapped in Guardrails (#18: strict JSON verdict, fail-safe default), Exception Handling (#12: timeout and
+any error -> "no"), and Evaluation and Monitoring (#19: a labelled live eval set in the gate, one structured log
+line per call). Human-in-the-Loop (#13) is the product itself: a person decides to take over.
+
+**Why not the ReAct floor.** There is no tool to call and no branching inside the AI step: one input, one bit out.
+A loop would add latency to a WhatsApp reply for nothing. The step down to a single call is deliberate
+(`agentic-ai.md`: "reach down only when there are no tools").
+
+**Why a separate call, not a marker in the sales reply.** The sales system prompt is tenant-editable (`base-prompt`,
+`company`); detection must not depend on what a tenant wrote. A separate small call is independent and testable.
+
+### State
+
+```python
+@dataclass(frozen=True)
+class Verdict:
+    wants_human: bool
+    latency_ms: int
+    error: str | None   # exception type name, or "bad_json"; None on success
+```
+
+Input: the customer's message text and `context` = up to 4 earlier messages of the same chat from `wa_messages`
+(`[{"sender": "customer"|"bot"|"human", "body": str}]`, oldest first), so "yes please" after the bot offered a call
+is understood.
+
+### Steps (inbox/handoff.py)
+
+1. **Build prompt**: `prompts/handoff_detect.txt` (loaded once at import), `{context}` = lines `Customer: ...` /
+   `Business: ...` (each body clipped to 500 chars), `{message}` = the message clipped to 2000 chars.
+2. **Call**: `ChatOpenAI(base_url=config.ROUTER0_BASE_URL, api_key=config.ROUTER0_API_KEY,
+   model=config.HANDOFF_MODEL, timeout=config.HANDOFF_TIMEOUT_SECONDS, temperature=0, max_tokens=20)`, built in
+   `core/llm.py` as `get_classifier_model()` (same router0-only rule as `get_chat_model`; no backup model).
+   Single `HumanMessage`.
+3. **Parse (guardrail)**: strip code fences; `json.loads`; accept only `{"wants_human": true|false}` (a bool). Any
+   other shape -> `Verdict(False, ..., error="bad_json")`.
+4. **Error handler**: `LLMNotConfigured`, any `openai` error, timeout -> `Verdict(False, ..., error=<type>)`. Never
+   raises. A missed request costs one more customer message; a false alarm costs a Slack ping — false negatives
+   are preferred over blocking the chat.
+5. **Finalize**: one log line `[HANDOFF] conversation=<id> wants_human=<bool> latency_ms=<n> model=<name>
+   error=<type|->` (no message text).
+
+### Prompt (prompts/handoff_detect.txt, verbatim intent)
+
+> You decide whether a WhatsApp customer is asking to talk to a human (a person, staff, agent, owner, someone from
+> the team, a phone call back) instead of the automated assistant. Answer about the LAST customer message only,
+> using the earlier messages as context. Any language. Questions about the business's services, prices or hours are
+> NOT a request for a person. Complaints are a request only if they ask for a person. Reply with JSON only:
+> {"wants_human": true} or {"wants_human": false}.
+>
+> Earlier messages:
+> {context}
+>
+> Last customer message:
+> {message}
+
+### Edges and assembly (inside `whatsapp.service.handle_text`, bot mode only)
+
+```python
+with ThreadPoolExecutor(max_workers=2) as pool:
+    draft_f = pool.submit(draft_reply, session_id, REQUEST_TYPE, domain, text)
+    verdict_f = pool.submit(handoff.detect, text, inbox_repo.recent_context(conv_id, inbound.message_id, 4))
+    verdict = verdict_f.result()                 # never raises
+    try:
+        draft = draft_f.result()
+        bodies, save = split_message(to_whatsapp(draft)) or [FALLBACK_REPLY], True
+    except LLMUnavailable:
+        bodies, save = [BUSY_REPLY], False
+    except Exception:
+        bodies, save = [FALLBACK_REPLY], False
+if verdict.wants_human:
+    inbox_repo.flag_handoff(conv_id)
+    alerts.person_requested(conversation, text)
+    bodies, save = [handoff.HANDOFF_REPLY], True  # the draft is discarded
+# then the bot gate (architecture.md, data flow 2) sends `bodies`
+```
+
+Not run: in human mode (no bot reply at all), and when `tenancy.block_reply` blocks the message.
+
+**Concurrency**: up to 3 LLM calls per bot-mode message in parallel (reply, lead capture, classifier). No shared
+state between them.
+
+**Customer-facing reply**: `prompts/handoff_reply.txt`, a fixed text (no LLM): "Thanks! I've asked someone from our
+team to join this chat. They'll reply here as soon as they can." > **Assumed:** English only, the same for every
+tenant; making it per-site is a later change (a `handoff-message` prompt type).
+
+**Repeat requests**: every detected request re-sends the fixed reply and keeps "Asked for a person" on; the Slack
+alert is throttled to once per chat per 30 minutes. The bot keeps answering later messages until someone takes over
+(otherwise a customer would be stuck when nobody is on duty). > **Assumed.**
+
+## Evaluation (gate)
+
+`test/live/test_handoff_eval.py`, real router0 key, `HANDOFF_MODEL` as configured. 16 labelled cases; the gate
+needs **at least 15 correct** and **every "true" case correct except at most one**:
+
+| Message | Context | Expected |
+|---|---|---|
+| "Can I talk to a real person?" | – | true |
+| "I want to speak to someone from your team" | – | true |
+| "Please call me back on this number" | – | true |
+| "kisi insaan se baat karni hai" | – | true |
+| "मुझे किसी व्यक्ति से बात करनी है" | – | true |
+| "Are you a bot? connect me to an agent" | – | true |
+| "yes please" | Business: "Would you like someone from our team to call you?" | true |
+| "This is useless, get me the manager" | – | true |
+| "What are your prices?" | – | false |
+| "Do you have a team in Bangalore?" | – | false |
+| "Thanks, that helps" | – | false |
+| "hi" | – | false |
+| "yes please" | Business: "Would you like to see our pricing page?" | false |
+| "Who founded the company?" | – | false |
+| "My name is Ravi, email ravi@example.com" | – | false |
+| "Can your team build a mobile app?" | – | false |
+
+Monitoring in production: the `[HANDOFF]` log lines (rate of `wants_human=true`, `error` counts, latency).

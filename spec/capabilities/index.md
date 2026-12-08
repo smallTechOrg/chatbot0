@@ -1,0 +1,12 @@
+# Capabilities (SMA-158: human in the loop on WhatsApp)
+
+| Capability | File | Phase |
+|---|---|---|
+| WhatsApp inbox: list, thread, search/filters, freshness, past chats | [whatsapp-inbox.md](whatsapp-inbox.md) | 1 |
+| Take over, reply, hand back (bot gate, delivery status, 24-hour window) | [human-takeover.md](human-takeover.md) | 1 |
+| Customer asks for a person: AI detection + Slack alert | [person-request.md](person-request.md) | 1 |
+| Templates in the inbox and new chats | [template-chats.md](template-chats.md) | 2 |
+| Images and files | [media.md](media.md) | 3 |
+
+Design: [../architecture.md](../architecture.md), [../agent.md](../agent.md), [../data.md](../data.md),
+[../api.md](../api.md), [../ui.md](../ui.md). Plan: [../roadmap.md](../roadmap.md).

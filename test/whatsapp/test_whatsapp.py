@@ -13,6 +13,7 @@ import pytest
 
 from core import config, crypto
 from core.db_pool import get_connection
+from inbox import alerts, handoff
 from whatsapp import repository, service
 from whatsapp.client import GraphResult, signature_is_valid
 from whatsapp.formatting import split_message, to_whatsapp
@@ -47,16 +48,20 @@ def connection():
     )
     row = repository.create_connection(pnid, DOMAIN, TOKEN, APP_SECRET)
     yield row
+    session_id = service.session_id_for(pnid, WA_ID)
+    _sql("DELETE FROM wa_conversations WHERE connection_id = %s;", (row["id"],))
     _sql("DELETE FROM whatsapp_connections WHERE id = %s;", (row["id"],))
-    _sql("DELETE FROM chat_info WHERE session_id = %s;", (service.session_id_for(pnid, WA_ID),))
+    _sql("DELETE FROM chat_info WHERE session_id = %s;", (session_id,))
+    _sql("DELETE FROM chat_table WHERE session_id = %s::uuid;", (session_id,))
 
 
 @pytest.fixture
 def stubs(monkeypatch):
     log = {"sent": [], "llm": [], "alerts": [], "send_result": GraphResult(True, {})}
-    monkeypatch.setattr(
-        service, "get_bot_response", lambda *a: log["llm"].append(a) or "## Hello\n**Welcome** to *Acme*"
-    )
+    monkeypatch.setattr(service, "draft_reply", lambda *a: log["llm"].append(a) or "## Hello\n**Welcome** to *Acme*")
+    monkeypatch.setattr(handoff, "detect", lambda *a, **k: handoff.Verdict(False, 0, None))
+    monkeypatch.setattr(alerts, "customer_waiting", lambda *a: False)
+    monkeypatch.setattr(alerts, "person_requested", lambda *a: False)
 
     def fake_send(pnid, token, to, body):
         log["sent"].append((pnid, token, to, body))
@@ -161,7 +166,7 @@ def test_text_message_gets_a_formatted_reply_and_a_whatsapp_lead(client, connect
     pnid = connection["phone_number_id"]
     assert post(client, connection, payload(pnid, "What do you sell?")).status_code == 200
 
-    text, session_id, request_type, domain = stubs["llm"][0]
+    session_id, request_type, domain, text = stubs["llm"][0]
     assert (text, request_type, domain) == ("What do you sell?", "sales", DOMAIN)
     assert session_id == service.session_id_for(pnid, WA_ID)
     assert stubs["sent"] == [(pnid, TOKEN, WA_ID, "*Hello*\n*Welcome* to _Acme_")]
@@ -208,7 +213,7 @@ def test_llm_failure_sends_the_apology(client, connection, stubs, monkeypatch):
     def boom(*a):
         raise RuntimeError("llm down")
 
-    monkeypatch.setattr(service, "get_bot_response", boom)
+    monkeypatch.setattr(service, "draft_reply", boom)
     post(client, connection, payload(connection["phone_number_id"]))
     assert [s[3] for s in stubs["sent"]] == [service.FALLBACK_REPLY]
 
@@ -277,6 +282,7 @@ def test_a_tenant_over_its_trial_cap_gets_the_fixed_reply_and_no_llm_call(client
     t = world.tenant("WA trial", enabled=False, limit=1)
     world.lead(t["key"])  # the trial's one conversation is used
     row = repository.create_connection(str(uuid.uuid4().int)[:16], t["key"], TOKEN, APP_SECRET)
+    session_id = service.session_id_for(row["phone_number_id"], WA_ID)
     try:
         assert post(client, row, payload(row["phone_number_id"], "Hello?")).status_code == 200
         assert stubs["llm"] == []
@@ -289,4 +295,6 @@ def test_a_tenant_over_its_trial_cap_gets_the_fixed_reply_and_no_llm_call(client
             == []
         )
     finally:
+        _sql("DELETE FROM wa_conversations WHERE connection_id = %s;", (row["id"],))
         _sql("DELETE FROM whatsapp_connections WHERE id = %s;", (row["id"],))
+        _sql("DELETE FROM chat_table WHERE session_id = %s::uuid;", (session_id,))
