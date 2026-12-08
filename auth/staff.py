@@ -30,6 +30,16 @@ class StaffSignInError(AuthError):
         self.code = code
 
 
+DISPLAY_NAME_MAX = 100
+
+
+def clean_display_name(name: Any) -> str | None:
+    """The Zer0 `name` claim trimmed and capped; None when absent, not text or blank."""
+    if not isinstance(name, str):
+        return None
+    return name.strip()[:DISPLAY_NAME_MAX].strip() or None
+
+
 def smalltech_tenant_id() -> int | None:
     tenant = tenants.find_tenant_by_name(SMALLTECH_TENANT)
     return tenant["id"] if tenant else None
@@ -76,4 +86,7 @@ def sign_in(claims: dict[str, Any]) -> dict[str, Any]:
     updated = repository.set_zer0_staff(user["id"], sub, role == "admin")
     if updated is None:
         raise StaffSignInError("conflict", "This Zer0 account is linked to another user. Ask a chatbot0 admin.")
+    name = clean_display_name(claims.get("name"))
+    if name is not None and name != updated.get("display_name"):  # no name sent: keep the one we have
+        updated = repository.set_display_name(updated["id"], name) or updated
     return updated

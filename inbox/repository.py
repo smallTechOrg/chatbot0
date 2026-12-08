@@ -1,0 +1,650 @@
+"""
+All SQL of the WhatsApp inbox: conversations, the thread, participants, the bot gate, delivery statuses and the
+list / incremental reads. Nothing here calls the LLM, Graph or Slack, and no connection is held across such a call.
+
+Two rules run through every write:
+- a conversation row is locked (SELECT ... FOR UPDATE) before its mode is read or changed, so the bot gate, a
+  takeover and a human send are serialized per chat;
+- `updated_at` is written with clock_timestamp() (NOW() is the transaction start), because the incremental reads
+  order and filter by it.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from psycopg.rows import dict_row
+
+from core.db_pool import with_connection
+
+#: Incremental reads re-send rows changed this long before `since`: it covers a transaction that committed after a
+#: later one. Clients merge by id, so a repeat is harmless.
+CHANGES_OVERLAP = timedelta(seconds=15)
+
+PREVIEW_CHARS = 120
+ERROR_CHARS = 500
+
+# Delivery progress of an outbound message only moves forward; a failure always wins (data.md, "Status rank").
+_STATUS_RANK = {"pending": 0, "accepted": 1, "sent": 2, "delivered": 3, "read": 4, "failed": 9}
+
+_MEDIA_LABELS = {
+    "image": "[Photo]",
+    "document": "[Document]",
+    "audio": "[Audio]",
+    "video": "[Video]",
+    "sticker": "[Sticker]",
+    "location": "[Location]",
+    "contacts": "[Contact]",
+    "unsupported": "[Unsupported message]",
+}
+
+
+class ConversationNotFound(LookupError):
+    """No conversation with this id (conversations are never deleted, so this means a wrong id)."""
+
+
+@dataclass(frozen=True)
+class Inbound:
+    conversation_id: int
+    session_id: str
+    tenant_id: int | None
+    domain_key: str
+    mode: str
+    mode_version: int
+    handoff_requested_at: datetime | None
+    message_id: int
+    created: bool  # False: the message was already recorded (a redelivery)
+
+
+@dataclass(frozen=True)
+class Filters:
+    view: str = "all"  # "all" | "needs_reply" | "mine"
+    user_id: int | None = None  # required for "mine"
+    q: str = ""  # name or number
+    connection_id: str | None = None
+    domain_key: str | None = None
+
+
+# -- small helpers ---------------------------------------------------------------------------------------------
+
+
+def _needs_reply(sender: str, mode: str = "mode", handoff: str = "handoff_requested_at") -> str:
+    """The one needs_reply rule (data.md) as SQL over the NEW values (a literal or a column/expression each)."""
+    return f"(({mode} = 'human' AND {sender} = 'customer') OR {handoff} IS NOT NULL)"
+
+
+def _user_name(user: dict) -> str | None:
+    return user.get("display_name") or user.get("email")
+
+
+def _preview(kind: str, body: str | None) -> str | None:
+    text = (body or "").strip()
+    label = _MEDIA_LABELS.get(kind)
+    if label:
+        text = f"{label} {text}".strip()
+    return text[:PREVIEW_CHARS] or None
+
+
+def _escape_like(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _lock(cur, conversation_id: int) -> dict:
+    """Lock the conversation row and read what the gate and the writes decide on."""
+    cur.execute(
+        "SELECT id, mode, mode_version, last_message_sender, handoff_requested_at "
+        "FROM wa_conversations WHERE id = %s FOR UPDATE",
+        (conversation_id,),
+    )
+    row = cur.fetchone()
+    if row is None:
+        raise ConversationNotFound(conversation_id)
+    return row
+
+
+def _insert_message(
+    cur,
+    conversation_id: int,
+    direction: str,
+    sender: str,
+    kind: str,
+    body: str | None,
+    status: str | None,
+    user: dict | None = None,
+    event: str | None = None,
+    wa_message_id: str | None = None,
+    template_name: str | None = None,
+    template_language: str | None = None,
+) -> tuple[int, bool]:
+    """Insert a thread row. Returns (id, inserted); inserted is False when the wamid was already recorded."""
+    cur.execute(
+        """
+        INSERT INTO wa_messages (conversation_id, direction, sender, sender_user_id, sender_name, kind, body, event,
+                                 template_name, template_language, wa_message_id, status)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        ON CONFLICT (wa_message_id) WHERE wa_message_id IS NOT NULL DO NOTHING
+        RETURNING id
+        """,
+        (
+            conversation_id,
+            direction,
+            sender,
+            user["id"] if user else None,
+            _user_name(user) if user else None,
+            kind,
+            body,
+            event,
+            template_name,
+            template_language,
+            wa_message_id,
+            status,
+        ),
+    )
+    row = cur.fetchone()
+    if row is not None:
+        return row["id"], True
+    cur.execute("SELECT id FROM wa_messages WHERE wa_message_id = %s", (wa_message_id,))
+    return cur.fetchone()["id"], False
+
+
+def _touch_participant(cur, conversation_id: int, user: dict) -> None:
+    cur.execute(
+        """
+        INSERT INTO wa_participants (conversation_id, user_id, last_action_at)
+        VALUES (%s, %s, clock_timestamp())
+        ON CONFLICT (conversation_id, user_id) DO UPDATE SET last_action_at = clock_timestamp()
+        """,
+        (conversation_id, user["id"]),
+    )
+
+
+def _switch_mode(cur, locked: dict, mode: str, user: dict) -> None:
+    """Change the mode of a locked conversation: version, who/when, event line, participant. The caller checked."""
+    event = "takeover" if mode == "human" else "handback"
+    name = _user_name(user) or "Someone"
+    line = f"{name} took over" if mode == "human" else f"{name} handed the chat back to the bot"
+    cur.execute(
+        f"""
+        UPDATE wa_conversations SET
+            mode = %(mode)s, mode_version = mode_version + 1, mode_changed_at = clock_timestamp(),
+            mode_changed_by = %(user)s, handoff_requested_at = NULL,
+            needs_reply = {_needs_reply("last_message_sender", mode="%(mode)s", handoff="NULL")},
+            live_since = COALESCE(live_since, clock_timestamp()), updated_at = clock_timestamp()
+        WHERE id = %(id)s
+        """,
+        {"mode": mode, "user": user["id"], "id": locked["id"]},
+    )
+    _insert_message(cur, locked["id"], "event", "system", "event", line, None, user=user, event=event)
+    _touch_participant(cur, locked["id"], user)
+
+
+# -- recording and the bot gate --------------------------------------------------------------------------------
+
+
+@with_connection
+def record_inbound(
+    conn, connection: dict, wa_id: str, profile_name: str | None, wa_message_id: str, kind: str, body: str | None
+) -> Inbound:
+    """
+    Record one customer message (both modes). One transaction: find or create the conversation (locked), insert the
+    `in` message with status `received`, move the conversation's latest-message fields and `needs_reply`, and read
+    the mode under the same lock. A redelivery of the same wamid changes nothing and returns `created=False`.
+
+    `connection` is the whatsapp_connections row (keys id, phone_number_id, domain_key).
+    """
+    from whatsapp.service import session_id_for  # lazy: whatsapp.service imports this module
+
+    session_id = session_id_for(connection["phone_number_id"], wa_id)
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute("SELECT tenant_id FROM domains WHERE key = %s ORDER BY id LIMIT 1", (connection["domain_key"],))
+        owner = cur.fetchone()
+        tenant_id = owner["tenant_id"] if owner else None
+        cur.execute(
+            """
+            INSERT INTO wa_conversations (session_id, connection_id, phone_number_id, wa_id, tenant_id, domain_key)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            ON CONFLICT DO NOTHING
+            """,
+            (session_id, connection["id"], connection["phone_number_id"], wa_id, tenant_id, connection["domain_key"]),
+        )
+        cur.execute(
+            "SELECT id FROM wa_conversations WHERE phone_number_id = %s AND wa_id = %s",
+            (connection["phone_number_id"], wa_id),
+        )
+        conversation_id = cur.fetchone()["id"]
+        _lock(cur, conversation_id)
+        message_id, inserted = _insert_message(
+            cur, conversation_id, "in", "customer", kind, body, "received", wa_message_id=wa_message_id
+        )
+        if inserted:
+            cur.execute(
+                f"""
+                UPDATE wa_conversations SET
+                    connection_id = %(connection)s, domain_key = %(domain)s, tenant_id = %(tenant)s,
+                    contact_name = COALESCE(%(name)s, contact_name),
+                    last_inbound_at = clock_timestamp(), last_message_at = clock_timestamp(),
+                    last_message_preview = %(preview)s, last_message_sender = 'customer',
+                    last_message_sender_name = NULL,
+                    needs_reply = {_needs_reply("'customer'")},
+                    live_since = COALESCE(live_since, clock_timestamp()), updated_at = clock_timestamp()
+                WHERE id = %(id)s
+                """,
+                {
+                    "connection": connection["id"],
+                    "domain": connection["domain_key"],
+                    "tenant": tenant_id,
+                    "name": (profile_name or "").strip() or None,
+                    "preview": _preview(kind, body),
+                    "id": conversation_id,
+                },
+            )
+        cur.execute(
+            "SELECT id, session_id, tenant_id, domain_key, mode, mode_version, handoff_requested_at "
+            "FROM wa_conversations WHERE id = %s",
+            (conversation_id,),
+        )
+        row = cur.fetchone()
+    return Inbound(
+        conversation_id=row["id"],
+        session_id=row["session_id"],
+        tenant_id=row["tenant_id"],
+        domain_key=row["domain_key"],
+        mode=row["mode"],
+        mode_version=row["mode_version"],
+        handoff_requested_at=row["handoff_requested_at"],
+        message_id=message_id,
+        created=inserted,
+    )
+
+
+@with_connection
+def recent_context(conn, conversation_id: int, before_id: int, limit: int = 4) -> list[dict]:
+    """The last `limit` customer/bot/human messages with text before message `before_id`, oldest first."""
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            """
+            SELECT sender, body FROM wa_messages
+            WHERE conversation_id = %s AND id < %s AND direction IN ('in', 'out') AND body IS NOT NULL
+            ORDER BY id DESC LIMIT %s
+            """,
+            (conversation_id, before_id, limit),
+        )
+        return list(reversed(cur.fetchall()))
+
+
+@with_connection
+def claim_bot_message(conn, conversation_id: int, mode_version: int, body: str) -> int | None:
+    """
+    The bot gate. Under the conversation's row lock: when the chat is no longer in bot mode, or its `mode_version`
+    is not the one the reply was started under, return None (the part must not be sent). Otherwise insert the
+    `out`/`bot` message as `pending`, move the latest-message fields, and return its id.
+    """
+    with conn.cursor(row_factory=dict_row) as cur:
+        try:
+            locked = _lock(cur, conversation_id)
+        except ConversationNotFound:
+            return None
+        if locked["mode"] != "bot" or locked["mode_version"] != mode_version:
+            return None
+        message_id, _ = _insert_message(cur, conversation_id, "out", "bot", "text", body, "pending")
+        cur.execute(
+            f"""
+            UPDATE wa_conversations SET
+                last_message_at = clock_timestamp(), last_message_preview = %s, last_message_sender = 'bot',
+                last_message_sender_name = NULL, last_outbound_failed = FALSE,
+                needs_reply = {_needs_reply("'bot'")},
+                live_since = COALESCE(live_since, clock_timestamp()), updated_at = clock_timestamp()
+            WHERE id = %s
+            """,
+            (_preview("text", body), conversation_id),
+        )
+        return message_id
+
+
+@with_connection
+def claim_human_message(
+    conn,
+    conversation_id: int,
+    user: dict,
+    kind: str,
+    body: str,
+    template_name: str | None = None,
+    template_language: str | None = None,
+) -> tuple[int, bool]:
+    """
+    A person's send, claimed before it goes to Meta. One transaction: lock, take over first when the chat is in
+    bot mode (event line, `mode_version + 1`), insert the `out`/`human` message as `pending`, record the person as
+    a participant, clear `handoff_requested_at`. Returns (message id, took_over).
+    """
+    with conn.cursor(row_factory=dict_row) as cur:
+        locked = _lock(cur, conversation_id)
+        took_over = locked["mode"] != "human"
+        if took_over:
+            _switch_mode(cur, locked, "human", user)
+        message_id, _ = _insert_message(
+            cur,
+            conversation_id,
+            "out",
+            "human",
+            kind,
+            body,
+            "pending",
+            user=user,
+            template_name=template_name,
+            template_language=template_language,
+        )
+        _touch_participant(cur, conversation_id, user)
+        cur.execute(
+            f"""
+            UPDATE wa_conversations SET
+                handoff_requested_at = NULL,
+                last_message_at = clock_timestamp(), last_message_preview = %(preview)s,
+                last_message_sender = 'human', last_message_sender_name = %(name)s, last_outbound_failed = FALSE,
+                needs_reply = {_needs_reply("'human'", mode="'human'", handoff="NULL")},
+                live_since = COALESCE(live_since, clock_timestamp()), updated_at = clock_timestamp()
+            WHERE id = %(id)s
+            """,
+            {"preview": _preview(kind, body), "name": _user_name(user), "id": conversation_id},
+        )
+        return message_id, took_over
+
+
+def _mark_conversation_failed(cur, message_id: int, conversation_id: int) -> None:
+    """The conversation shows a red flag when the failed message is its latest outbound one."""
+    cur.execute(
+        """
+        UPDATE wa_conversations SET
+            last_outbound_failed = last_outbound_failed
+                OR NOT EXISTS (SELECT 1 FROM wa_messages WHERE conversation_id = %(c)s AND direction = 'out'
+                               AND id > %(m)s),
+            updated_at = clock_timestamp()
+        WHERE id = %(c)s
+        """,
+        {"c": conversation_id, "m": message_id},
+    )
+
+
+@with_connection
+def mark_sent(
+    conn, message_id: int, ok: bool, wa_message_id: str | None, error: str | None, error_code: int | None
+) -> None:
+    """
+    The outcome of the Graph send of a claimed message. ok: status `accepted` (only when still `pending`: a
+    delivery status may not move backwards) and the wamid is stored. Not ok: `failed` with Meta's error and code.
+    """
+    with conn.cursor(row_factory=dict_row) as cur:
+        if ok:
+            cur.execute(
+                """
+                UPDATE wa_messages SET
+                    wa_message_id = COALESCE(%s, wa_message_id),
+                    status = CASE WHEN status = 'pending' THEN 'accepted' ELSE status END,
+                    updated_at = clock_timestamp()
+                WHERE id = %s RETURNING conversation_id
+                """,
+                (wa_message_id, message_id),
+            )
+        else:
+            cur.execute(
+                """
+                UPDATE wa_messages SET status = 'failed', error = %s, error_code = %s,
+                    wa_message_id = COALESCE(%s, wa_message_id), updated_at = clock_timestamp()
+                WHERE id = %s RETURNING conversation_id
+                """,
+                ((error or None) and error[:ERROR_CHARS], error_code, wa_message_id, message_id),
+            )
+        row = cur.fetchone()
+        if row is None:
+            return
+        if ok:
+            cur.execute(
+                "UPDATE wa_conversations SET updated_at = clock_timestamp() WHERE id = %s", (row["conversation_id"],)
+            )
+        else:
+            _mark_conversation_failed(cur, message_id, row["conversation_id"])
+
+
+@with_connection
+def apply_status(conn, wa_message_id: str, status: str, error: str | None, error_code: int | None) -> bool:
+    """
+    Apply a Meta delivery status to the outbound message it is about. A status never moves backwards and `failed`
+    always wins. True when the message changed (then its conversation shows in incremental reads too).
+    """
+    rank = _STATUS_RANK.get(status)
+    if rank is None:
+        return False
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            "SELECT id, conversation_id, status FROM wa_messages "
+            "WHERE wa_message_id = %s AND direction = 'out' FOR UPDATE",
+            (wa_message_id,),
+        )
+        row = cur.fetchone()
+        if row is None:
+            return False
+        current = _STATUS_RANK.get(row["status"], -1)  # NULL: imported history, delivery unknown
+        if status != "failed" and current >= rank:
+            return False
+        cur.execute(
+            """
+            UPDATE wa_messages SET status = %s, error = COALESCE(%s, error), error_code = COALESCE(%s, error_code),
+                updated_at = clock_timestamp()
+            WHERE id = %s
+            """,
+            (status, (error or None) and error[:ERROR_CHARS], error_code, row["id"]),
+        )
+        if status == "failed":
+            _mark_conversation_failed(cur, row["id"], row["conversation_id"])
+        else:
+            cur.execute(
+                "UPDATE wa_conversations SET updated_at = clock_timestamp() WHERE id = %s", (row["conversation_id"],)
+            )
+        return True
+
+
+@with_connection
+def flag_handoff(conn, conversation_id: int) -> bool:
+    """
+    The customer asked for a person: set `handoff_requested_at`, `needs_reply`, and add the event line. True when
+    newly flagged; False when already flagged or when a person already has the chat (nothing to ask for).
+    """
+    with conn.cursor(row_factory=dict_row) as cur:
+        locked = _lock(cur, conversation_id)
+        if locked["mode"] != "bot" or locked["handoff_requested_at"] is not None:
+            return False
+        cur.execute(
+            """
+            UPDATE wa_conversations SET handoff_requested_at = clock_timestamp(), needs_reply = TRUE,
+                live_since = COALESCE(live_since, clock_timestamp()), updated_at = clock_timestamp()
+            WHERE id = %s
+            """,
+            (conversation_id,),
+        )
+        _insert_message(
+            cur,
+            conversation_id,
+            "event",
+            "system",
+            "event",
+            "Customer asked for a person",
+            None,
+            event="person_requested",
+        )
+        return True
+
+
+@with_connection
+def set_mode(conn, conversation_id: int, mode: str, user: dict, reason: str) -> bool:
+    """
+    Take over (`human`) or hand back (`bot`), under the row lock. True when the mode changed; False (and no new
+    event line) when the chat was already in that mode. `reason` ("button" / "typing") is for the caller's log.
+    """
+    if mode not in ("bot", "human"):
+        raise ValueError(f"unknown mode {mode!r}")
+    with conn.cursor(row_factory=dict_row) as cur:
+        locked = _lock(cur, conversation_id)
+        if locked["mode"] == mode:
+            return False
+        _switch_mode(cur, locked, mode, user)
+        return True
+
+
+# -- reads -----------------------------------------------------------------------------------------------------
+
+_CONVERSATION_SELECT = """
+    SELECT c.*{extra}, t.name AS tenant_name, COALESCE(u.display_name, u.email) AS mode_changed_by_name,
+           wc.display_number, wc.verified_name
+    FROM wa_conversations c
+    LEFT JOIN tenants t ON t.id = c.tenant_id
+    LEFT JOIN users u ON u.id = c.mode_changed_by
+    LEFT JOIN whatsapp_connections wc ON wc.id = c.connection_id
+"""
+
+
+def _conversation_select(extra: str = "") -> str:
+    return _CONVERSATION_SELECT.format(extra=extra)
+
+
+@with_connection
+def get_conversation(conn, conversation_id: int) -> dict | None:
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(_conversation_select() + "WHERE c.id = %s", (conversation_id,))
+        return cur.fetchone()
+
+
+@with_connection
+def get_message(conn, message_id: int) -> dict | None:
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute("SELECT * FROM wa_messages WHERE id = %s", (message_id,))
+        return cur.fetchone()
+
+
+def _scope_clauses(tenant_id: int | None, filters: Filters, params: dict[str, Any]) -> list[str]:
+    """Who may see it (tenant) and the site/number selects: these bound `changes` too."""
+    clauses = []
+    if tenant_id is not None:
+        clauses.append("c.tenant_id = %(tenant)s")
+        params["tenant"] = tenant_id
+    if filters.connection_id:
+        clauses.append("c.connection_id = %(connection)s")
+        params["connection"] = filters.connection_id
+    if filters.domain_key:
+        clauses.append("c.domain_key = %(domain)s")
+        params["domain"] = filters.domain_key
+    return clauses
+
+
+def _view_clauses(filters: Filters, params: dict[str, Any]) -> list[str]:
+    """What the tabs and the search box select: `changes` reports whether a row still fits these."""
+    clauses = []
+    if filters.view == "needs_reply":
+        clauses.append("c.needs_reply")
+    elif filters.view == "mine":
+        if filters.user_id is None:
+            raise ValueError("view 'mine' needs user_id")
+        clauses.append("EXISTS (SELECT 1 FROM wa_participants p WHERE p.conversation_id = c.id AND p.user_id = %(me)s)")
+        params["me"] = filters.user_id
+    elif filters.view != "all":
+        raise ValueError(f"unknown view {filters.view!r}")
+    q = (filters.q or "").strip()[:100]
+    if q:
+        digits = re.sub(r"[+\s-]", "", q)
+        if re.fullmatch(r"[0-9]{3,}", digits):
+            clauses.append("c.wa_id LIKE %(q)s")
+            params["q"] = f"%{_escape_like(digits)}%"
+        else:
+            clauses.append("lower(c.contact_name) LIKE %(q)s")
+            params["q"] = f"%{_escape_like(q.lower())}%"
+    return clauses
+
+
+@with_connection
+def list_conversations(
+    conn, tenant_id: int | None, filters: Filters, after: tuple[datetime, int] | None, limit: int
+) -> list[dict]:
+    """
+    One page, newest message first (`last_message_at DESC, id DESC`). `after` is the (last_message_at, id) of the
+    last row of the previous page. tenant_id None: every tenant (admins).
+    """
+    params: dict[str, Any] = {"limit": limit}
+    clauses = [*_scope_clauses(tenant_id, filters, params), *_view_clauses(filters, params)]
+    if after is not None:
+        clauses.append("(c.last_message_at, c.id) < (%(after_at)s, %(after_id)s)")
+        params["after_at"], params["after_id"] = after
+    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            f"{_conversation_select()} {where} ORDER BY c.last_message_at DESC, c.id DESC LIMIT %(limit)s", params
+        )
+        return cur.fetchall()
+
+
+@with_connection
+def changed_conversations(conn, tenant_id: int | None, filters: Filters, since: datetime, limit: int) -> list[dict]:
+    """
+    Conversations of the scope (tenant, connection, site) changed after `since` minus the overlap, oldest change
+    first, at most `limit`. Each row has `matches`: whether it still fits the view and the search (a client drops
+    rows with matches false).
+    """
+    params: dict[str, Any] = {"limit": limit, "since": since - CHANGES_OVERLAP}
+    scope = [*_scope_clauses(tenant_id, filters, params), "c.updated_at > %(since)s"]
+    matches = " AND ".join(_view_clauses(filters, params)) or "TRUE"
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            f"{_conversation_select(f', ({matches}) AS matches')} WHERE {' AND '.join(scope)} "
+            "ORDER BY c.updated_at, c.id LIMIT %(limit)s",
+            params,
+        )
+        return cur.fetchall()
+
+
+@with_connection
+def thread(conn, conversation_id: int, before_id: int | None, limit: int) -> list[dict]:
+    """Messages of a chat, newest first; `before_id` pages back (messages with a smaller id)."""
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            "SELECT * FROM wa_messages WHERE conversation_id = %(c)s AND (%(b)s::bigint IS NULL OR id < %(b)s) "
+            "ORDER BY id DESC LIMIT %(limit)s",
+            {"c": conversation_id, "b": before_id, "limit": limit},
+        )
+        return cur.fetchall()
+
+
+@with_connection
+def changed_messages(conn, conversation_id: int, since: datetime, limit: int = 200) -> list[dict]:
+    """Messages of a chat new or changed after `since` minus the overlap (status updates included), by id."""
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            "SELECT * FROM wa_messages WHERE conversation_id = %s AND updated_at > %s ORDER BY id LIMIT %s",
+            (conversation_id, since - CHANGES_OVERLAP, limit),
+        )
+        return cur.fetchall()
+
+
+@with_connection
+def filter_options(conn, tenant_id: int | None) -> dict:
+    """The WhatsApp numbers and sites a tenant (None: all) can filter by."""
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            """
+            SELECT wc.id, wc.phone_number_id, wc.display_number, wc.verified_name, wc.domain_key
+            FROM whatsapp_connections wc
+            WHERE %(t)s::int IS NULL
+               OR (SELECT d.tenant_id FROM domains d WHERE d.key = wc.domain_key ORDER BY d.id LIMIT 1) = %(t)s::int
+            ORDER BY wc.created_at, wc.id
+            """,
+            {"t": tenant_id},
+        )
+        connections = cur.fetchall()
+    return {"connections": connections, "domain_keys": sorted({c["domain_key"] for c in connections})}
+
+
+@with_connection
+def db_now(conn) -> datetime:
+    """The database clock (the basis of every `since` cursor: one clock, not the web instances')."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT clock_timestamp()")
+        return cur.fetchone()[0].astimezone(UTC)

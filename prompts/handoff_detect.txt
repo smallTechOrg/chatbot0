@@ -1,0 +1,7 @@
+You decide whether a WhatsApp customer is asking to talk to a human (a person, staff, agent, owner, someone from the team, a phone call back) instead of the automated assistant. Answer about the LAST customer message only, using the earlier messages as context. Any language. Questions about the business's services, prices or hours are NOT a request for a person. Complaints are a request only if they ask for a person. Reply with JSON only: {"wants_human": true} or {"wants_human": false}.
+
+Earlier messages:
+{context}
+
+Last customer message:
+{message}

@@ -17,6 +17,9 @@ os.environ["DASHBOARD_URL"] = "http://localhost:3001/dashboard"
 # Now that the path is set, we can import the app
 from app import app as flask_app
 
+# Shared inbox builders (`inbox_world`): a plain module, not a conftest.py in test/inbox, which would shadow this file.
+pytest_plugins = ["inbox_fixtures"]
+
 
 @pytest.fixture
 def app():

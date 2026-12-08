@@ -267,10 +267,18 @@ def update_tenant(
 
 @with_connection
 def move_domain(conn, key: str, tenant_id: int) -> int:
-    """Give every domain row with this key (main and www) to another tenant. Returns how many rows moved."""
+    """
+    Give every domain row with this key (main and www) to another tenant. Returns how many rows moved.
+    The WhatsApp chats of the key follow in the same transaction (wa_conversations.tenant_id is a copy of the owner).
+    """
     with conn.cursor() as cur:
         cur.execute("UPDATE domains SET tenant_id = %s WHERE key = %s", (tenant_id, key))
-        return cur.rowcount
+        moved = cur.rowcount
+        cur.execute(
+            "UPDATE wa_conversations SET tenant_id = %s, updated_at = clock_timestamp() WHERE domain_key = %s",
+            (tenant_id, key),
+        )
+        return moved
 
 
 @with_connection

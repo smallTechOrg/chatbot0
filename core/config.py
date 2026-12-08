@@ -96,6 +96,11 @@ LLM_BACKUP_MODEL = os.getenv("LLM_BACKUP_MODEL", "").strip() or None
 # Seconds to wait for one LLM call.
 LLM_TIMEOUT_SECONDS = float(os.getenv("LLM_TIMEOUT_SECONDS", "60"))
 
+# Person-request detection (inbox/handoff.py): the model that decides "does this customer want a person", and the
+# seconds one call may take. A slow call counts as "no", so the customer's reply is never held up for long.
+HANDOFF_MODEL = os.getenv("HANDOFF_MODEL", "").strip() or LLM_MODEL
+HANDOFF_TIMEOUT_SECONDS = float(os.getenv("HANDOFF_TIMEOUT_SECONDS", "15"))
+
 # ---------------------------------------------------------------------------
 # Chat
 # ---------------------------------------------------------------------------
@@ -168,6 +173,8 @@ CHATBOT0_SECRET_KEY_PREVIOUS = os.getenv("CHATBOT0_SECRET_KEY_PREVIOUS", "").str
 WHATSAPP_GRAPH_VERSION = os.getenv("WHATSAPP_GRAPH_VERSION", "v25.0").strip()
 # Seconds to wait for one Graph API call.
 WHATSAPP_TIMEOUT = float(os.getenv("WHATSAPP_TIMEOUT", "10"))
+# Base URL of the Graph API (no trailing slash). Only tests and local runs against a fake Graph server change it.
+WHATSAPP_GRAPH_BASE_URL = os.getenv("WHATSAPP_GRAPH_BASE_URL", "https://graph.facebook.com").strip().rstrip("/")
 # Public base URL shown for webhook URLs on the admin page. Unset: the URL the
 # page was requested on.
 # Also the base of the admin links in MCP results (mcp_server/links.py); unset

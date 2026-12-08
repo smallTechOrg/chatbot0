@@ -25,6 +25,8 @@ _PROMPT = ChatPromptTemplate.from_messages(
     [("system", "{system}"), MessagesPlaceholder(variable_name="history"), ("human", "{input}")]
 )
 
+_DRAFT_PROMPT = ChatPromptTemplate.from_messages([("system", "{system}"), MessagesPlaceholder(variable_name="history")])
+
 
 def get_bot_response(input_text: str, session_id: str, request_type: str, domain: str) -> str:
     """
@@ -35,6 +37,27 @@ def get_bot_response(input_text: str, session_id: str, request_type: str, domain
     with ThreadPoolExecutor(max_workers=1) as pool:
         pool.submit(_capture_lead, input_text, session_id, request_type, domain)
         return _generate_reply(input_text, session_id, request_type, domain)
+
+
+def draft_reply(session_id: str, request_type: str, domain: str, input_text: str) -> str:
+    """
+    A reply to the session's latest message, written without touching the history. The history already ends
+    with *input_text* (the caller stored it), so the prompt is the system text plus the history as it stands.
+    Lead capture runs on *input_text* concurrently, as in get_bot_response, and never raises. The caller
+    decides whether the draft is sent and stores it. Raises LLMUnavailable when every model is down.
+    """
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(_capture_lead, input_text, session_id, request_type, domain)
+        system_prompt = get_prompt(domain, request_type, "system")
+        try:
+            history = get_session_history(session_id).messages
+            response = (_DRAFT_PROMPT | get_chat_model()).invoke({"system": system_prompt, "history": history})
+        except Exception as exc:
+            if not is_outage(exc):
+                raise
+            outage.report(exc, domain)
+            raise LLMUnavailable(str(exc)) from exc
+        return response.content
 
 
 def _generate_reply(input_text: str, session_id: str, request_type: str, domain: str) -> str:

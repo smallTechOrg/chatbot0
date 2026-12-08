@@ -61,6 +61,8 @@ export class ApiError extends Error {
   constructor(
     public readonly status: number,
     message: string,
+    /** The API's machine-readable error code when it sent one (e.g. "window_closed"). */
+    public readonly code?: string,
   ) {
     super(message);
     this.name = "ApiError";
@@ -101,8 +103,9 @@ async function request<T>(path: string, { method = "GET", body, public: isPublic
     window.location.assign("/login/");
   }
   if (!res.ok) {
-    const message = (data as { error?: string } | null)?.error ?? "Something went wrong. Please try again.";
-    throw new ApiError(res.status, message);
+    const body = data as { error?: string; code?: string } | null;
+    const message = body?.error ?? "Something went wrong. Please try again.";
+    throw new ApiError(res.status, message, body?.code);
   }
   return data as T;
 }
@@ -110,6 +113,8 @@ async function request<T>(path: string, { method = "GET", body, public: isPublic
 export interface User {
   id: number;
   email: string;
+  /** The name shown on messages this person sends from the inbox; null until set. */
+  display_name: string | null;
   is_admin: boolean;
   tenant_id: number;
 }
@@ -391,4 +396,159 @@ export const admin = {
     (await request<{ chain: PromptChain }>(`/api/admin/domains/${encodeURIComponent(key)}/parent`, { method: "PUT", body: { parent_key: parentKey } })).chain,
   moveDomain: (key: string, tenantId: number) =>
     request<unknown>(`/api/admin/domains/${encodeURIComponent(key)}`, { method: "PATCH", body: { tenant_id: tenantId } }),
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+// Inbox (spec/api.md): WhatsApp conversations, polled with opaque `since` cursors.
+// ---------------------------------------------------------------------------------------------------------------
+
+export type InboxView = "all" | "needs_reply" | "mine";
+export type ConversationMode = "bot" | "human";
+export type MessageDirection = "in" | "out" | "event";
+export type MessageSender = "customer" | "bot" | "human" | "system";
+export type MessageStatus = "received" | "pending" | "accepted" | "sent" | "delivered" | "read" | "failed";
+
+export interface InboxConversation {
+  id: number;
+  session_id: string;
+  connection_id: string;
+  business_number: string;
+  domain_key: string;
+  tenant_id: number;
+  tenant_name: string;
+  wa_id: string;
+  contact_name: string | null;
+  /** The contact name, else "+" and the number. */
+  display_name: string;
+  mode: ConversationMode;
+  mode_changed_at: string | null;
+  mode_changed_by_name: string | null;
+  /** When the customer asked for a person; null when they have not. */
+  handoff_requested_at: string | null;
+  needs_reply: boolean;
+  last_inbound_at: string | null;
+  /** last_inbound_at + 24 h; null when the customer never wrote. */
+  window_closes_at: string | null;
+  last_message_at: string | null;
+  last_message_preview: string | null;
+  last_message_sender: MessageSender | null;
+  last_message_sender_name: string | null;
+  last_outbound_failed: boolean;
+  updated_at: string;
+}
+
+/** A row from the list `changes` call: `matches` says whether it still fits the view and search. */
+export interface InboxConversationChange extends InboxConversation {
+  matches: boolean;
+}
+
+export interface InboxMedia {
+  url: string;
+  mime: string;
+  filename: string | null;
+  size: number | null;
+  status: string;
+}
+
+export interface InboxMessage {
+  id: number;
+  conversation_id: number;
+  direction: MessageDirection;
+  sender: MessageSender;
+  sender_user_id: number | null;
+  sender_name: string | null;
+  kind: string;
+  body: string | null;
+  /** takeover, handback or person_requested; only on event lines. */
+  event: string | null;
+  template_name: string | null;
+  status: MessageStatus | null;
+  error: string | null;
+  error_code: number | null;
+  hint: string | null;
+  media: InboxMedia | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface InboxFilters {
+  view?: InboxView;
+  q?: string;
+  connection_id?: string;
+  domain?: string;
+  /** Admins only. */
+  tenant_id?: number;
+}
+
+export interface InboxConnectionOption {
+  id: string;
+  business_number: string;
+  verified_name: string | null;
+  domain_key: string;
+}
+
+function inboxQuery(params: Record<string, string | number | undefined | null>): string {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === "") continue;
+    query.set(key, String(value));
+  }
+  const text = query.toString();
+  return text ? `?${text}` : "";
+}
+
+function filterParams(filters: InboxFilters): Record<string, string | number | undefined> {
+  return {
+    view: filters.view && filters.view !== "all" ? filters.view : undefined,
+    q: filters.q?.trim() || undefined,
+    connection_id: filters.connection_id,
+    domain: filters.domain,
+    tenant_id: filters.tenant_id,
+  };
+}
+
+const conversationPath = (id: number) => `/api/inbox/conversations/${id}`;
+
+export const inbox = {
+  /** One page of the chat list; pass the previous `next_cursor` for the next page. */
+  conversations: (filters: InboxFilters = {}, opts: { cursor?: string; limit?: number } = {}) =>
+    request<{ conversations: InboxConversation[]; next_cursor: string | null; since: string }>(
+      `/api/inbox/conversations${inboxQuery({ ...filterParams(filters), cursor: opts.cursor, limit: opts.limit })}`,
+    ),
+  /** Rows of the list scope changed since `since`. */
+  changes: (since: string, filters: InboxFilters = {}) =>
+    request<{ conversations: InboxConversationChange[]; since: string }>(
+      `/api/inbox/conversations/changes${inboxQuery({ ...filterParams(filters), since })}`,
+    ),
+  /** A chat with its newest 50 messages, oldest first. */
+  open: (id: number) =>
+    request<{ conversation: InboxConversation; messages: InboxMessage[]; has_more: boolean; since: string }>(conversationPath(id)),
+  /** Messages older than message id `before`, oldest first. */
+  messages: (id: number, before: number, limit?: number) =>
+    request<{ messages: InboxMessage[]; has_more: boolean }>(
+      `${conversationPath(id)}/messages${inboxQuery({ before, limit })}`,
+    ),
+  /** The chat and its messages changed or new since `since`. */
+  threadChanges: (id: number, since: string) =>
+    request<{ conversation: InboxConversation; messages: InboxMessage[]; since: string }>(
+      `${conversationPath(id)}/changes${inboxQuery({ since })}`,
+    ),
+  takeover: (id: number, reason: "button" | "typing") =>
+    request<{ conversation: InboxConversation; changed: boolean }>(`${conversationPath(id)}/takeover`, {
+      method: "POST",
+      body: { reason },
+    }),
+  handback: (id: number) =>
+    request<{ conversation: InboxConversation; changed: boolean }>(`${conversationPath(id)}/handback`, {
+      method: "POST",
+      body: {},
+    }),
+  /** A Meta refusal still resolves: the message comes back with status "failed". */
+  send: (id: number, text: string) =>
+    request<{ message: InboxMessage; conversation: InboxConversation }>(`${conversationPath(id)}/messages`, {
+      method: "POST",
+      body: { text },
+    }),
+  filters: () =>
+    request<{ connections: InboxConnectionOption[]; domain_keys: string[] }>("/api/inbox/filters"),
 };
