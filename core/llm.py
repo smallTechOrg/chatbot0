@@ -43,6 +43,7 @@ def get_classifier_model() -> Runnable:
         timeout=config.HANDOFF_TIMEOUT_SECONDS,
         temperature=0,
         max_tokens=20,
+        max_retries=0,  # one attempt: the reply never waits on retries
     )
 
 

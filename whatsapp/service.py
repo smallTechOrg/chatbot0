@@ -15,10 +15,12 @@ import time
 import uuid
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FuturesTimeout
 
 from chat.engine import draft_reply
 from chat.history import get_session_history
 from chat.outage import BUSY_REPLY, LLMUnavailable
+from core import config
 from core.config import agent_type
 from inbox import alerts, handoff
 from inbox import repository as inbox_repo
@@ -244,10 +246,18 @@ def _draft_and_classify(
     except Exception:
         logger.exception("[WHATSAPP] could not read the chat context for the classifier")
         context = []
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    pool = ThreadPoolExecutor(max_workers=2)
+    try:
         draft_f = pool.submit(draft_reply, inbound.session_id, REQUEST_TYPE, domain, text)
         verdict_f = pool.submit(handoff.detect, text, context, inbound.conversation_id)
-        verdict = verdict_f.result()  # never raises
+        try:  # the reply never waits on the classifier beyond its own deadline
+            verdict = verdict_f.result(timeout=config.HANDOFF_TIMEOUT_SECONDS)  # detect never raises
+        except FuturesTimeout:
+            verdict = handoff.Verdict(False, int(config.HANDOFF_TIMEOUT_SECONDS * 1000), "timeout")
+            logger.info(
+                f"[HANDOFF] conversation={inbound.conversation_id} wants_human=False "
+                f"latency_ms={verdict.latency_ms} model={config.HANDOFF_MODEL} error=timeout"
+            )
         try:
             bodies, save = split_message(to_whatsapp(draft_f.result())) or [FALLBACK_REPLY], True
         except LLMUnavailable:
@@ -255,14 +265,31 @@ def _draft_and_classify(
         except Exception:
             logger.exception("Unhandled error")
             bodies, save = [FALLBACK_REPLY], False
+    finally:
+        pool.shutdown(wait=False)  # a stuck classifier call must not hold the reply
     if verdict.wants_human:
+        newly_flagged = False
         try:
-            inbox_repo.flag_handoff(inbound.conversation_id)
+            newly_flagged = inbox_repo.flag_handoff(inbound.conversation_id)
         except Exception:
             logger.exception("[INBOX] could not flag the person request")
-        alerts.person_requested(conversation, text)  # throttled by the alerts module
+        if newly_flagged or _still_in_bot_mode(inbound.conversation_id):
+            alerts.person_requested(conversation, text)  # throttled by the alerts module
         bodies, save = [handoff.HANDOFF_REPLY], True  # the draft is discarded
     return bodies, save
+
+
+def _still_in_bot_mode(conversation_id: int) -> bool:
+    """
+    False only when a person has the chat (a takeover landed between detection and flagging: nothing to alert).
+    An already-flagged chat in bot mode is True, so a repeat request reaches the throttled alert; unknown is True.
+    """
+    try:
+        row = inbox_repo.get_conversation(conversation_id)
+    except Exception:
+        logger.exception("[INBOX] could not read the chat mode")
+        return True
+    return row is None or row["mode"] == "bot"
 
 
 def _send_through_gate(
@@ -284,10 +311,16 @@ def _send_through_gate(
         result = send_text(conn["phone_number_id"], conn["access_token"], wa_id, body)
         if result.ok:
             wamid = (((result.data or {}).get("messages") or [{}])[0]).get("id")
-            inbox_repo.mark_sent(message_id, True, wamid, None, None)
+            try:
+                inbox_repo.mark_sent(message_id, True, wamid, None, None)
+            except Exception as exc:  # the message went out: keep sending the other parts
+                logger.error(f"[INBOX] could not mark a sent bot message: {type(exc).__name__}")
             _log_inbox("bot_sent", inbound, "ok", started)
             continue
-        inbox_repo.mark_sent(message_id, False, None, result.error or "send failed", result.code)
+        try:
+            inbox_repo.mark_sent(message_id, False, None, result.error or "send failed", result.code)
+        except Exception as exc:
+            logger.error(f"[INBOX] could not mark a failed bot message: {type(exc).__name__}")
         _log_inbox("bot_sent", inbound, "failed", started)
         # Any error Meta answers with (bad token, recipient not allowed,
         # rate limit) needs a person; a network blip does not.

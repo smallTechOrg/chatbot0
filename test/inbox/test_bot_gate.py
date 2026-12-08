@@ -5,6 +5,8 @@ the Graph API and Slack are stubbed; the database is real Postgres.
 """
 
 import logging
+import threading
+import time
 import uuid
 
 import pytest
@@ -387,6 +389,67 @@ def test_a_request_when_a_person_took_over_during_the_call_is_not_flagged_or_sen
     assert env.sent == []
     current = env.conversation()
     assert current["handoff_requested_at"] is None and current["mode"] == "human"
+
+
+def test_a_takeover_between_detection_and_flagging_posts_no_alert_and_sends_nothing(env, monkeypatch):
+    env.text("hi")
+    conv = env.conversation()
+    staff = _staff(env)
+    env.sent.clear()
+    env.posts.clear()
+
+    def detect(text, context=None, conversation_id=None):
+        inbox_repo.set_mode(conv["id"], "human", staff, "button")  # committed after detection, before flagging
+        return handoff.Verdict(True, 5, None)
+
+    monkeypatch.setattr(handoff, "detect", detect)
+    env.text("a person please")
+    assert env.sent == []
+    assert env.posts == []
+    current = env.conversation()
+    assert current["handoff_requested_at"] is None and current["mode"] == "human"
+
+
+def test_a_stuck_classifier_delays_the_reply_by_about_the_timeout_only(env, monkeypatch):
+    release = threading.Event()
+
+    def stuck(text, context=None, conversation_id=None):
+        release.wait(30)
+        return handoff.Verdict(True, 0, None)
+
+    monkeypatch.setattr(handoff, "detect", stuck)
+    monkeypatch.setattr(config, "HANDOFF_TIMEOUT_SECONDS", 0.4)
+    started = time.monotonic()
+    try:
+        env.text("Can I talk to someone?")
+        elapsed = time.monotonic() - started
+    finally:
+        release.set()
+    assert 0.4 <= elapsed < 5
+    conv = env.conversation()
+    assert env.sent == ["Bot answer"]
+    assert conv["handoff_requested_at"] is None and conv["needs_reply"] is False
+    assert env.posts == []
+
+
+def test_a_failing_mark_sent_does_not_stop_the_other_parts_of_a_reply(env, monkeypatch, caplog):
+    env.text("hi")
+    env.sent.clear()
+    monkeypatch.setattr(service, "split_message", lambda text: ["part one", "part two", "part three"])
+    real = inbox_repo.mark_sent
+    calls = []
+
+    def flaky(*args, **kwargs):
+        calls.append(args)
+        if len(calls) == 1:
+            raise RuntimeError("db down: secret-detail")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(inbox_repo, "mark_sent", flaky)
+    with caplog.at_level(logging.INFO):
+        env.text("tell me everything")
+    assert env.sent == ["part one", "part two", "part three"]
+    assert "secret-detail" not in caplog.text and "RuntimeError" in caplog.text
 
 
 # -- the connection's site changes -----------------------------------------------

@@ -332,3 +332,145 @@ def test_a_sql_failure_rolls_the_step_back_and_does_not_raise(legacy, monkeypatc
     monkeypatch.undo()
     run_backfill()  # the next start succeeds
     assert len(thread_of(legacy["sessions"]["a"])) == 3
+
+
+# -- lead-overwritten mobiles ----------------------------------------------------------------------------------
+
+
+def test_a_lead_overwritten_ten_digit_mobile_matches_with_the_country_code(legacy):
+    """Lead capture stored "98000 00055" (no 91); the connection's display number tells the country code."""
+    connection = legacy["connection"]  # display number "+91 99999 00000"
+    sid = session_id_for(connection["phone_number_id"], "919800000055")
+    legacy["extra_sessions"] = [sid]
+    legacy_chat(sid, "98000 00055", "Lead Lata", legacy["tenant"]["key"])
+    history_row(sid, "human", "hello from a lead", BASE + timedelta(minutes=10))
+    run_backfill()
+
+    conv = conversation_of(sid)
+    assert conv is not None
+    assert conv["wa_id"] == "919800000055" and conv["connection_id"] == connection["id"]
+    assert conv["contact_name"] == "Lead Lata"
+    assert [m["body"] for m in thread_of(sid)] == ["hello from a lead"]
+
+
+def test_a_ten_digit_mobile_of_another_country_stays_unmatched(legacy):
+    connection = legacy["connection"]
+    sid = session_id_for(connection["phone_number_id"], "14155550123")  # a US sender of this connection
+    legacy["extra_sessions"] = [sid]
+    legacy_chat(sid, "4155550123", "US Lead", legacy["tenant"]["key"])  # 91 + 4155550123 is another session
+    history_row(sid, "human", "hi", BASE + timedelta(minutes=10))
+    run_backfill()
+
+    assert conversation_of(sid) is None
+
+
+def test_the_country_code_rule_never_guesses_between_connections():
+    """Two connections that would both claim the session are ambiguous: no owner. (Unit level: the database keeps
+    phone_number_id unique, so this cannot be built through the tables.)"""
+    pnid = "123456789012345"
+    sid = session_id_for(pnid, "919800000066")
+    twin_a = ("a", pnid, "site-a", "+91 91878 78068")
+    twin_b = ("b", pnid, "site-b", "+91 99999 00000")
+    other = ("c", "999", "site-c", "+44 7700 900123")
+    assert backfill._owner_of([twin_a, twin_b], sid, "9800000066") == (None, "9800000066")
+    assert backfill._owner_of([other, twin_a], sid, "9800000066") == (twin_a, "919800000066")
+    assert backfill._owner_of([twin_a], sid, "919800000066") == (twin_a, "919800000066")  # exact digits first
+    assert backfill._owner_of([twin_a], sid, "98000066") == (None, "98000066")  # not 10 digits
+
+
+# -- a sender that was unmatched at backfill time --------------------------------------------------------------
+
+
+def test_an_unmatched_chat_that_writes_later_gets_its_history_before_the_new_message(legacy):
+    from inbox import repository
+
+    connection, sc = legacy["connection"], legacy["sessions"]["c"]
+    run_backfill()
+    assert conversation_of(sc) is None  # chat C: mobile overwritten, unmatched
+
+    inbound = repository.record_inbound(
+        connection, "919800000003", "Cee", f"wamid.{uuid.uuid4().hex}", "text", "I'm back"
+    )
+    thread = thread_of(sc)
+    assert [(m["body"], m["direction"], m["sender"]) for m in thread] == [
+        ("who is this", "in", "customer"),
+        ("A chatbot.", "out", "bot"),
+        ("I'm back", "in", "customer"),
+    ]
+    assert thread[0]["legacy_history_id"] == legacy["ids"]["c"][0] and thread[2]["legacy_history_id"] is None
+    assert thread[0]["id"] < thread[1]["id"] < thread[2]["id"]
+    conv = conversation_of(sc)
+    assert conv["last_message_preview"] == "I'm back" and conv["last_message_sender"] == "customer"
+    assert conv["last_message_sender_name"] is None
+    assert conv["last_message_at"] >= thread[2]["created_at"] > thread[1]["created_at"]
+    assert conv["last_inbound_at"] >= thread[2]["created_at"]
+    assert conv["live_since"] is not None and conv["live_since"] > thread[1]["created_at"]
+
+    # a second inbound imports nothing again, and neither does the next start (the bot memory copy of the live
+    # messages is newer than live_since)
+    repository.record_inbound(connection, "919800000003", None, f"wamid.{uuid.uuid4().hex}", "text", "anyone?")
+    history_row(sc, "human", "I'm back", conv["live_since"] + timedelta(seconds=1))
+    run_backfill()
+    assert [m["body"] for m in thread_of(sc)] == ["who is this", "A chatbot.", "I'm back", "anyone?"]
+    assert inbound.created
+
+
+def test_the_two_import_paths_never_duplicate_a_row(legacy):
+    """History imported at record time is skipped by the backfill even with its marks rewound."""
+    from inbox import repository
+
+    sc = legacy["sessions"]["c"]
+    repository.record_inbound(legacy["connection"], "919800000003", None, f"wamid.{uuid.uuid4().hex}", "text", "yo")
+    with db_pool.get_connection() as conn:
+        conn.execute("UPDATE inbox_backfill_state SET last_history_id = %s WHERE id = 1", (legacy["ids"]["a"][0] - 1,))
+    run_backfill()
+    run_backfill()
+    assert [m["body"] for m in thread_of(sc)] == ["who is this", "A chatbot.", "yo"]
+
+
+# -- the recompute only moves forward --------------------------------------------------------------------------
+
+
+def test_imported_older_history_does_not_replace_a_live_preview(legacy):
+    from inbox import repository
+
+    connection = legacy["connection"]
+    wa_id = "919800000077"
+    sid = session_id_for(connection["phone_number_id"], wa_id)
+    legacy["extra_sessions"] = [sid]
+    repository.record_inbound(connection, wa_id, "Live", f"wamid.{uuid.uuid4().hex}", "text", "live one")
+    conv = conversation_of(sid)
+    # a row the old revision wrote before the inbox took over this chat, found by a later start
+    history_row(sid, "human", "very old", conv["live_since"] - timedelta(days=1))
+    history_row(sid, "ai", "very old answer", conv["live_since"] - timedelta(days=1, minutes=-1))
+    run_backfill()
+
+    after = conversation_of(sid)
+    by_time = [m["body"] for m in sorted(thread_of(sid), key=lambda m: m["created_at"])]
+    assert by_time == ["very old", "very old answer", "live one"]
+    for column in ("last_message_at", "last_message_preview", "last_message_sender", "last_inbound_at", "needs_reply"):
+        assert after[column] == conv[column], column
+
+
+def test_imported_history_keeps_the_name_of_a_human_last_message(legacy, inbox_world):
+    from inbox import repository
+
+    connection = legacy["connection"]
+    wa_id = "919800000088"
+    sid = session_id_for(connection["phone_number_id"], wa_id)
+    legacy["extra_sessions"] = [sid]
+    inbound = repository.record_inbound(connection, wa_id, None, f"wamid.{uuid.uuid4().hex}", "text", "question")
+    user = inbox_world.user(legacy["tenant"]["id"], display_name="Asha K")
+    repository.set_mode(inbound.conversation_id, "human", user, "button")
+    repository.claim_human_message(inbound.conversation_id, user, "text", "Answer from Asha")
+    conv = conversation_of(sid)
+    assert conv["last_message_sender"] == "human" and conv["last_message_sender_name"] == "Asha K"
+    history_row(sid, "human", "from long ago", conv["live_since"] - timedelta(hours=1))
+    run_backfill()
+
+    after = conversation_of(sid)
+    assert after["last_message_sender"] == "human" and after["last_message_sender_name"] == "Asha K"
+    assert after["last_message_preview"] == "Answer from Asha"
+    assert after["last_message_at"] == conv["last_message_at"] and after["last_inbound_at"] == conv["last_inbound_at"]
+    assert after["needs_reply"] is False
+    assert "from long ago" in [m["body"] for m in thread_of(sid)]

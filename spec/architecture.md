@@ -49,7 +49,8 @@ Unchanged first: signature check, `mark_inbound`, `claim_message` (redelivery dr
 1. `inbound = inbox_repo.record_inbound(conn, wa_id, name, wamid, "text", text)` — one transaction: upsert the
    conversation (`SELECT ... FOR UPDATE` on the row), insert the `in` message (`status = 'received'`), set
    `last_inbound_at`, `last_message_*`, `contact_name`, `live_since`, `needs_reply`; return mode and `mode_version`
-   read under that lock.
+   read under that lock. A conversation created here first imports the session's older `chat_table` history
+   (see Backfill, step 5).
 2. `get_session_history(session_id).add_user_message(text)` (both modes: the bot needs it after a hand back).
 3. **Human mode:** `alerts.customer_waiting(conversation, text)`; stop. No LLM call, no send.
 4. **Bot mode:** `tenancy.block_reply(domain, session_id)` exactly as today; when blocked, the fixed reply goes
@@ -121,17 +122,30 @@ and `SET LOCAL statement_timeout = '300s'`:
 1. Conversations: `chat_info` rows with `channel = 'whatsapp'` and `id > last_chat_info_id`, without a
    `wa_conversations` row. For each, `digits = re.sub(r"\D", "", mobile or "")`; for each connection, if
    `session_id_for(conn.phone_number_id, digits) == session_id` it is that sender: insert the conversation (mode
-   `bot`, `contact_name` from `chat_info.contact_name`, tenant from the domain key). No match (the lead's mobile
-   was overwritten by lead capture): count as `unmatched`, skip.
+   `bot`, `contact_name` from `chat_info.contact_name`, tenant from the domain key). Otherwise (the lead's mobile
+   was overwritten by lead capture, often a 10-digit national number) the country code is tried: when `digits` is
+   exactly 10 long and a connection's `display_number` has 11-13 digits, its leading digits (all but the last 10)
+   are the country calling code and `code + digits` is tried as the sender. It is accepted only when exactly one
+   connection yields this session id (never a guess); the conversation's `wa_id` is then the prefixed number. No
+   match: count as `unmatched`, skip (step 5 below still imports its history if the sender writes later).
 2. Messages: one set-based `INSERT INTO wa_messages ... SELECT` from `chat_table` rows with `id > last_history_id`
    joined to `wa_conversations` on `h.session_id = c.session_id::uuid` and `(c.live_since IS NULL OR h.created_at <
    c.live_since)`: `human` -> `in`/`customer`/`received`, else `out`/`bot`/status NULL (`chatbot0_sender` human or
    template rows are skipped — the inbox wrote those itself); `legacy_history_id = h.id`, `created_at = updated_at
    = h.created_at`; `ON CONFLICT (legacy_history_id) WHERE legacy_history_id IS NOT NULL DO NOTHING`.
-3. Recompute `last_message_*`, `last_inbound_at` of the conversations touched (one `UPDATE ... FROM (SELECT DISTINCT
-   ON (conversation_id) ...)`).
+3. Recompute `last_message_*`, `last_inbound_at`, `needs_reply` of the conversations touched (one `UPDATE ... FROM
+   (SELECT DISTINCT ON (conversation_id) ...)`), FORWARD only: a newer existing `last_message_at` (live messages)
+   keeps its preview, sender, `last_message_sender_name` and `last_inbound_at` (`GREATEST`); the sender name is set
+   only when the new last message is human (imported rows never are), else kept.
 4. Move both high-water marks to the maxima read at the start of the run; log `[INBOX] backfill
    conversations_created=.. unmatched=.. messages_imported=.. duration_ms=..`.
+
+5. `record_inbound` creating a NEW conversation (the sender was unmatched at backfill time, or is new) imports that
+   session's legacy history at once, in the same transaction, regardless of the marks: `live_since` is set to
+   `clock_timestamp()` first, then `inbox.backfill.import_session_history` runs the same `INSERT ... SELECT`
+   (shared SQL, scope `c.id = %s`, same cut-off and skips, `legacy_history_id` idempotence), then the live `in`
+   message is inserted (higher id) and sets `last_message_*` as usual. `whatsapp.service` adds the user message to
+   `chat_table` only after `record_inbound` returns, so all history found is older than `live_since`.
 
 Why every start: during a deploy the old revision keeps answering until traffic moves, and a sender whose mobile
 could not be matched is created later by `record_inbound`; the next instance start imports what was missed, and

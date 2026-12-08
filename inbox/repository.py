@@ -19,6 +19,7 @@ from typing import Any
 from psycopg.rows import dict_row
 
 from core.db_pool import with_connection
+from inbox.backfill import import_session_history
 
 #: Incremental reads re-send rows changed this long before `since`: it covers a transaction that committed after a
 #: later one. Clients merge by id, so a repeat is harmless.
@@ -210,12 +211,20 @@ def record_inbound(
             """,
             (session_id, connection["id"], connection["phone_number_id"], wa_id, tenant_id, connection["domain_key"]),
         )
+        is_new = cur.rowcount == 1
         cur.execute(
             "SELECT id FROM wa_conversations WHERE phone_number_id = %s AND wa_id = %s",
             (connection["phone_number_id"], wa_id),
         )
         conversation_id = cur.fetchone()["id"]
         _lock(cur, conversation_id)
+        if is_new:
+            # A sender the backfill could not match (or a brand-new one): bring in the bot's older history now, before
+            # the live message so it gets the lower ids. whatsapp.service adds the user message to chat_table only
+            # after this returns, so everything in it is older than live_since (set here, as the cut-off).
+            cur.execute("UPDATE wa_conversations SET live_since = clock_timestamp() WHERE id = %s", (conversation_id,))
+            with conn.cursor() as plain:  # the shared import reads its result by position
+                import_session_history(plain, conversation_id)
         message_id, inserted = _insert_message(
             cur, conversation_id, "in", "customer", kind, body, "received", wa_message_id=wa_message_id
         )

@@ -62,8 +62,34 @@ def _encode(payload: Any) -> str:
 def _decode(text: str, what: str) -> Any:
     try:
         return json.loads(base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)))
-    except (ValueError, binascii.Error) as exc:
+    except (ValueError, binascii.Error, RecursionError) as exc:
         raise InboxError(f"Invalid {what}.", 400) from exc
+
+
+# Bounds that keep a hostile value from reaching SQL or datetime arithmetic (BIGINT ids; plausible moments only).
+MAX_ID = 2**63 - 1
+_MIN_MOMENT = datetime(2000, 1, 1, tzinfo=UTC)
+_MAX_MOMENT = datetime(2200, 1, 1, tzinfo=UTC)
+
+
+def _moment(value: Any, what: str) -> datetime:
+    """An ISO timestamp from a cursor, in UTC, within a plausible range; anything else is a 400."""
+    try:
+        moment = datetime.fromisoformat(value)
+        moment = moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+        moment = moment.astimezone(UTC)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise InboxError(f"Invalid {what}.", 400) from exc
+    if not _MIN_MOMENT <= moment <= _MAX_MOMENT:
+        raise InboxError(f"Invalid {what}.", 400)
+    return moment
+
+
+def check_id(value: Any, what: str) -> int:
+    """A positive BIGINT id, else a 400 (`what` names the parameter)."""
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_ID:
+        raise InboxError(f"Invalid {what}.", 400)
+    return value
 
 
 def encode_since(moment: datetime) -> str:
@@ -73,12 +99,7 @@ def encode_since(moment: datetime) -> str:
 def decode_since(text: str | None) -> datetime:
     if not text:
         raise InboxError("since is required.", 400)
-    value = _decode(text, "since")
-    try:
-        moment = datetime.fromisoformat(value)
-    except (TypeError, ValueError) as exc:
-        raise InboxError("Invalid since.", 400) from exc
-    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+    return _moment(_decode(text, "since"), "since")
 
 
 def _encode_cursor(row: dict) -> str:
@@ -88,10 +109,10 @@ def _encode_cursor(row: dict) -> str:
 def _decode_cursor(text: str) -> tuple[datetime, int]:
     value = _decode(text, "cursor")
     try:
-        at = datetime.fromisoformat(value[0])
-        return (at if at.tzinfo else at.replace(tzinfo=UTC)), int(value[1])
-    except (TypeError, ValueError, IndexError, KeyError) as exc:
+        at, row_id = value[0], value[1]
+    except (TypeError, IndexError, KeyError) as exc:
         raise InboxError("Invalid cursor.", 400) from exc
+    return _moment(at, "cursor"), check_id(row_id, "cursor")
 
 
 # -- access ----------------------------------------------------------------------------------------------------
@@ -105,9 +126,12 @@ def _tenant_scope(user: dict, params: Mapping[str, str] | None = None) -> int | 
     if raw in (None, ""):
         return None
     try:
-        return int(raw)
+        tenant_id = int(raw)
     except ValueError as exc:
         raise InboxError("Invalid tenant_id.", 400) from exc
+    if not -(2**31) <= tenant_id < 2**31:
+        raise InboxError("Invalid tenant_id.", 400)
+    return tenant_id
 
 
 def _require_active(user: dict) -> None:
@@ -117,6 +141,8 @@ def _require_active(user: dict) -> None:
 
 
 def _visible(user: dict, conversation_id: int) -> dict:
+    if not 1 <= conversation_id <= MAX_ID:  # no such id can exist (and BIGINT would overflow)
+        raise _no_chat()
     row = repository.get_conversation(conversation_id)
     if row is None:
         raise _no_chat()
@@ -251,6 +277,7 @@ def open_conversation(user: dict, conversation_id: int) -> dict:
 
 def older_messages(user: dict, conversation_id: int, before_id: int, limit: int = THREAD_DEFAULT) -> dict:
     _visible(user, conversation_id)
+    before_id = check_id(before_id, "before")
     limit = max(1, min(THREAD_MAX, limit))
     rows = repository.thread(conversation_id, before_id, limit + 1)
     return {"messages": [message_json(r) for r in reversed(rows[:limit])], "has_more": len(rows) > limit}

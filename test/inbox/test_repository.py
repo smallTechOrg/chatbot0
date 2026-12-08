@@ -681,3 +681,37 @@ def test_db_now_is_timezone_aware_and_close_to_the_python_clock(inbox_world):
     now = repo.db_now()
     assert now.tzinfo is not None
     assert abs((datetime.now(UTC) - now).total_seconds()) < 5
+
+
+def test_record_inbound_imports_legacy_history_only_for_a_new_conversation(site, inbox_world):
+    """Older bot memory of the session comes in before the first live message; later messages import nothing."""
+    import json
+
+    from core.config import table_name
+
+    connection = site["connection"]
+    wa_id = "919811100001"
+    sid = session_id_for(connection["phone_number_id"], wa_id)
+    old = datetime.now(UTC) - timedelta(days=3)
+    with db_pool.get_connection() as conn:
+        for i, (kind, text) in enumerate([("human", "old question"), ("ai", "old answer"), ("system", "prompt")]):
+            message = {"type": kind, "data": {"content": text, "additional_kwargs": {}, "type": kind}}
+            conn.execute(
+                f'INSERT INTO "{table_name}" (session_id, message, created_at) VALUES (%s::uuid, %s::jsonb, %s)',
+                (sid, json.dumps(message), old + timedelta(minutes=i)),
+            )
+    try:
+        first = repo.record_inbound(connection, wa_id, None, wamid(), "text", "new question")
+        inbox_world.conversation_ids.append(first.conversation_id)
+        assert [(m["body"], m["sender"]) for m in messages_of(first.conversation_id)] == [
+            ("old question", "customer"),
+            ("old answer", "bot"),
+            ("new question", "customer"),
+        ]
+        conv = repo.get_conversation(first.conversation_id)
+        assert conv["last_message_preview"] == "new question" and conv["last_message_sender"] == "customer"
+        repo.record_inbound(connection, wa_id, None, wamid(), "text", "second")
+        assert len(messages_of(first.conversation_id)) == 4
+    finally:
+        with db_pool.get_connection() as conn:
+            conn.execute(f'DELETE FROM "{table_name}" WHERE session_id = %s::uuid', (sid,))

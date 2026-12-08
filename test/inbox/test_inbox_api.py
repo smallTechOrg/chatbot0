@@ -450,3 +450,52 @@ def test_error_json_carries_code_only_when_present(app, setup, inbox_world, worl
         http.post(f"{BASE}/conversations/{conv['id']}/messages", json={"text": "x"}, headers=csrf).get_json()["code"]
         == "window_closed"
     )
+
+
+def _token(payload) -> str:
+    """A since / cursor string as the API builds them, for any payload."""
+    import base64
+    import json
+
+    return base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+
+
+def test_out_of_range_parameters_are_a_400_not_a_500(app, setup, inbox_world, world):
+    conv = chat(inbox_world, world, setup["conn_a"])
+    http, _ = as_user(app, setup["asha"])
+    cid = conv["id"]
+    year_1, year_9999 = _token("0001-01-01T00:00:00+00:00"), _token("9999-12-31T23:59:59+00:00")
+    overflow = _token("0001-01-01T00:00:00+14:00")  # converting to UTC leaves the datetime range
+    absurd = _token("1900-01-01T00:00:00+00:00")
+    bad_cursors = [
+        _token(["0001-01-01T00:00:00+00:00", 5]),
+        _token(["9999-12-31T23:59:59+00:00", 5]),
+        _token(["2026-01-01T00:00:00+00:00", 99999999999999999999]),
+        _token(["2026-01-01T00:00:00+00:00", -1]),
+        _token(["2026-01-01T00:00:00+00:00", True]),
+        _token(["2026-01-01T00:00:00+00:00", 1.5]),
+        _token(["2026-01-01T00:00:00+00:00"]),
+        _token({"a": 1}),
+    ]
+    urls = [
+        f"/conversations/{cid}/messages?before={b}" for b in ("99999999999999999999", "-1", "0", "9223372036854775808")
+    ]
+    urls += [f"/conversations/changes?since={t}" for t in (year_1, year_9999, overflow, absurd)]
+    urls += [f"/conversations/{cid}/changes?since={t}" for t in (year_1, year_9999, overflow, absurd)]
+    urls += [f"/conversations?cursor={t}" for t in (year_1, year_9999, overflow, *bad_cursors)]
+    for path in urls:
+        resp = http.get(BASE + path)
+        assert resp.status_code == 400, path
+        assert resp.get_json()["error"] in {"Invalid before.", "Invalid since.", "Invalid cursor."}, path
+
+    # a conversation id beyond BIGINT cannot exist: 404, not a database error
+    for path in ("/conversations/99999999999999999999", "/conversations/99999999999999999999/changes?since=x"):
+        assert http.get(BASE + path).status_code == 404
+
+
+def test_in_range_values_still_work(app, setup, inbox_world, world):
+    conv = chat(inbox_world, world, setup["conn_a"])
+    http, _ = as_user(app, setup["asha"])
+    listed = http.get(f"{BASE}/conversations").get_json()
+    assert http.get(f"{BASE}/conversations/changes?since={listed['since']}").status_code == 200
+    assert http.get(f"{BASE}/conversations/{conv['id']}/messages?before=9223372036854775807").status_code == 200
