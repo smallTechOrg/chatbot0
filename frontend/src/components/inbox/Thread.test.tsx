@@ -20,6 +20,13 @@ import { ApiError, inbox } from "@/lib/api";
 import Thread from "./Thread";
 import { conv, msg, user } from "./testkit";
 
+// A local time on today's date, so the "Today" day label does not depend on the run date.
+function todayAt(h: number, m: number) {
+  const d = new Date();
+  d.setHours(h, m, 0, 0);
+  return d.toISOString();
+}
+
 const onBack = vi.fn();
 const onConversation = vi.fn();
 
@@ -45,7 +52,7 @@ describe("messages", () => {
       msg({ id: 2, direction: "out", sender: "bot", body: "Bot answer", status: "sent" }),
       msg({ id: 3, direction: "out", sender: "human", sender_user_id: 7, sender_name: "Mina", body: "Mine", status: "delivered" }),
       msg({ id: 4, direction: "out", sender: "human", sender_user_id: 9, sender_name: "Asha", body: "Theirs", status: "read" }),
-      msg({ id: 5, direction: "event", sender: "system", event: "takeover", sender_name: "Asha", body: null, status: null, created_at: "2026-12-09T10:42:00" }),
+      msg({ id: 5, direction: "event", sender: "system", event: "takeover", sender_name: "Asha", body: null, status: null, created_at: todayAt(10, 42) }),
       msg({ id: 6, direction: "event", sender: "system", event: "person_requested", body: null, status: null }),
       msg({ id: 7, direction: "event", sender: "system", event: "handback", sender_name: "Asha", body: null, status: null }),
     ]);
