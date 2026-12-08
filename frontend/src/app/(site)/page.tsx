@@ -3,7 +3,7 @@ import ChatMock from "@/components/site/ChatMock";
 import PlansGrid from "@/components/site/PlansGrid";
 import CtaPanel from "@/components/site/CtaPanel";
 import { FREE_CONVERSATIONS } from "@/content/plans";
-import { CONTACT_EMAIL, SITE_URL, ZER0_URL } from "@/content/site";
+import { CONTACT_EMAIL, mailto, SITE_URL, ZER0_URL } from "@/content/site";
 import { pageMetadata } from "@/lib/seo";
 
 export const metadata = pageMetadata({
@@ -66,9 +66,9 @@ export default function Page() {
               details and hands you the warm conversation. You make the calls.
             </p>
             <div className="pub-actions">
-              <Link className="pub-btn pub-btn--primary" href="/signup/">
-                Sign up for free
-              </Link>
+              <a className="pub-btn pub-btn--primary" href={mailto("Getting started with chatbot0")}>
+                Get in touch
+              </a>
               <Link className="pub-btn pub-btn--secondary" href="/pricing/">
                 See pricing
               </Link>
@@ -143,9 +143,9 @@ export default function Page() {
                     </div>
                   </li>
                 </ol>
-                <Link className="pub-btn pub-btn--primary" href="/signup/">
-                  Get started free
-                </Link>
+                <a className="pub-btn pub-btn--primary" href={mailto("Getting started with chatbot0")}>
+                  Get in touch
+                </a>
               </div>
               <div className="pub-feed" aria-label="Example lead dashboard">
                 <p className="pub-feed__title">Example: your lead dashboard</p>

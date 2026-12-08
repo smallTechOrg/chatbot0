@@ -1,4 +1,7 @@
-"""Auth endpoints under /api/auth: status, bootstrap, login, logout, me, accept (invite/reset link)."""
+"""Auth endpoints under /api/auth: status, logout, me.
+
+Signing in happens only through Zer0 (api/zer0_login.py); there is no password login.
+"""
 
 import functools
 import logging
@@ -7,9 +10,8 @@ from typing import Any
 from flask import Blueprint, current_app, jsonify, request
 
 from api.guard import guarded
-from auth import service, staff, zer0
-from auth.session import csrf_token, current_user, end_session, login_required, start_session
-from core import config
+from auth import service, zer0
+from auth.session import csrf_token, current_user, end_session, login_required
 from tenancy import plans
 from tenancy import repository as tenants
 
@@ -26,21 +28,6 @@ def _body() -> dict[str, Any]:
 def _sessions_available() -> bool:
     """Sessions are signed with a key derived from CHATBOT0_SECRET_KEY; without it nobody can sign in."""
     return bool(current_app.secret_key)
-
-
-STAFF_USE_ZER0 = 'smallTech staff sign in with Google (Zer0): use "Sign in with Google (smallTech staff)".'
-
-
-def _staff_password_off() -> bool:
-    """Zer0 sign-in is on and the break-glass CHATBOT0_LEGACY_LOGIN is off."""
-    return zer0.web_sign_in_enabled() and not config.CHATBOT0_LEGACY_LOGIN
-
-
-def _signed_in(user: dict[str, Any]):
-    """A session for a password sign-in. smallTech staff get none while Zer0 sign-in is on (staff.py)."""
-    if staff.password_login_blocked(user):
-        raise service.AuthError(STAFF_USE_ZER0, 403)
-    return jsonify({"success": True, "user": service.public_user(user), "csrf": start_session(user)})
 
 
 def _handle(view):
@@ -60,32 +47,7 @@ def _handle(view):
 @_handle
 def status():
     zer0_on = zer0.web_sign_in_enabled()
-    return jsonify(
-        {
-            # With Zer0 sign-in on, the first admin is whoever Zer0 makes chatbot0 admin: no shared-password setup.
-            "needs_bootstrap": not _staff_password_off() and service.needs_bootstrap(),
-            "zer0_login": zer0_on,
-            "zer0_login_url": "/auth/zer0/login" if zer0_on else None,
-        }
-    )
-
-
-@auth_bp.post("/bootstrap")
-@_handle
-def bootstrap():
-    if _staff_password_off():
-        raise service.AuthError(STAFF_USE_ZER0, 403)
-    data = _body()
-    user = service.bootstrap(data.get("password"), data.get("email"), data.get("new_password"))
-    logger.info("[AUTH] first admin created (user %s)", user["id"])
-    return _signed_in(user), 201
-
-
-@auth_bp.post("/login")
-@_handle
-def login():
-    data = _body()
-    return _signed_in(service.login(data.get("email"), data.get("password")))
+    return jsonify({"zer0_login": zer0_on, "zer0_login_url": "/auth/zer0/login" if zer0_on else None})
 
 
 @auth_bp.post("/logout")
@@ -97,13 +59,6 @@ def logout():
         service.sign_out_everywhere(user["id"])
     end_session()
     return jsonify({"success": True})
-
-
-@auth_bp.post("/accept")
-@_handle
-def accept():
-    data = _body()
-    return _signed_in(service.accept_token(data.get("token"), data.get("new_password")))
 
 
 @auth_bp.get("/me")

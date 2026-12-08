@@ -26,53 +26,20 @@ env:
 
 jobs:
   test:
-    runs-on: ubuntu-24.04   # ubuntu-latest (26.04) has no Python 3.12.10 build
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_PASSWORD: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s --health-timeout 5s --health-retries 10
-    env:
-      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/
-      GROQ_API_KEY: dummy-key-for-tests
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version-file: .python-version
-          cache: pip
-          cache-dependency-path: requirements.txt
-      - run: pip install -r requirements.txt
-      - run: ruff check .
-      - run: ruff format --check .
-      # The frontend is built before pytest: a broken frontend fails before deploy, and the
-      # tests that check the exported pages read frontend/out.
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - name: Frontend checks and build
-        working-directory: frontend
-        run: |
-          npm ci
-          npx tsc --noEmit
-          npm run lint
-          npm test
-          npm run build
-      - run: pytest -q test
+    # The same checks pull requests run (ci.yml): ruff, the frontend build, pytest.
+    uses: ./.github/workflows/test.yml
+    permissions:
+      contents: read
 
   deploy:
     needs: test
+    permissions:
+      contents: read
+      id-token: write # keyless Google Cloud sign-in (Workload Identity Federation)
     runs-on: ubuntu-24.04   # ubuntu-latest (26.04) has no Python 3.12.10 build
     # main deploys with the production GitHub environment, staging with
-    # staging. Each holds the variables GCP_PROJECT, GCP_SA_KEY (a secret when set, else a variable; the
-    # github-deployer service account), APP_ENV, DB_NAME and DASHBOARD_URL.
+    # staging. Each holds the variables GCP_PROJECT, APP_ENV and DB_NAME, and the secret DASHBOARD_URL. Google Cloud
+    # access is keyless (no GCP_SA_KEY any more).
     environment: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
     env:
       APP_ENV: ${{ vars.APP_ENV }}
@@ -106,10 +73,10 @@ jobs:
           missing=""
           for setting in \
             "GCP_PROJECT=${{ vars.GCP_PROJECT != '' }}" \
-            "GCP_SA_KEY=${{ (secrets.GCP_SA_KEY || vars.GCP_SA_KEY) != '' }}" \
             "APP_ENV=${{ vars.APP_ENV != '' }}" \
             "DB_NAME=${{ vars.DB_NAME != '' }}" \
-            "DASHBOARD_URL=${{ vars.DASHBOARD_URL != '' }}" \
+            "DASHBOARD_URL=${{ secrets.DASHBOARD_URL != '' }}" \
+            "CHATBOT0_ZER0_ISSUER=${{ vars.CHATBOT0_ZER0_ISSUER != '' }}" \
             "CLOUD_RUN_MIN_INSTANCES=${{ vars.CLOUD_RUN_MIN_INSTANCES != '' }}"; do
             [ "${setting#*=}" = "true" ] || missing="$missing ${setting%%=*}"
           done
@@ -126,10 +93,13 @@ jobs:
 
       - uses: actions/checkout@v4
 
+      # Keyless (Workload Identity Federation, provider chatbot0-github in the infra repo): no key is stored in
+      # GitHub. The repository is public, so its Actions logs are too: never pass a credential through a variable.
       - uses: google-github-actions/auth@v2
         with:
           project_id: ${{ vars.GCP_PROJECT }}
-          credentials_json: ${{ secrets.GCP_SA_KEY || vars.GCP_SA_KEY }}
+          workload_identity_provider: projects/870371939888/locations/global/workloadIdentityPools/github/providers/chatbot0-github
+          service_account: zer0-deployer@ai-agent-boilerplate0.iam.gserviceaccount.com
 
       - uses: google-github-actions/setup-gcloud@v2
 
@@ -152,7 +122,7 @@ jobs:
         # Plain settings. Secrets come from Secret Manager (--set-secrets below).
         env:
           DB_NAME: ${{ vars.DB_NAME }}
-          DASHBOARD_URL: ${{ vars.DASHBOARD_URL }}
+          DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
         run: |
           cat > "$RUNNER_TEMP/env.yaml" <<EOF
           APP_ENV: "${APP_ENV}"
@@ -161,34 +131,49 @@ jobs:
           PUBLIC_BASE_URL: "${{ vars.PUBLIC_BASE_URL }}"
           SCHEDULER_ENABLED: "false"
           LOCK_LEGACY_API: "${{ vars.LOCK_LEGACY_API || 'false' }}"
-          # Zer0 identity (auth/zer0.py). Unset CHATBOT0_ZER0_ISSUER: off, nothing changes.
+          # Zer0 (auth/zer0.py): the only sign-in, and every MCP tool call needs a Zer0 identity. The app refuses
+          # to start without the issuer and the client secret (mounted below).
           CHATBOT0_ZER0_ISSUER: "${{ vars.CHATBOT0_ZER0_ISSUER }}"
           CHATBOT0_ZER0_TENANT: "${{ vars.CHATBOT0_ZER0_TENANT || 'smalltech' }}"
           CHATBOT0_ZER0_CLIENT_ID: "${{ vars.CHATBOT0_ZER0_CLIENT_ID || 'chatbot0' }}"
-          CHATBOT0_REQUIRE_IDENTITY: "${{ vars.CHATBOT0_REQUIRE_IDENTITY || 'false' }}"
-          CHATBOT0_LEGACY_LOGIN: "${{ vars.CHATBOT0_LEGACY_LOGIN || 'false' }}"
           JOBS_OIDC_AUDIENCE: "${JOBS_AUDIENCE}"
           JOBS_ALLOWED_INVOKERS: "${SCHEDULER_SA}"
-          # Groq rate limits are per model. Production answers with gpt-oss-120b and falls back to
-          # gpt-oss-20b when 120b is rate limited; staging uses 20b only, so tests on staging can
-          # never use up production's daily quota (they share one API key).
-          GROQ_MODEL_NAME: "${{ vars.GROQ_MODEL_NAME || (github.ref_name == 'main' && 'openai/gpt-oss-120b' || 'openai/gpt-oss-20b') }}"
-          GROQ_BACKUP_MODEL_NAME: "${{ vars.GROQ_BACKUP_MODEL_NAME || (github.ref_name == 'main' && 'openai/gpt-oss-20b' || '') }}"
+          # Every LLM call goes through router0 (core/llm.py). Model names are router0's; the token is the
+          # ROUTER0_API_KEY secret mounted below.
+          ROUTER0_BASE_URL: "${{ vars.ROUTER0_BASE_URL || 'https://api.router0.smalltech.in/v1' }}"
+          LLM_MODEL: "${{ vars.LLM_MODEL || 'claude-haiku-5-5' }}"
+          LLM_BACKUP_MODEL: "${{ vars.LLM_BACKUP_MODEL || '' }}"
           SLACK_TIMEOUT: "10"
           PERIODIC_SUMMARY_TIMEZONE: "Asia/Kolkata"
           DB_APPLICATION_NAME: "${SERVICE}"
           EOF
-          cat "$RUNNER_TEMP/env.yaml"
+          # Names only: values may carry secrets and this repository's logs are public.
+          sed 's/:.*//' "$RUNNER_TEMP/env.yaml"
 
       - name: Deploy to Cloud Run (no traffic yet)
-        env:
-          ZER0_ISSUER: ${{ vars.CHATBOT0_ZER0_ISSUER }}
         run: |
-          secrets="GROQ_API_KEY=GROQ_API_KEY:latest,DATABASE_URL=POSTGRES_URL:latest,SLACK_WEBHOOK_URL=SLACK_WEBHOOK_URL:latest,CHATBOT0_SECRET_KEY=CHATBOT0_SECRET_KEY:latest,CHATBOT0_ADMIN_PASSWORD=CHATBOT0_ADMIN_PASSWORD:latest,CHATBOT0_MCP_TOKEN=CHATBOT0_MCP_TOKEN:latest"
-          # Zer0 staff sign-in: the client secret is mounted only once Zer0 is configured, so a project without
-          # the secret still deploys. Create the secret before setting CHATBOT0_ZER0_ISSUER.
-          if [ -n "$ZER0_ISSUER" ]; then
-            secrets="${secrets},CHATBOT0_ZER0_CLIENT_SECRET=CHATBOT0_ZER0_CLIENT_SECRET:latest"
+          secrets="DATABASE_URL=POSTGRES_URL:latest,SLACK_WEBHOOK_URL=SLACK_WEBHOOK_URL:latest,CHATBOT0_SECRET_KEY=CHATBOT0_SECRET_KEY:latest,CHATBOT0_MCP_TOKEN=CHATBOT0_MCP_TOKEN:latest,CHATBOT0_ZER0_CLIENT_SECRET=CHATBOT0_ZER0_CLIENT_SECRET:latest"
+          # The old CHATBOT0_SECRET_KEY, only while a key rotation is under way (DEPLOYMENT.md, "Rotating
+          # CHATBOT0_SECRET_KEY"): mounted when the secret CHATBOT0_SECRET_KEY_PREVIOUS exists. --set-secrets replaces
+          # the whole list, so once the secret is deleted the next deploy drops it. Only metadata is read here.
+          if check=$(gcloud secrets describe CHATBOT0_SECRET_KEY_PREVIOUS --format='value(name)' 2>&1); then
+            secrets="$secrets,CHATBOT0_SECRET_KEY_PREVIOUS=CHATBOT0_SECRET_KEY_PREVIOUS:latest"
+            echo "Mounting CHATBOT0_SECRET_KEY_PREVIOUS: a key rotation is under way."
+          elif grep -q NOT_FOUND <<<"$check"; then
+            echo "No CHATBOT0_SECRET_KEY_PREVIOUS secret: not mounted."
+          else
+            echo "::warning::Could not check for the CHATBOT0_SECRET_KEY_PREVIOUS secret, so it is not mounted. The deploy account needs roles/secretmanager.viewer (scripts/gcp_setup.sh grants it)."
+          fi
+          # This deployment's router0 token: chatbot0-router0-api-key (production) or
+          # chatbot0-staging-router0-api-key (staging). Mounted only once the secret has an enabled version (a
+          # token is added in router0 by a person); until then the app runs and every LLM call fails as an
+          # outage (busy reply, one Slack alert an hour). Only metadata is read here.
+          ROUTER0_SECRET=$([ "$APP_ENV" = "production" ] && echo chatbot0-router0-api-key || echo chatbot0-staging-router0-api-key)
+          if version=$(gcloud secrets versions list "$ROUTER0_SECRET" --filter='state=ENABLED' --limit=1 --format='value(name)' 2>/dev/null) && [ -n "$version" ]; then
+            secrets="$secrets,ROUTER0_API_KEY=${ROUTER0_SECRET}:latest"
+            echo "Mounting ROUTER0_API_KEY from $ROUTER0_SECRET."
+          else
+            echo "::warning::$ROUTER0_SECRET has no enabled version (or could not be read): ROUTER0_API_KEY is not mounted, so every LLM call fails until a router0 token is added to it."
           fi
           args=(
             --image "$IMAGE"
@@ -209,7 +194,7 @@ jobs:
             --quiet
           )
           # Reach the database's private IP through Direct VPC egress. Only
-          # private ranges go through the VPC; Groq and Slack go out directly.
+          # private ranges go through the VPC; router0 and Slack go out directly.
           if [ "$VPC_NETWORK" != "none" ]; then
             args+=(--network "$VPC_NETWORK" --subnet "$VPC_SUBNET" --vpc-egress private-ranges-only)
           fi
@@ -248,8 +233,11 @@ jobs:
         run: gcloud run services update-traffic "$SERVICE" --region "$REGION" --to-latest --quiet
 
       - name: Create or update the Cloud Scheduler job
+        env:
+          PUBLIC_BASE_URL: "${{ vars.PUBLIC_BASE_URL }}"
         run: |
-          URL=$(gcloud run services describe "$SERVICE" --region "$REGION" --format='value(status.url)')
+          # The public domain when the environment has one (production: chatbot0.smalltech.in), else the service URL.
+          URL="${PUBLIC_BASE_URL:-$(gcloud run services describe "$SERVICE" --region "$REGION" --format='value(status.url)')}"
           JOB="${SERVICE}-periodic-summary"
           args=(
             --location "$REGION"
@@ -295,8 +283,10 @@ jobs:
           echo "SCHEDULER_STATE=$state" >> "$GITHUB_ENV"
 
       - name: Summary
+        env:
+          PUBLIC_BASE_URL: "${{ vars.PUBLIC_BASE_URL }}"
         run: |
-          URL=$(gcloud run services describe "$SERVICE" --region "$REGION" --format='value(status.url)')
+          URL="${PUBLIC_BASE_URL:-$(gcloud run services describe "$SERVICE" --region "$REGION" --format='value(status.url)')}"
           {
             echo "### Deployed ${SERVICE}"
             echo "- URL: ${URL}"

@@ -1,43 +1,28 @@
-"""/api/signup, /api/domains and /api/domains/<key>/prompts."""
+"""/api/domains and /api/domains/<key>/prompts for a tenant's own websites."""
 
 import uuid
 
 import pytest
-from conftest import TEST_PASSWORD, sign_in
+from conftest import make_user, sign_in
 
+from chat.prompt_store import upsert_prompt
 from core import db_pool
 from tenancy import sites
 
-SUFFIX = ".signup-test.invalid"
+SUFFIX = ".sites-test.invalid"
 
 
 @pytest.fixture(autouse=True)
 def cleanup(app, monkeypatch):
     monkeypatch.setattr(app, "secret_key", "test-secret")
-    monkeypatch.setattr(sites, "notify_signup", lambda *a, **k: notified.append(a) or True)
-    notified.clear()
     yield
     with db_pool.get_connection() as conn, conn.cursor() as cur:
         cur.execute(
             "DELETE FROM prompts WHERE domain IN (SELECT key FROM domains WHERE address LIKE %s)", (f"%{SUFFIX}",)
         )
         cur.execute("DELETE FROM domains WHERE address LIKE %s", (f"%{SUFFIX}",))
-        cur.execute("DELETE FROM users WHERE email LIKE %s", ("%@signup-test.invalid",))
+        cur.execute("DELETE FROM users WHERE email LIKE %s", ("%@sites-test.invalid",))
         cur.execute("DELETE FROM tenants WHERE name LIKE %s", (f"%{SUFFIX}",))
-        cur.execute("DELETE FROM login_attempts")
-
-
-notified: list = []
-
-
-def body(**changes):
-    n = uuid.uuid4().hex[:8]
-    return {
-        "name": "Jane Doe",
-        "website": f"https://www.shop-{n}{SUFFIX}/about",
-        "email": f"jane-{n}@signup-test.invalid",
-        "password": TEST_PASSWORD,
-    } | changes
 
 
 def sql(query, args=()):
@@ -46,92 +31,19 @@ def sql(query, args=()):
         return cur.fetchall() if cur.description else None
 
 
-def sign_up(client, **changes):
-    payload = body(**changes)
-    return payload, client.post("/api/signup", json=payload)
-
-
-# ---------------------------------------------------------------- sign-up
-
-
-def test_signup_creates_a_disabled_tenant_user_domain_and_signs_in(client):
-    payload, res = sign_up(client, description="We fit out offices.", phone="+91 98765 43210")
-    assert res.status_code == 201
-    out = res.get_json()
-    assert out["user"]["email"] == payload["email"] and out["user"]["is_admin"] is False and out["csrf"]
-    me = client.get("/api/auth/me").get_json()
-    assert me["tenant"]["enabled"] is False and me["tenant"]["trial_conversation_limit"] == 20
-    key = out["domain"]["key"]
-    assert [d["key"] for d in me["domains"]] == [key, key]  # the main row and its www variant
-    assert sql("SELECT text FROM prompts WHERE domain = %s AND type = 'company'", (key,)) == [("We fit out offices.",)]
-    assert sql(
-        "SELECT contact_name, email, mobile FROM domains WHERE key = %s AND address NOT LIKE 'www.%%'", (key,)
-    ) == [("Jane Doe", payload["email"], "+91 98765 43210")]
-    assert sql("SELECT parent FROM domains WHERE key = %s", (key,)) == [(1,), (1,)]  # inherits prompts from COMMON
-
-
-def test_signup_tells_slack_once(client):
-    sign_up(client)
-    assert len(notified) == 1
-
-
-def test_phone_and_description_are_optional(client):
-    assert sign_up(client)[1].status_code == 201
-
-
-def test_the_new_user_can_log_in_again(app, client):
-    payload, _ = sign_up(client)
-    sign_in(app.test_client(), payload["email"])
-
-
-def test_duplicate_email_is_a_409_and_creates_nothing(client, app):
-    first, _ = sign_up(client)
-    before = sql("SELECT COUNT(*) FROM tenants")
-    _, res = sign_up(app.test_client(), email=first["email"].upper())
-    assert res.status_code == 409
-    assert sql("SELECT COUNT(*) FROM tenants") == before
-
-
-def test_duplicate_website_is_a_409_and_creates_nothing(client, app):
-    first, _ = sign_up(client)
-    users_before = sql("SELECT COUNT(*) FROM users")
-    _, res = sign_up(app.test_client(), website=first["website"].replace("www.", ""))
-    assert res.status_code == 409
-    assert sql("SELECT COUNT(*) FROM users") == users_before
-    assert not notified[1:]
-
-
-@pytest.mark.parametrize(
-    "changes",
-    [
-        {"name": ""},
-        {"password": "short"},
-        {"email": "nope"},
-        {"website": "localhost"},
-        {"website": ""},
-        {"phone": "abc"},
-        {"description": "x" * 20001},
-    ],
-)
-def test_signup_validates_its_input(client, changes):
-    _, res = sign_up(client, **changes)
-    assert res.status_code in (400, 422)
-    assert sql("SELECT COUNT(*) FROM users WHERE email LIKE %s", ("%@signup-test.invalid",)) == [(0,)]
-
-
-def test_signup_is_off_without_a_secret_key(client, app, monkeypatch):
-    monkeypatch.setattr(app, "secret_key", None)
-    assert sign_up(client)[1].status_code == 503
-
-
-def test_a_failed_domain_step_leaves_no_orphan_tenant(client, monkeypatch):
-    def boom(*a, **k):
-        raise RuntimeError("db down")
-
-    monkeypatch.setattr(sites.DomainService, "add_domain", boom)
-    payload, res = sign_up(client)
-    assert res.status_code == 500
-    assert sql("SELECT COUNT(*) FROM users WHERE email = %s", (payload["email"],)) == [(0,)]
+def sign_up(client, description=None):
+    """A disabled tenant with one website under COMMON and its user, signed in on `client`."""
+    n = uuid.uuid4().hex[:8]
+    address = f"shop-{n}{SUFFIX}"
+    tenant_id = sql("INSERT INTO tenants (name) VALUES (%s) RETURNING id", (address,))[0][0]
+    domain = sites._domain_service().add_domain(
+        website_url=address, parent_id=sites.ROOT_DOMAIN_ID, contact={}, tenant_id=tenant_id
+    )
+    if description:
+        upsert_prompt(domain["key"], sites.AGENT, "company", description)
+    email = f"jane-{n}@sites-test.invalid"
+    make_user(tenant_id, email)
+    sign_in(client, email)
 
 
 # ---------------------------------------------------------------- /api/domains
@@ -279,9 +191,9 @@ def test_unknown_website_is_a_404(client):
 
 def test_an_admin_can_edit_any_websites_prompts(app, client, world):
     other = world.tenant("Other")
-    world.user(other["id"], "root@signup-test.invalid", is_admin=True)
+    world.user(other["id"], "root@sites-test.invalid", is_admin=True)
     admin = app.test_client()
-    csrf = sign_in(admin, "root@signup-test.invalid")
+    csrf = sign_in(admin, "root@sites-test.invalid")
     res = admin.put(
         f"/api/domains/{other['key']}/prompts", json={"company": "set by admin"}, headers={"X-CSRF-Token": csrf}
     )

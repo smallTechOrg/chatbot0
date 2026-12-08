@@ -1,11 +1,12 @@
-"""What a chatbot0 admin does to tenants: enable them, set the trial limit, invite and reset users, move domains."""
+"""What a chatbot0 admin does to tenants: enable them, set the plan and trial limit, move domains.
+
+Users are not added here: staff are added in Zer0 and appear on their first sign-in.
+"""
 
 from __future__ import annotations
 
 from typing import Any
 
-from auth import repository as users
-from auth import service as auth
 from core.errors import ServiceError
 from tenancy import plans, repository
 
@@ -46,25 +47,6 @@ def update_tenant(tenant_id: int, data: dict[str, Any]) -> dict[str, Any]:
     if tenant is None:
         raise AdminError("No such tenant.", 404)
     return tenant
-
-
-def add_user(tenant_id: int, email: Any) -> tuple[dict[str, Any], str]:
-    """A user without a password in the tenant, and the single-use invite token for them."""
-    address = auth.normalize_email(email)
-    if repository.find_tenant(tenant_id) is None:
-        raise AdminError("No such tenant.", 404)
-    user = users.create_user(tenant_id, address, None)
-    if user is None:
-        raise AdminError("A user with this email already exists.", 409)
-    return user, auth.issue_token(user["id"], "invite")
-
-
-def reset_link_token(user_id: int) -> tuple[dict[str, Any], str]:
-    """The user and a single-use reset token (an invite token when they never set a password)."""
-    user = users.find_user(user_id)
-    if user is None:
-        raise AdminError("No such user.", 404)
-    return user, auth.issue_token(user_id, "invite" if user["password_hash"] is None else "reset")
 
 
 def move_domain(key: str, tenant_id: Any) -> None:

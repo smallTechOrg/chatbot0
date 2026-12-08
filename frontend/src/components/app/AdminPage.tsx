@@ -3,10 +3,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { admin, ApiError, whatsapp, type AdminDomain, type AdminTenant, type WhatsAppConnection } from "@/lib/api";
 import { PLANS } from "@/content/plans";
-import AiProviderSettings from "./AiProviderSettings";
 import ParentPicker from "./ParentPicker";
 import PromptChain from "./PromptChain";
-import { alertError, alertOk, btnPrimary, btnSecondary, card, input, label } from "./classes";
+import { alertError, btnPrimary, btnSecondary, card, input, label } from "./classes";
 
 // The plan keys are the pricing plans' keys: the server validates them against the same list.
 const PLAN_OPTIONS = PLANS.map((p) => ({ key: p.key, name: p.name }));
@@ -41,23 +40,8 @@ function WebsiteList({ domains }: { domains: AdminDomain[] }) {
   );
 }
 
-/** A link the admin copies and sends by hand (no email service yet). */
-function LinkBox({ link, onClose }: { link: string; onClose: () => void }) {
-  return (
-    <div role="status" className={`${alertOk} space-y-2`}>
-      <p>Send this link to the person. It works once, and expires.</p>
-      <input readOnly aria-label="Link" className={`${input} font-mono text-xs`} value={link} onFocus={(e) => e.currentTarget.select()} />
-      <button type="button" className={btnSecondary} onClick={onClose}>
-        Done
-      </button>
-    </div>
-  );
-}
-
 function TenantCard({ tenant, others, onChanged }: { tenant: AdminTenant; others: AdminTenant[]; onChanged: () => void }) {
   const [limit, setLimit] = useState(String(tenant.trial_conversation_limit));
-  const [email, setEmail] = useState("");
-  const [link, setLink] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [moveKey, setMoveKey] = useState("");
   const [moveTo, setMoveTo] = useState("");
@@ -140,33 +124,11 @@ function TenantCard({ tenant, others, onChanged }: { tenant: AdminTenant; others
             <li key={u.id} className="flex flex-wrap items-center gap-3 py-2">
               <span>{u.email}</span>
               {u.is_admin && <span className="rounded-full border border-ink px-2 text-xs font-bold">admin</span>}
-              {u.invited && <span className="text-xs text-muted">invited, no password yet</span>}
-              <button
-                type="button"
-                className={`${btnSecondary} ml-auto`}
-                onClick={() => void run(async () => setLink(await admin.resetLink(u.id)))}
-              >
-                {u.invited ? "New invite link" : "Reset link"}
-              </button>
+              {!u.zer0_linked && <span className="text-xs text-muted">never signed in with Zer0</span>}
             </li>
           ))}
         </ul>
-        <form
-          className="mt-2 flex flex-wrap items-end gap-3"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void run(async () => {
-              setLink(await admin.invite(tenant.id, email));
-              setEmail("");
-            });
-          }}
-        >
-          <div className="min-w-56 flex-1">
-            <label className={label} htmlFor={`invite-${tenant.id}`}>Add a user</label>
-            <input id={`invite-${tenant.id}`} type="email" className={input} placeholder="name@company.com" value={email} onChange={(e) => setEmail(e.target.value)} required />
-          </div>
-          <button type="submit" className={btnSecondary}>Create invite link</button>
-        </form>
+        <p className="mt-2 text-xs text-muted">Staff are added in Zer0 and appear here after their first sign-in.</p>
       </div>
 
       {tenant.domain_keys.length > 0 && others.length > 0 && (
@@ -199,7 +161,6 @@ function TenantCard({ tenant, others, onChanged }: { tenant: AdminTenant; others
         </form>
       )}
 
-      {link && <LinkBox link={link} onClose={() => setLink(null)} />}
       {error && (
         <p role="alert" className={alertError}>
           {error}
@@ -240,7 +201,7 @@ function PromptHierarchy({ keys }: { keys: string[] }) {
   );
 }
 
-/** For chatbot0 admins: every account, its usage and users; enable, set the trial limit, invite, reset, move websites. */
+/** For chatbot0 admins: every account, its usage and users; enable, set the plan and trial limit, move websites. */
 export default function AdminPage() {
   const [tenants, setTenants] = useState<AdminTenant[] | null>(null);
   const [connections, setConnections] = useState<WhatsAppConnection[]>([]);
@@ -261,7 +222,6 @@ export default function AdminPage() {
   return (
     <div className="space-y-6">
       <h1 className="text-3xl font-bold">Admin</h1>
-      <AiProviderSettings />
       {error && (
         <p role="alert" className={alertError}>
           {error}

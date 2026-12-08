@@ -8,7 +8,7 @@ from werkzeug.exceptions import HTTPException
 
 from api.models import APIResponse
 from api.validators import chat_api_validate, validate_contact_data, validate_history_data, validate_update_data
-from chat.engine import get_groq_response
+from chat.engine import get_bot_response
 from chat.history import get_history
 from chat.outage import BUSY_REPLY, LLMUnavailable
 from leads.repository import get_all_chat_info, update_chat_info, update_contact_info
@@ -42,7 +42,7 @@ def chat_api():
             return APIResponse(None, {"response": blocked}).response(HTTPStatus.OK)
 
         try:
-            bot_response = get_groq_response(input.strip(), session_id, request_type, domain)
+            bot_response = get_bot_response(input.strip(), session_id, request_type, domain)
         except LLMUnavailable:
             # Logged and alerted by the engine. The widget shows this as a normal reply; "degraded" lets
             # a client tell it apart.

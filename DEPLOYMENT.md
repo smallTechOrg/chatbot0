@@ -9,9 +9,10 @@ How the Zer0 sales agent is deployed, monitored and debugged.
 4. [Load Balancer](#load-balancer)
 5. [Monitoring](#monitoring)
 6. [Rollback](#rollback)
-7. [Debugging](#debugging)
-8. [Database Connections](#database-connections)
-9. [Accounts, the first admin and the cutover](#accounts-the-first-admin-and-the-cutover)
+7. [Rotating CHATBOT0_SECRET_KEY](#rotating-chatbot0_secret_key)
+8. [Debugging](#debugging)
+9. [Database Connections](#database-connections)
+10. [Accounts and the cutover](#accounts-and-the-cutover)
 
 ## How Deployment Works
 
@@ -54,19 +55,18 @@ You can re-run a deploy by hand: Actions → *Deploy to Cloud Run* → *Run work
 
   | Env var | Secret Manager secret |
   |---|---|
-  | `GROQ_API_KEY` | `GROQ_API_KEY` |
+  | `ROUTER0_API_KEY` | `chatbot0-router0-api-key` (production) / `chatbot0-staging-router0-api-key` (staging); mounted only once the secret has a version |
   | `DATABASE_URL` | `POSTGRES_URL` |
   | `SLACK_WEBHOOK_URL` | `SLACK_WEBHOOK_URL` |
   | `CHATBOT0_SECRET_KEY` | `CHATBOT0_SECRET_KEY` |
-  | `CHATBOT0_ADMIN_PASSWORD` | `CHATBOT0_ADMIN_PASSWORD` |
   | `CHATBOT0_MCP_TOKEN` | `CHATBOT0_MCP_TOKEN` |
-  | `CHATBOT0_ZER0_CLIENT_SECRET` | `CHATBOT0_ZER0_CLIENT_SECRET` (only when `CHATBOT0_ZER0_ISSUER` is set) |
+  | `CHATBOT0_ZER0_CLIENT_SECRET` | `CHATBOT0_ZER0_CLIENT_SECRET` (required: Zer0 is the only sign-in) |
+  | `CHATBOT0_SECRET_KEY_PREVIOUS` | `CHATBOT0_SECRET_KEY_PREVIOUS` (only while rotating; mounted only when the secret exists) |
 
-  `CHATBOT0_SECRET_KEY` encrypts the WhatsApp tokens stored in the database
-  and signs the admin login. **Do not rotate it casually**: stored tokens
-  become unreadable and must be re-entered on the admin page.
-  `CHATBOT0_ADMIN_PASSWORD` is the one-time setup password for the first admin account (`/login/`, "First-time setup"); read it with
-  `gcloud secrets versions access latest --secret CHATBOT0_ADMIN_PASSWORD`.
+  `CHATBOT0_SECRET_KEY` encrypts the credentials stored in the database (WhatsApp tokens and tenant Slack webhooks) and signs the session cookie. **Never just replace it**: values encrypted with the old key
+  become unreadable. Follow [Rotating CHATBOT0_SECRET_KEY](#rotating-chatbot0_secret_key), which keeps them
+  readable and moves them to the new key.
+  There is no admin password: sign-in is Google through Zer0 only (see "Zer0 identity" below).
 
   `CHATBOT0_MCP_TOKEN` is the bearer token(s) (comma-separated, for rotation) Zer0 sends to `POST /mcp`. Create the
   secret in each project **before** the first deploy that mounts it (`openssl rand -hex 32 | gcloud secrets create
@@ -80,7 +80,7 @@ You can re-run a deploy by hand: Actions → *Deploy to Cloud Run* → *Run work
 
   A new secret version is picked up by the next deploy (or new instance).
 - **Plain settings** (`APP_ENV`, `DB_NAME`, `DASHBOARD_URL`, `SCHEDULER_ENABLED=false`, the job auth
-  settings, `GROQ_MODEL_NAME`, ...) are written by the *Write service
+  settings, `ROUTER0_BASE_URL`, `LLM_MODEL`, ...) are written by the *Write service
   environment* step of the workflow. Every setting and its default is
   declared in `core/config.py`; `.env.example` lists them.
 - **Sizing**: 1 vCPU, 1 GiB, 8 concurrent requests per instance (= gunicorn's
@@ -96,10 +96,9 @@ You can re-run a deploy by hand: Actions → *Deploy to Cloud Run* → *Run work
 | Where | Name | Notes |
 |---|---|---|
 | Variable in the `staging` and `production` environments | `GCP_PROJECT` | `ai-agent-boilerplate0` |
-| Secret (preferred) or variable in the `staging` and `production` environments | `GCP_SA_KEY` | JSON key of `github-deployer@`. The workflow uses the secret when it exists, and the variable otherwise (see below) |
 | Variable in the `staging` and `production` environments | `APP_ENV` | `staging` / `production` |
 | Variable in the `staging` and `production` environments | `DB_NAME` | `staging_chat_db` / `prod_chat_db` |
-| Variable in the `staging` and `production` environments | `DASHBOARD_URL` | the dashboard the Slack summary links to |
+| Secret in the `staging` and `production` environments | `DASHBOARD_URL` | the dashboard the Slack summary links to (a secret: it carries an access query string) |
 | Repository variable (optional) | `GCP_REGION` | default `us-central1` |
 | Variable in the `staging` and `production` environments | `CLOUD_RUN_MIN_INSTANCES` | `0` on both: scale to zero when idle |
 | Repository variable (optional) | `CLOUD_RUN_MAX_INSTANCES` | default `3` |
@@ -107,25 +106,29 @@ You can re-run a deploy by hand: Actions → *Deploy to Cloud Run* → *Run work
 | Repository variable (optional) | `PERIODIC_SUMMARY_CRON` | default `0 * * * *` (Asia/Kolkata) |
 | Repository variable (optional) | `CLOUD_RUN_CONCURRENCY` | default `8`; keep it equal to gunicorn's `--threads` |
 | Repository variable | `CLOUD_SCHEDULER_ENABLED` | the summary job runs only when this is `true`; paused otherwise |
-| Repository variable (optional) | `GROQ_MODEL_NAME` | default `openai/gpt-oss-120b` |
+| Repository or environment variable (optional) | `LLM_MODEL`, `LLM_BACKUP_MODEL` | router0 model names; default `claude-haiku-5-5`, no backup |
+| Repository variable (optional) | `ROUTER0_BASE_URL` | default `https://api.router0.smalltech.in/v1` |
 
-**Moving `GCP_SA_KEY` from a variable to a secret (owner step).** A variable is shown in plain text to anyone
-with access to the repository settings; a secret is not. The workflow reads `secrets.GCP_SA_KEY || vars.GCP_SA_KEY`
-(for the credentials and for the "is it set" check), so nothing changes until the secret exists, and nothing
-breaks when it does. For each of the `staging` and `production` environments:
-
-1. Settings > Environments > *environment* > Environment secrets > Add secret, name `GCP_SA_KEY`, value the same JSON key.
-2. Push to `staging` and watch the deploy go green (the secret now wins over the variable).
-3. Only then delete the `GCP_SA_KEY` variable from that environment.
+**Google Cloud access is keyless.** The workflow signs in through Workload Identity Federation (provider
+`chatbot0-github` in the infra repo, allowed for pushes and manual runs on `main` and `staging`) as
+`zer0-deployer@`. No key is stored in GitHub. This repository is public and so are its Actions logs: never put a
+credential in a GitHub *variable* (variables are printed in logs), and never print `env.yaml` (the deploy prints only
+its names).
 
 Agents never create or delete these.
 
-**AI provider.** By default every LLM call uses the Groq settings of the deployment (`GROQ_API_KEY`,
-`GROQ_MODEL_NAME`, `GROQ_BACKUP_MODEL_NAME`). A chatbot0 admin can instead save an OpenAI-compatible endpoint on
-/admin/ (base URL, API key, primary model, optional backup model, timeout). It is stored in the database (the key
-encrypted with `CHATBOT0_SECRET_KEY`), read through a 60-second per-instance cache, and applies to the chat reply,
-lead capture and summaries together, with no redeploy. "Use the deployment's Groq settings" removes it again. If the
-stored key cannot be decrypted (the secret key changed) the deployment's Groq settings are used and an error is logged.
+**LLM: router0 only.** Every LLM call (chat reply, lead capture, summaries) goes through router0, smallTech's
+OpenAI-compatible LLM gateway (`ROUTER0_BASE_URL`, default `https://api.router0.smalltech.in/v1`), with the
+deployment's router0 token (`ROUTER0_API_KEY`) and the models `LLM_MODEL` / `LLM_BACKUP_MODEL` (router0 names).
+router0 picks the upstream provider and keeps the cost ledger. There is no other provider (Groq, OpenAI, Gemini and
+OpenRouter were removed, SMA-120) and no per-app provider setting (the old /admin/ "AI provider" form is gone; the
+`ai_provider_settings` table, if present, is no longer read).
+
+The token is created by a person on the router0 dashboard (Keys) and added as a version of
+`chatbot0-router0-api-key` (production) or `chatbot0-staging-router0-api-key` (staging), never printed:
+`gcloud secrets versions add chatbot0-router0-api-key --data-file=-`. The deploy mounts it only once the secret has an
+enabled version; redeploy after adding one. Without a token every LLM call fails as an outage: the visitor gets the
+busy reply and Slack gets one alert an hour.
 
 ## One-time Setup
 
@@ -133,7 +136,7 @@ Run once per GCP project, as a project Owner:
 
 ```bash
 PROJECT_ID=ai-agent-boilerplate0 REGION=us-central1 \
-DEPLOY_SA=github-deployer@ai-agent-boilerplate0.iam.gserviceaccount.com \
+DEPLOY_SA=zer0-deployer@ai-agent-boilerplate0.iam.gserviceaccount.com \
 ./scripts/gcp_setup.sh
 ```
 
@@ -160,7 +163,7 @@ variable of the same name. To gate production deploys behind an approval, add
 
 The database is the Cloud SQL instance `ai-agent-db`, on a private IP only.
 The service reaches it through Direct VPC egress on the `default`
-network/subnet (private ranges only; Groq and Slack go out directly), the same
+network/subnet (private ranges only; router0 and Slack go out directly), the same
 way the project's other Cloud Run services do. `POSTGRES_URL` holds the
 private IP. If the database cannot be reached, the deploy fails at the smoke
 test and no traffic moves.
@@ -257,6 +260,77 @@ gcloud run services update-traffic zero-sales-agent --region us-central1 \
 The next push to the branch deploys normally again and moves traffic to it.
 Or revert the commit and let the workflow deploy the revert.
 
+## Rotating CHATBOT0_SECRET_KEY
+
+`CHATBOT0_SECRET_KEY` encrypts every credential stored in the database:
+
+| Table | Column |
+|---|---|
+| `whatsapp_connections` | `access_token_enc`, `app_secret_enc` |
+| `tenants` | `slack_webhook_enc` |
+
+While `CHATBOT0_SECRET_KEY_PREVIOUS` holds the old key, the app decrypts with the current key or else the old
+one, and always encrypts with the current one. At every start it re-encrypts each value still on the old key
+(`core/key_rotation.py`): values already on the current key are left alone, values neither key opens are left as
+they are and counted. It logs counts only, never a value, one line per column:
+
+```
+[KEYS] tenants.slack_webhook_enc: re-encrypted=3 already-current=0 undecryptable=0
+```
+
+The session cookie is signed with the current key only, so everyone signs in again after the switch.
+
+Secret Manager is per project; do the steps in each project, staging first. Never echo a key: pipe it.
+
+1. **PREVIOUS = the old key.** Copy the current value into a new secret, let the runtime account read it and
+   the deploy account see that it exists (`gcp_setup.sh` is safe to re-run), and deploy. The deploy log says
+   `Mounting CHATBOT0_SECRET_KEY_PREVIOUS`; with both keys equal nothing changes yet. This deploy matters:
+   secrets are mounted as `latest`, so after step 2 every new instance gets the new key, and it must also have
+   the old one. If the deploy warns that it could not check for the secret, `gcp_setup.sh` was not run.
+
+   ```bash
+   gcloud secrets versions access latest --secret CHATBOT0_SECRET_KEY \
+     | gcloud secrets create CHATBOT0_SECRET_KEY_PREVIOUS --data-file=-
+   PROJECT_ID=... DEPLOY_SA=... ./scripts/gcp_setup.sh
+   ```
+
+2. **KEY = the new key.**
+
+   ```bash
+   python -c "import secrets; print(secrets.token_urlsafe(48), end='')" \
+     | gcloud secrets versions add CHATBOT0_SECRET_KEY --data-file=-
+   ```
+
+3. **Deploy.** Re-run *Deploy to Cloud Run* for the branch (staging, then main), so every instance restarts
+   with the new key and the startup pass re-encrypts the stored values.
+
+4. **Check the counts.** Every column should show `undecryptable=0`, and a later start `re-encrypted=0`:
+
+   ```bash
+   gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="zero-sales-agent"
+     AND textPayload:"[KEYS]"' --limit 20 --format 'value(timestamp,textPayload)'
+   ```
+
+   Or run the same pass by hand, with the service's environment: `python scripts/reencrypt_secrets.py` (counts
+   only; exit 1 when a value could not be decrypted). An `undecryptable` value was already unreadable before the
+   rotation (an older key); it has to be entered again on the admin page.
+
+5. **Remove PREVIOUS.** Take it off each service that mounts it first, then delete the secret, so no instance
+   starts with a missing secret. Later deploys no longer mount it:
+
+   ```bash
+   gcloud run services update zero-sales-agent --region us-central1 --remove-secrets CHATBOT0_SECRET_KEY_PREVIOUS
+   gcloud secrets delete CHATBOT0_SECRET_KEY_PREVIOUS
+   ```
+
+   (Staging: `zero-sales-agent-staging`.)
+
+Every revision mounts `CHATBOT0_SECRET_KEY` as `latest`, so a rollback target also starts with the new key and,
+once step 4 shows nothing left on the old key, reads every value. To undo a rotation, rotate back the same way
+(PREVIOUS = the new key, KEY = the old one).
+
+Locally, set both in `.env` and restart the app.
+
 ## Debugging
 
 **Deploy fails**
@@ -281,7 +355,7 @@ docker run --rm -p 8080:8080 \
   -e APP_ENV=local -e DB_NAME=chatdb -e SCHEDULER_ENABLED=false \
   -e DASHBOARD_URL=http://localhost:3001/dashboard \
   -e DATABASE_URL=postgresql://postgres:postgres@host.docker.internal:5432/ \
-  -e GROQ_API_KEY=... zero
+  -e ROUTER0_API_KEY=... zero
 curl localhost:8080/health
 ```
 
@@ -387,26 +461,22 @@ query with nothing else to run on.
 ---
 *Last Updated: Nov 2026*
 
-## Accounts, the first admin and the cutover
+## Accounts and the cutover
 
-Accounts need `CHATBOT0_SECRET_KEY` (it signs the session cookie and encrypts WhatsApp credentials; never
-rotate it, stored tokens become unreadable). Without it sign-in answers 503.
+Accounts need `CHATBOT0_SECRET_KEY` (it signs the session cookie and encrypts stored credentials; change it only
+as in [Rotating CHATBOT0_SECRET_KEY](#rotating-chatbot0_secret_key)). Without it sign-in answers 503.
 
-**First admin (once per environment):** open `<service URL>/login/`, choose "First-time setup", enter
-`CHATBOT0_ADMIN_PASSWORD` (the Secret Manager value), your email and a new password (10+ characters).
-That creates an admin in the smallTech tenant, and only works while no admin exists. Then sign in, open
-`/admin/` and enable the accounts that should be live. New sign-ups stay on a trial (default 20
-conversations) until enabled; Slack's sign-up message tells you when one arrives.
-
-**Invites and resets:** `/admin/` creates one-time links (`/accept/?token=...`) to send by hand. A reset
-signs the user out everywhere.
+**Admins:** there is no first-admin setup and no password. Whoever has the chatbot0 `admin` role in Zer0 is a
+chatbot0 admin on their next "Sign in with Google"; `editor` gets the dashboard. People are added and removed
+in Zer0. On `/admin/`, enable the accounts that should be live; a tenant stays on its trial (default 20
+conversations) until enabled.
 
 **Slack links:** the summary's header links to `DASHBOARD_URL`. Set it to
 `https://chatbot0.smalltech.in/dashboard/` (staging: `<staging URL>/dashboard/`):
 `gh variable set DASHBOARD_URL --env production --body https://chatbot0.smalltech.in/dashboard/`.
 
 **Cutover order (production):**
-1. Create the admin and enable the accounts above; check `/dashboard/` shows your leads.
+1. Sign in with Google (Zer0 admin) and enable the accounts above; check `/dashboard/` shows your leads.
 2. Set `DASHBOARD_URL` as above.
 3. Merge the zer0-frontend-web PR that turns zer0's `/embed.js` into a stub loader and forwards its
    `/dashboard` and `/embed` to chatbot0. Only after production serves `/embed.js` and `/embed/` and the
@@ -415,29 +485,28 @@ signs the user out everywhere.
    endpoints (`/chat-info*`, `/prompts`, `/prompt`, `/domains*`) then need an admin session (401/403);
    `/chat`, `/history`, the webhooks and `/jobs/*` are unaffected. Set it back to `false` to undo.
 
-## Zer0 identity (staff sign-in and MCP identity)
+## Zer0 identity (sign-in and MCP identity)
 
-Off until `CHATBOT0_ZER0_ISSUER` is set; with it unset the deploy and the app behave exactly as before. To turn
-it on for an environment (staging first):
+Zer0 is **required** in every deployed environment: it is the only web sign-in, and every MCP `tools/call` needs
+a valid `X-Zer0-Identity`. The deploy stops early when `CHATBOT0_ZER0_ISSUER` is unset on the GitHub environment,
+it always mounts `CHATBOT0_ZER0_CLIENT_SECRET`, and the app refuses to start (`APP_ENV` production or staging)
+without the issuer, tenant, client id and client secret. Setting up a new environment:
 
 1. In Zer0, register the OIDC client `chatbot0` with the redirect URI `<PUBLIC_BASE_URL>/auth/zer0/callback`
    (production: `https://chatbot0.smalltech.in/auth/zer0/callback`; staging: `<staging URL>/auth/zer0/callback`)
    and give smallTech staff their chatbot0 roles (admin, editor; viewer has no web access).
-2. Store the client secret **before** the variable below, or the deploy fails mounting it:
+2. Store the client secret before the first deploy:
    `printf %s "$SECRET" | gcloud secrets create CHATBOT0_ZER0_CLIENT_SECRET --data-file=-`, then run
-   `scripts/gcp_setup.sh` again (it grants the runtime account `secretAccessor`; it skips the secret until it
-   exists).
-3. Set the GitHub environment variables and re-run the deploy:
-   `gh variable set CHATBOT0_ZER0_ISSUER --env staging --body https://zer0-870371939888.us-central1.run.app`
+   `scripts/gcp_setup.sh` again (it grants the runtime account `secretAccessor`).
+3. Set the GitHub environment variable and deploy:
+   `gh variable set CHATBOT0_ZER0_ISSUER --env staging --body https://zer0.smalltech.in`
    (no trailing slash). Optional: `CHATBOT0_ZER0_TENANT` (default `smalltech`), `CHATBOT0_ZER0_CLIENT_ID`
-   (default `chatbot0`), `CHATBOT0_REQUIRE_IDENTITY` (default `false`; `true` refuses MCP tool calls without a
-   valid `X-Zer0-Identity`), `CHATBOT0_LEGACY_LOGIN` (default `false`; `true` lets smallTech staff use passwords
-   again, break-glass). Set `PUBLIC_BASE_URL` so the redirect URI matches what Zer0 has registered.
-4. Check: `/login/` shows "Sign in with Google (smallTech staff)"; a staff sign-in lands on `/admin/` (Zer0 admin)
-   or `/dashboard/` (editor). Customer accounts still sign in with email + password.
+   (default `chatbot0`). Set `PUBLIC_BASE_URL` so the redirect URI matches what Zer0 has registered.
+4. Check: `/login/` shows only "Sign in with Google"; a sign-in lands on `/admin/` (Zer0 admin) or `/dashboard/`
+   (editor). Zer0's MCP calls carry `X-Zer0-Identity`; a call without it is refused.
 
-Rollback: unset `CHATBOT0_ZER0_ISSUER` and re-run the deploy (staff passwords work again), or set
-`CHATBOT0_LEGACY_LOGIN=true` to keep both.
+There is no fallback to passwords. If Zer0 is down, nobody can sign in until it is back; the public chat widget,
+the WhatsApp webhooks and the scheduler jobs keep working.
 
 ## WhatsApp
 

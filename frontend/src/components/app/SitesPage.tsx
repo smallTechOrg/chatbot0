@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, sites as sitesApi, type PromptKind, type Prompts, type Site } from "@/lib/api";
 import { WIDGET_ORIGIN } from "@/content/site";
-import { buildEmbedScript } from "@/lib/signup";
+import { buildEmbedScript } from "@/lib/embed";
 import { alertError, alertOk, btnPrimary, btnSecondary, card, input, label } from "./classes";
 import ParentPicker from "./ParentPicker";
 import PromptChain from "./PromptChain";

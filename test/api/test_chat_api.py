@@ -139,7 +139,7 @@ class TestHealthReportsThePool:
         assert response.status_code == 200
         body = response.get_json()
         assert body["database"] == "connected"
-        assert "pool_size" in body["pool"]
+        assert "pool" not in body  # public endpoint: no pool internals
 
     def test_an_unreachable_database_is_a_503(self, client):
         outage = psycopg.OperationalError("connection refused")
@@ -148,7 +148,8 @@ class TestHealthReportsThePool:
         assert response.status_code == 503
         body = response.get_json()
         assert body["database"] == "disconnected"
-        assert "connection refused" in body["database_error"]
+        assert "database_error" not in body  # public endpoint: the error goes to the log only
+        assert "connection refused" not in response.get_data(as_text=True)
 
 
 # ---------------------------------------------------------------------------

@@ -1,0 +1,21 @@
+name: CI
+
+# Pull requests run the same checks as a deploy (test.yml). The check is named "test / test".
+
+on:
+  pull_request:
+    branches:
+      - main
+      - staging
+
+# A new push to a pull request cancels its older run.
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml

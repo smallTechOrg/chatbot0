@@ -13,9 +13,6 @@ export interface AnalyticsEventMap {
   api_latency: { endpoint: string; duration_ms: number; status: number; method: string };
 }
 
-/** Sign-up funnel events, sent through stTrack (which adds the site name). */
-export type SiteEvent = "sign_up" | "signup_error" | "embed_code_copy" | "signup_form_start";
-
 interface AnalyticsWindow extends Window {
   gtag?: (command: "event", name: string, params: Record<string, unknown>) => void;
   stTrack?: (name: string, params?: Record<string, unknown>) => void;
@@ -25,11 +22,6 @@ export function track<E extends keyof AnalyticsEventMap>(event: E, params: Analy
   if (typeof window === "undefined") return;
   const w = window as AnalyticsWindow;
   w.gtag?.("event", event, { ...params, event_timestamp: new Date().toISOString() });
-}
-
-export function trackSite(event: SiteEvent, params: Record<string, unknown> = { method: "chatbot0" }): void {
-  if (typeof window === "undefined") return;
-  (window as AnalyticsWindow).stTrack?.(event, params);
 }
 
 /**

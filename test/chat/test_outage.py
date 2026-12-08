@@ -2,8 +2,8 @@
 
 import uuid
 
-import groq
 import httpx
+import openai
 import pytest
 from langchain_core.runnables import RunnableLambda
 
@@ -13,15 +13,15 @@ from core import db_pool, throttle
 from summary import slack
 from whatsapp import service as wa_service
 
-REQUEST = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+REQUEST = httpx.Request("POST", "https://api.router0.smalltech.in/v1/chat/completions")
 
 
-def _rate_limit() -> groq.RateLimitError:
-    return groq.RateLimitError("rate limited", response=httpx.Response(429, request=REQUEST), body=None)
+def _rate_limit() -> openai.RateLimitError:
+    return openai.RateLimitError("rate limited", response=httpx.Response(429, request=REQUEST), body=None)
 
 
-def _server_error() -> groq.InternalServerError:
-    return groq.InternalServerError("boom", response=httpx.Response(503, request=REQUEST), body=None)
+def _server_error() -> openai.InternalServerError:
+    return openai.InternalServerError("boom", response=httpx.Response(503, request=REQUEST), body=None)
 
 
 @pytest.fixture
@@ -78,7 +78,7 @@ def test_a_rate_limit_gives_200_degraded_and_no_ai_message(client, failing_model
     assert read_history(session_id) == [{"type": "human", "content": "What do you sell?"}]
 
 
-@pytest.mark.parametrize("exc", [_server_error(), groq.APITimeoutError(request=REQUEST)])
+@pytest.mark.parametrize("exc", [_server_error(), openai.APITimeoutError(request=REQUEST)])
 def test_5xx_and_timeouts_degrade_too(client, failing_model, alerts, session_id, exc):
     failing_model["exc"] = exc
     res = _post(client, session_id)
@@ -134,7 +134,7 @@ def test_whatsapp_replies_with_the_busy_text(monkeypatch):
     def unavailable(*a):
         raise outage.LLMUnavailable("429")
 
-    monkeypatch.setattr(wa_service, "get_groq_response", unavailable)
+    monkeypatch.setattr(wa_service, "get_bot_response", unavailable)
     conn = {"phone_number_id": "1", "domain_key": "COMMON", "access_token": "t", "id": "c"}
     wa_service.handle_text(conn, "919999999999", "Ann", "hi")
     assert sent == [outage.BUSY_REPLY]

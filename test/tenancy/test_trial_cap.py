@@ -14,7 +14,7 @@ def llm_calls(monkeypatch):
         calls.append(session_id)
         return "llm reply"
 
-    monkeypatch.setattr(chat_api, "get_groq_response", reply)
+    monkeypatch.setattr(chat_api, "get_bot_response", reply)
     return calls
 
 

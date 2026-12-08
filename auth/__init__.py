@@ -1,5 +1,6 @@
-"""Accounts: email + password login, signed-cookie sessions, CSRF, invite and reset tokens.
+"""Accounts: sign-in through Zer0 only, signed-cookie sessions, CSRF.
 
-repository.py owns the SQL, service.py the rules (password length, rate limit, token expiry),
-session.py the Flask session and the request guards. api/auth.py is the HTTP layer.
+zer0.py verifies Zer0's tokens, staff.py maps a Zer0 sign-in to a chatbot0 user, repository.py owns the SQL,
+service.py the rules, session.py the Flask session and the request guards. api/auth.py and api/zer0_login.py are
+the HTTP layer.
 """

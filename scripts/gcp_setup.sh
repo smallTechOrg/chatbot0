@@ -5,11 +5,11 @@
 # Admin) on the project. It is safe to run again: every step skips what exists.
 #
 #   PROJECT_ID=ai-agent-boilerplate0 REGION=us-central1 \
-#   DEPLOY_SA=github-deployer@ai-agent-boilerplate0.iam.gserviceaccount.com \
+#   DEPLOY_SA=zer0-deployer@ai-agent-boilerplate0.iam.gserviceaccount.com \
 #   ./scripts/gcp_setup.sh
 #
-# DEPLOY_SA is the service account whose key is in the GCP_SA_KEY variable of
-# the staging and production GitHub environments. It gets the roles the
+# DEPLOY_SA is the service account the deploy workflow acts as, keyless through
+# Workload Identity Federation (provider chatbot0-github in the infra repo). It gets the roles the
 # workflow needs; nothing else is changed on it.
 set -euo pipefail
 
@@ -19,13 +19,16 @@ DEPLOY_SA="${DEPLOY_SA:?set DEPLOY_SA to the GitHub deploy service account email
 AR_REPOSITORY="zero-sales-agent"
 RUNTIME_SA="zero-sales-agent-run@${PROJECT_ID}.iam.gserviceaccount.com"
 SCHEDULER_SA="zero-scheduler@${PROJECT_ID}.iam.gserviceaccount.com"
-# CHATBOT0_SECRET_KEY encrypts stored WhatsApp tokens and signs the admin
-# login; CHATBOT0_ADMIN_PASSWORD is the /chatbot0/admin/ password.
-# CHATBOT0_ZER0_CLIENT_SECRET is chatbot0's OIDC client secret at Zer0 (staff sign-in). It is optional: the
-# deploy mounts it only when the CHATBOT0_ZER0_ISSUER variable is set, and this script skips it until it exists.
-SECRETS=(GROQ_API_KEY POSTGRES_URL SLACK_WEBHOOK_URL CHATBOT0_SECRET_KEY CHATBOT0_ADMIN_PASSWORD CHATBOT0_MCP_TOKEN
-  CHATBOT0_ZER0_CLIENT_SECRET)
-OPTIONAL_SECRETS=" CHATBOT0_ZER0_CLIENT_SECRET "
+# CHATBOT0_SECRET_KEY encrypts stored WhatsApp tokens and signs the session
+# cookie. CHATBOT0_ZER0_CLIENT_SECRET is chatbot0's OIDC client secret at Zer0 (the only sign-in): every deploy
+# mounts it, so create it before the first deploy. This script skips it until it exists (then run it again).
+# CHATBOT0_SECRET_KEY_PREVIOUS exists only while CHATBOT0_SECRET_KEY is being rotated (DEPLOYMENT.md): run this
+# again after creating it.
+# chatbot0-router0-api-key and chatbot0-staging-router0-api-key hold each deployment's router0 token (every LLM
+# call goes through router0); the deploy mounts one once it has a version.
+SECRETS=(POSTGRES_URL SLACK_WEBHOOK_URL CHATBOT0_SECRET_KEY CHATBOT0_MCP_TOKEN
+  CHATBOT0_ZER0_CLIENT_SECRET CHATBOT0_SECRET_KEY_PREVIOUS chatbot0-router0-api-key chatbot0-staging-router0-api-key)
+OPTIONAL_SECRETS=" CHATBOT0_ZER0_CLIENT_SECRET CHATBOT0_SECRET_KEY_PREVIOUS chatbot0-router0-api-key chatbot0-staging-router0-api-key "
 
 gcloud config set project "$PROJECT_ID" >/dev/null
 
@@ -79,7 +82,9 @@ for secret in "${SECRETS[@]}"; do
 done
 
 echo "== Deploy account (${DEPLOY_SA}) can build, deploy and schedule"
-for role in roles/run.admin roles/artifactregistry.writer roles/cloudscheduler.admin; do
+# secretmanager.viewer is metadata only (never a secret's value): the deploy checks whether
+# CHATBOT0_SECRET_KEY_PREVIOUS exists and whether a router0 token secret has a version.
+for role in roles/run.admin roles/artifactregistry.writer roles/cloudscheduler.admin roles/secretmanager.viewer; do
   gcloud projects add-iam-policy-binding "$PROJECT_ID" \
     --member "serviceAccount:${DEPLOY_SA}" --role "$role" --condition None >/dev/null
 done

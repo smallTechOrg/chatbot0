@@ -55,7 +55,7 @@ def connection():
 def stubs(monkeypatch):
     log = {"sent": [], "llm": [], "alerts": [], "send_result": GraphResult(True, {})}
     monkeypatch.setattr(
-        service, "get_groq_response", lambda *a: log["llm"].append(a) or "## Hello\n**Welcome** to *Acme*"
+        service, "get_bot_response", lambda *a: log["llm"].append(a) or "## Hello\n**Welcome** to *Acme*"
     )
 
     def fake_send(pnid, token, to, body):
@@ -208,7 +208,7 @@ def test_llm_failure_sends_the_apology(client, connection, stubs, monkeypatch):
     def boom(*a):
         raise RuntimeError("llm down")
 
-    monkeypatch.setattr(service, "get_groq_response", boom)
+    monkeypatch.setattr(service, "get_bot_response", boom)
     post(client, connection, payload(connection["phone_number_id"]))
     assert [s[3] for s in stubs["sent"]] == [service.FALLBACK_REPLY]
 

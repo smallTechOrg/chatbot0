@@ -213,8 +213,8 @@ def _get_summary_prompt_template() -> str:
 
 def extract_llm_error_reason(exc: BaseException) -> str:
     """
-    Short name of an LLM failure for Slack: the Groq error code from
-    ``exc.body`` (e.g. rate_limit_exceeded), else the exception text or class name.
+    Short name of an LLM failure for Slack: the error code from the OpenAI-compatible
+    ``exc.body`` router0 sends (e.g. rate_limit_exceeded), else the exception text or class name.
     """
     body = getattr(exc, "body", None)
     error = body.get("error") if isinstance(body, dict) else None

@@ -83,11 +83,18 @@ def _frontend_dir() -> Path:
 FRONTEND_DIR = _frontend_dir()
 
 # ---------------------------------------------------------------------------
-# LLM (Groq)
+# LLM (router0, see core/llm.py)
 # ---------------------------------------------------------------------------
-GROQ_API_KEY = os.environ.get("GROQ_API_KEY")
-GROQ_MODEL_NAME = os.environ.get("GROQ_MODEL_NAME", "openai/gpt-oss-120b")  # default if not set
-GROQ_BACKUP_MODEL_NAME = os.environ.get("GROQ_BACKUP_MODEL_NAME")
+# Every LLM call goes through router0, smallTech's OpenAI-compatible LLM gateway. No other provider is supported.
+ROUTER0_BASE_URL = os.getenv("ROUTER0_BASE_URL", "https://api.router0.smalltech.in/v1").strip().rstrip("/")
+# This deployment's router0 token (Secret Manager chatbot0-router0-api-key / chatbot0-staging-router0-api-key).
+# Unset: every LLM call fails as an outage (the visitor gets the busy reply, Slack gets one alert an hour).
+ROUTER0_API_KEY = os.getenv("ROUTER0_API_KEY", "").strip()
+# Model names as router0 knows them. The backup (optional) answers when the primary fails.
+LLM_MODEL = os.getenv("LLM_MODEL", "").strip() or "claude-haiku-5-5"
+LLM_BACKUP_MODEL = os.getenv("LLM_BACKUP_MODEL", "").strip() or None
+# Seconds to wait for one LLM call.
+LLM_TIMEOUT_SECONDS = float(os.getenv("LLM_TIMEOUT_SECONDS", "60"))
 
 # ---------------------------------------------------------------------------
 # Chat
@@ -112,32 +119,46 @@ CHATBOT0_MCP_TOKEN = os.getenv("CHATBOT0_MCP_TOKEN", "").strip()
 # ---------------------------------------------------------------------------
 # Zer0 identity (auth/zer0.py; the contract is "Zer0 identity contract v1")
 # ---------------------------------------------------------------------------
-# Zer0's public base URL (the token issuer `iss`, no trailing slash). Unset: no Zer0 identity at all; MCP calls
-# work as before on the bearer token alone, and /login/ has only email + password.
+# Zer0 is the only sign-in: staff sign in with Google through Zer0 (/auth/zer0/login), and every MCP tool call
+# needs a valid X-Zer0-Identity header. There is no password login.
+# Zer0's public base URL (the token issuer `iss`, no trailing slash). Unset (allowed only when APP_ENV=local):
+# nobody can sign in and every MCP tool call is refused.
 CHATBOT0_ZER0_ISSUER = os.getenv("CHATBOT0_ZER0_ISSUER", "").strip().rstrip("/")
 # The Zer0 tenant this deployment serves. Tokens for any other tenant are refused.
 CHATBOT0_ZER0_TENANT = os.getenv("CHATBOT0_ZER0_TENANT", "smalltech").strip()
-# chatbot0's OIDC client at Zer0 (client_secret_basic). With the issuer, tenant, id and secret all set, /login/
-# offers "Sign in with Google (smallTech staff)", and Zer0 is the only sign-in for smallTech staff.
+# chatbot0's OIDC client at Zer0 (client_secret_basic). /login/ offers "Sign in with Google" once the issuer,
+# tenant, id and secret are all set.
 CHATBOT0_ZER0_CLIENT_ID = os.getenv("CHATBOT0_ZER0_CLIENT_ID", "chatbot0").strip()
 CHATBOT0_ZER0_CLIENT_SECRET = os.getenv("CHATBOT0_ZER0_CLIENT_SECRET", "").strip()
-# Rollout switch for MCP: true refuses every tool call without a valid X-Zer0-Identity header. False (default):
-# a call without the header works as before (logged as "no identity"); a call with one is always checked.
-CHATBOT0_REQUIRE_IDENTITY = os.getenv("CHATBOT0_REQUIRE_IDENTITY", "false").lower() == "true"
-# Break-glass: while Zer0 sign-in is on, smallTech staff (users of the smallTech tenant) may still sign in with
-# email + password only when this is true. Customer accounts always keep email + password.
-CHATBOT0_LEGACY_LOGIN = os.getenv("CHATBOT0_LEGACY_LOGIN", "false").lower() == "true"
+
+
+def missing_zer0_settings() -> list[str]:
+    """The Zer0 settings that are unset. Sign-in and MCP identity need all of them."""
+    settings = {
+        "CHATBOT0_ZER0_ISSUER": CHATBOT0_ZER0_ISSUER,
+        "CHATBOT0_ZER0_TENANT": CHATBOT0_ZER0_TENANT,
+        "CHATBOT0_ZER0_CLIENT_ID": CHATBOT0_ZER0_CLIENT_ID,
+        "CHATBOT0_ZER0_CLIENT_SECRET": CHATBOT0_ZER0_CLIENT_SECRET,
+    }
+    return [name for name, value in settings.items() if not value]
+
+
+# A deployed chatbot0 (production, staging) does not start without Zer0: it would have no sign-in at all.
+if APP_ENV != "local" and missing_zer0_settings():
+    raise RuntimeError(f"{', '.join(missing_zer0_settings())} not set: Zer0 is the only sign-in (see .env.example)")
 
 # ---------------------------------------------------------------------------
-# Secrets for stored credentials and the admin page
+# Secrets for stored credentials and sessions
 # ---------------------------------------------------------------------------
-# Encrypts the WhatsApp tokens kept in the database and signs the admin login
-# cookie. Changing it makes stored tokens unreadable: they must be entered
-# again. Unset: the admin page and the WhatsApp webhooks are off.
+# Encrypts the credentials kept in the database (WhatsApp tokens, tenant Slack
+# webhooks, the AI provider key) and signs the session cookie. Unset: nobody
+# can sign in and the WhatsApp webhooks are off.
 CHATBOT0_SECRET_KEY = os.getenv("CHATBOT0_SECRET_KEY", "").strip()
-# The one-time setup password: with it, POST /api/auth/bootstrap (the /login/ page's "First-time setup") creates
-# the first admin account, and only while no admin exists. Unset: setup is off.
-CHATBOT0_ADMIN_PASSWORD = os.getenv("CHATBOT0_ADMIN_PASSWORD", "").strip()
+# Only while rotating CHATBOT0_SECRET_KEY: the old key. Stored values still
+# encrypted with it stay readable, and at startup every one is re-encrypted with
+# the new key (core/key_rotation.py). Remove it once that pass reports nothing
+# left on the old key. Sessions are signed with the new key only.
+CHATBOT0_SECRET_KEY_PREVIOUS = os.getenv("CHATBOT0_SECRET_KEY_PREVIOUS", "").strip()
 
 # ---------------------------------------------------------------------------
 # WhatsApp (Cloud API, see whatsapp/)

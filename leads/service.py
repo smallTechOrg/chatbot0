@@ -52,3 +52,12 @@ def update_lead(user: dict[str, Any], session_id: str, data: dict[str, Any]) -> 
         raise LeadError("is_active must be true or false.", 400)
     _authorize(user, session_id)
     repository.update_chat_info(session_id, status, remarks, is_active)
+
+
+def add_note(user: dict[str, Any], session_id: str, note: str) -> None:
+    """Append a note to the remarks of a lead the user may touch (the remarks stay within MAX_REMARKS)."""
+    if not isinstance(note, str) or not note.strip():
+        raise LeadError("The note must not be empty.", 400)
+    _authorize(user, session_id)
+    if not repository.append_remark(session_id, note.strip(), MAX_REMARKS):
+        raise LeadError(f"The lead's remarks would be longer than {MAX_REMARKS} characters with this note.", 409)

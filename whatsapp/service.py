@@ -14,7 +14,7 @@ import logging
 import uuid
 from collections.abc import Iterator
 
-from chat.engine import get_groq_response
+from chat.engine import get_bot_response
 from chat.outage import BUSY_REPLY, LLMUnavailable
 from core.config import agent_type
 from summary.slack import notify_whatsapp_problem
@@ -159,7 +159,7 @@ def handle_text(conn: dict, wa_id: str, name: str | None, text: str) -> None:
         blocked = tenancy.block_reply(domain, session_id)
         if blocked is None:
             repository.ensure_chat_info(session_id, domain, REQUEST_TYPE, f"+{wa_id}", name)
-            reply = get_groq_response(text, session_id, REQUEST_TYPE, domain)
+            reply = get_bot_response(text, session_id, REQUEST_TYPE, domain)
         else:
             reply = blocked  # trial or plan cap used up (WhatsApp is also locked for tenants not enabled)
         bodies = split_message(to_whatsapp(reply)) or [FALLBACK_REPLY]

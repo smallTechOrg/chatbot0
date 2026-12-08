@@ -14,8 +14,12 @@ AUTH = {"Authorization": f"Bearer {TOKEN}"}
 BASE = "https://chat.example"
 
 
+_zer0 = {}
+
+
 @pytest.fixture(autouse=True)
-def _settings(monkeypatch):
+def _settings(monkeypatch, fake_zer0):
+    _zer0["issuer"] = fake_zer0  # every tool call needs an X-Zer0-Identity (test_mcp_identity.py tests that)
     monkeypatch.setattr(config, "CHATBOT0_MCP_TOKEN", TOKEN)
     monkeypatch.setattr(config, "PUBLIC_BASE_URL", "")
     # An old-style value: its path and its secret query string must never show in a link.
@@ -40,7 +44,8 @@ def rpc(client, method, params=None, headers=AUTH, id=1):
 
 
 def call(client, name, arguments=None):
-    res = rpc(client, "tools/call", {"name": name, "arguments": arguments or {}})
+    identity = {**AUTH, "X-Zer0-Identity": _zer0["issuer"].mint(roles=["admin"])}
+    res = rpc(client, "tools/call", {"name": name, "arguments": arguments or {}}, headers=identity)
     assert res.status_code == 200
     return res.get_json()["result"]
 
@@ -99,7 +104,7 @@ def test_ping_unknown_method_and_batches(client):
     assert client.post("/mcp", json=[{"jsonrpc": "2.0", "id": 1, "method": "ping"}], headers=AUTH).status_code == 400
 
 
-def test_tools_list_declares_read_only_tools_with_schemas(client):
+def test_tools_list_declares_tools_with_schemas(client):
     tools = rpc(client, "tools/list").get_json()["result"]["tools"]
     assert {t["name"] for t in tools} == {
         "list_recent_leads",
@@ -108,9 +113,16 @@ def test_tools_list_declares_read_only_tools_with_schemas(client):
         "get_chat_activity",
         "list_prompt_domains",
         "get_domain_prompts",
+        "prepare_sales0_handover",
+        "preview_prompt_change",
+        "set_lead_status",
+        "add_lead_note",
+        "update_prompt",
     }
+    writes = {"set_lead_status", "add_lead_note", "update_prompt"}  # test_mcp_writes.py covers them
     for tool in tools:
-        assert tool["annotations"] == {"readOnlyHint": True}
+        if tool["name"] not in writes:
+            assert tool["annotations"] == {"readOnlyHint": True}
         assert tool["inputSchema"]["type"] == "object"
         assert tool["description"]
         assert "admin link" in tool["description"]

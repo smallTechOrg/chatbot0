@@ -1,4 +1,4 @@
-"""Providers such as Gemini behind an OpenAI-compatible router reject a request
+"""Some upstream models behind router0 (an OpenAI-compatible gateway) reject a request
 with only a system message ("at least one contents field is required"). Every
 single-prompt call must carry a human message."""
 

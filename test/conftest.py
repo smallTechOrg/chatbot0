@@ -34,10 +34,6 @@ def client(app):
 
 import uuid  # noqa: E402
 
-from werkzeug.security import generate_password_hash  # noqa: E402
-
-TEST_PASSWORD = "correct horse battery"
-
 
 class TenantWorld:
     """Builds tenants, domains, users and leads in the local test database, and removes them afterwards."""
@@ -74,11 +70,7 @@ class TenantWorld:
         self.domain_keys.append(key)
 
     def user(self, tenant_id: int, email: str, is_admin: bool = False) -> dict:
-        from auth import repository
-
-        user = repository.create_user(tenant_id, email, generate_password_hash(TEST_PASSWORD), is_admin)
-        assert user is not None
-        return user
+        return make_user(tenant_id, email, is_admin)
 
     def lead(self, domain_key: str, name: str = "Lead", created_at=None) -> str:
         """A chat_info row with one visitor message, so it shows in the lead list. Returns the session id."""
@@ -109,7 +101,6 @@ class TenantWorld:
             cur.execute("DELETE FROM users WHERE tenant_id = ANY(%s)", (self.tenants,))
             cur.execute("DELETE FROM domains WHERE key = ANY(%s)", (self.domain_keys,))
             cur.execute("DELETE FROM tenants WHERE id = ANY(%s)", (self.tenants,))
-            cur.execute("DELETE FROM login_attempts")
 
 
 @pytest.fixture
@@ -121,21 +112,31 @@ def world(app, monkeypatch):
     built.cleanup()
 
 
-def sign_in(client, email: str, password: str = TEST_PASSWORD) -> str:
-    """Sign a test client in; returns its CSRF token."""
-    res = client.post("/api/auth/login", json={"email": email, "password": password})
-    assert res.status_code == 200, res.get_json()
-    return res.get_json()["csrf"]
+def make_user(tenant_id: int, email: str, is_admin: bool = False) -> dict:
+    """A user linked to a (made-up) Zer0 account, as a Zer0 sign-in leaves it."""
+    from auth import repository
+
+    user = repository.create_user(tenant_id, email, is_admin)
+    assert user is not None
+    return repository.set_zer0_staff(user["id"], f"test-{uuid.uuid4().hex}", is_admin)
 
 
-@pytest.fixture(autouse=True)
-def _fresh_ai_settings_cache():
-    """The AI provider setting is cached in the process; no test may see another test's value."""
-    from core import ai_settings
+def sign_in(client, email: str) -> str:
+    """Give a test client the session a Zer0 sign-in would start for this user; returns its CSRF token.
 
-    ai_settings.invalidate()
-    yield
-    ai_settings.invalidate()
+    The Zer0 sign-in itself is tested end to end in test/auth/test_zer0_login.py; here only the session matters.
+    """
+    from auth import repository
+
+    user = repository.find_user_by_email(email.strip().lower())
+    assert user is not None and user["zer0_sub"], f"no Zer0-linked user {email}"
+    csrf = uuid.uuid4().hex
+    with client.session_transaction() as session:
+        session.clear()
+        session["uid"] = user["id"]
+        session["sv"] = user["session_version"]
+        session["csrf"] = csrf
+    return csrf
 
 
 # ---------------------------------------------------------------- a fake Zer0 issuer (identity contract v1)
@@ -311,8 +312,6 @@ def fake_zer0(_fake_zer0_server, monkeypatch):
     monkeypatch.setattr(config, "CHATBOT0_ZER0_TENANT", "smalltech")
     monkeypatch.setattr(config, "CHATBOT0_ZER0_CLIENT_ID", "chatbot0")
     monkeypatch.setattr(config, "CHATBOT0_ZER0_CLIENT_SECRET", FAKE_CLIENT_SECRET)
-    monkeypatch.setattr(config, "CHATBOT0_REQUIRE_IDENTITY", False)
-    monkeypatch.setattr(config, "CHATBOT0_LEGACY_LOGIN", False)
     zer0.reset_cache()
     yield server
     zer0.reset_cache()

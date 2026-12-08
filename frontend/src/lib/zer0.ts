@@ -1,10 +1,10 @@
-// Staff sign-in through Zer0 (api/zer0_login.py): a failed sign-in comes back to /login/?zer0_error=<code>.
+// Sign-in through Zer0 (the only sign-in) (api/zer0_login.py): a failed sign-in comes back to /login/?zer0_error=<code>.
 
 const MESSAGES: Record<string, string> = {
   no_access: "You don't have access to chatbot0 in Zer0. Ask a Zer0 admin.",
   viewer:
     "Your Zer0 role for chatbot0 is viewer. The dashboard shows leads (personal data) and needs editor: ask a Zer0 admin, or ask Zer0 for counts and activity.",
-  customer_account: "This email belongs to a customer account. Sign in with email and password below.",
+  customer_account: "This email belongs to a customer account, not to smallTech. Ask a chatbot0 admin.",
   conflict: "This account is linked to another Zer0 user. Ask a chatbot0 admin.",
   email: "Zer0 did not send a usable email address.",
   expired: "The sign-in took too long or was already used. Please try again.",

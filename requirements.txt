@@ -4,7 +4,6 @@ flask-cors==6.0.1
 flask-smorest==0.47.0
 marshmallow==3.26.1
 langchain==1.0.3
-langchain-groq==1.0.0
 langchain-openai==1.0.2
 openai==2.54.0
 langchain-community==0.4.1
