@@ -156,7 +156,7 @@ describe("header, mode bar and window timer", () => {
   it("shows the bot mode bar and takes over with the button", async () => {
     open();
     vi.mocked(inbox.takeover).mockResolvedValue({
-      conversation: conv({ mode: "human", mode_changed_by_name: "Mina", mode_changed_at: "2026-12-09T10:42:00" }),
+      conversation: conv({ mode: "human", mode_changed_by_name: "Mina", mode_changed_at: todayAt(10, 42) }),
       changed: true,
     });
     await mount();
@@ -169,7 +169,7 @@ describe("header, mode bar and window timer", () => {
   });
 
   it("hands back to the bot from human mode", async () => {
-    open(conv({ mode: "human", mode_changed_by_name: "Asha", mode_changed_at: "2026-12-09T09:05:00" }));
+    open(conv({ mode: "human", mode_changed_by_name: "Asha", mode_changed_at: todayAt(9, 5) }));
     vi.mocked(inbox.handback).mockResolvedValue({ conversation: conv(), changed: true });
     await mount();
     expect(screen.getByText("A person is replying - taken over by Asha, 09:05")).toBeTruthy();
