@@ -354,7 +354,8 @@ send to one number; automation can call the same function later. Templates are r
 numbered text placeholders (no media header, no variable button link) can be sent. The WhatsApp Business Account ID
 (`waba_id`) is found from the token with `GET /debug_token` (`granular_scopes` of `whatsapp_business_management`) when
 a connection is created or checked, and can be entered by hand. APIs: `GET .../<id>/templates`,
-`POST .../<id>/send-template`, `GET .../<id>/outbound`; admins for any connection, enabled tenants for their own.
+`POST .../<id>/send-template`, `GET .../<id>/outbound`; Zer0 admins for any connection, Zer0 editors for the smallTech tenant's own
+(while it is enabled).
 
 ## Test Flask APIs 
 
