@@ -123,6 +123,8 @@ def test_inbox_in_the_browser(page, live_world, inbox_world):
     chat.get_by_role("button", name="Choose a template").click()
     chat.get_by_role("button", name="order_update").click()
     chat.get_by_label("Body value 1").fill("Old Customer")
+    box = chat.get_by_role("button", name="Send template").bounding_box()
+    assert box is not None and box["y"] >= 0 and box["y"] + box["height"] <= page.viewport_size["height"]
     expect(chat.get_by_test_id("template-preview")).to_have_text("Hi Old Customer, your order is ready.")
     chat.get_by_role("button", name="Send template").click()
     bubble = chat.locator('[data-sender="human"]')
@@ -146,6 +148,11 @@ def test_new_chat_in_the_browser(page, live_world):
     dialog.get_by_label("To").fill(f"+{number}")
     dialog.get_by_role("button", name="order_update").click()
     dialog.get_by_label("Body value 1").fill("Maya")
+    # the dialog never outgrows the screen: the send button and the Close button stay inside the viewport
+    height = page.viewport_size["height"]
+    for button in (dialog.get_by_role("button", name="Send template"), dialog.get_by_role("button", name="Close")):
+        box = button.bounding_box()
+        assert box is not None and box["y"] >= 0 and box["y"] + box["height"] <= height
     expect(dialog.get_by_test_id("template-preview")).to_have_text("Hi Maya, your order is ready.")
     dialog.get_by_role("button", name="Send template").click()
 
