@@ -9,4 +9,4 @@
 | Images and files | [media.md](media.md) | 3 |
 
 Design: [../architecture.md](../architecture.md), [../agent.md](../agent.md), [../data.md](../data.md),
-[../api.md](../api.md), [../ui.md](../ui.md). Plan: [../roadmap.md](../roadmap.md).
+[../api.md](../api.md), [../ui.md](../ui.md).
