@@ -168,3 +168,13 @@ Branch `feature/human-takeover-20261209`, PR #130 (draft). Spec: `spec/`. Phase 
 ### Phase 1 audit fixes (2026-12-09)
 
 Classifier: `max_retries=0` and the reply waits at most `HANDOFF_TIMEOUT_SECONDS` for it (executor shut down without waiting). Person-request alert is skipped when a person took over in between. A failing `mark_sent` no longer stops the rest of a split reply. Backfill: lead-overwritten 10-digit mobiles match through the connection's country code (unambiguous only); a new conversation imports its own legacy history at creation; the recompute only moves forward. Out-of-range `before`/`since`/cursor values are 400. Spec "Backfill" updated.
+
+## Human takeover, phase 2 (templates in the inbox and new chats, 2026-12-09)
+
+Branch `feature/human-takeover-p2-20261209` (from main after PR #130), PR #131 (draft).
+
+- **Where the recording lives.** `whatsapp/outreach.send_template` records every template send in the inbox itself (sender `human` with a user, `system` without), so the PR #119 test panel also shows up there. The inbox write is after the Graph call and never raises; its ids come back as `message_id`/`conversation_id` (None when the write failed).
+- **Validate before taking over.** `outreach.check_template_request` runs every refusal that needs no Meta call (recipient, template, status, values) first. A bad request therefore never takes a chat over and never leaves an empty new chat behind.
+- **Meta errors in plain words.** One table, `SEND_HINTS` in `whatsapp/input.py`, read when a message is shown (so a code that arrives later in a status webhook is explained too): 131049 (marketing limit), 131047 (window), 131026 (not reachable), 131051, 132000/132001/132005/132007/132012/132015/132016. The picker also warns on MARKETING templates before sending.
+- **Deviations from the spec:** new event value `chat_started` for the "started this chat" line (added to `spec/data.md`); the `{"chatbot0_sender": "template"}` marker on the bot-history message was not added (the existing history write is unchanged); the New chat "From" list comes from `GET /api/whatsapp/connections` filtered on `waba_id`, because `/api/inbox/filters` does not expose it.
+- **Known gap:** the inbox row is written after the Graph call, so a `delivered` webhook arriving within milliseconds could be ignored.

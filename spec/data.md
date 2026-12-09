@@ -79,7 +79,7 @@ WHERE connection_id = %s`. Both in the same transaction as their existing statem
 | sender_name | TEXT NULL | Snapshot at write time: `users.display_name`, else `users.email`. |
 | kind | TEXT NOT NULL | `text`, `template`, `image`, `document`, `audio`, `video`, `sticker`, `location`, `contacts`, `unsupported`, `event`. |
 | body | TEXT NULL | Text, rendered template text, media caption, or the event line ("Asha took over"). |
-| event | TEXT NULL | `takeover`, `handback`, `person_requested` (only on `direction = 'event'`). |
+| event | TEXT NULL | `takeover`, `handback`, `person_requested`, `chat_started` (phase 2: "<name> started this chat") (only on `direction = 'event'`). |
 | template_name | TEXT NULL | Phase 2. |
 | template_language | TEXT NULL | Phase 2. |
 | wa_message_id | TEXT NULL | Meta's `wamid`. |
