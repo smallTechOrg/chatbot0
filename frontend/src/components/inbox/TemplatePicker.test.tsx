@@ -52,6 +52,17 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("TemplatePicker", () => {
+  it("caps its height, scrolls the middle and keeps the actions outside the scroll area", async () => {
+    mount();
+    fireEvent.click(await screen.findByRole("button", { name: /order_update/ }));
+    const form = screen.getByRole("form", { name: "Choose a template" });
+    expect(form.className).toContain("max-h-[70dvh]");
+    const scroll = screen.getByTestId("template-scroll");
+    expect(scroll.className).toContain("overflow-y-auto");
+    expect(scroll.contains(screen.getByTestId("template-preview"))).toBe(true);
+    expect(scroll.contains(screen.getByRole("button", { name: "Send template" }))).toBe(false);
+  });
+
   it("lists sendable templates first and greys out the others with their problem", async () => {
     mount();
     const buttons = await screen.findAllByRole("button", { name: /\(en,/ });

@@ -67,9 +67,9 @@ export default function NewChatDialog({
         role="dialog"
         aria-modal="true"
         aria-label="New chat"
-        className="max-h-full w-full overflow-y-auto rounded-t-2xl bg-readme p-4 shadow-xl md:max-w-xl md:rounded-2xl"
+        className="flex max-h-[100dvh] w-full flex-col rounded-t-2xl bg-readme p-4 shadow-xl md:max-h-[90dvh] md:max-w-xl md:rounded-2xl"
       >
-        <div className="mb-3 flex items-center">
+        <div className="mb-3 flex shrink-0 items-center">
           <h2 className="flex-1 text-lg font-bold">New chat</h2>
           <button type="button" className={btnSecondary} onClick={onClose}>
             Close
@@ -92,8 +92,8 @@ export default function NewChatDialog({
           </p>
         )}
         {connections && connections.length > 0 && (
-          <div className="space-y-3">
-            <div>
+          <div className="flex min-h-0 flex-1 flex-col gap-3">
+            <div className="shrink-0">
               <label className={labelClass} htmlFor={`${uid}-from`}>
                 From
               </label>
@@ -106,7 +106,7 @@ export default function NewChatDialog({
                 ))}
               </select>
             </div>
-            <div>
+            <div className="shrink-0">
               <label className={labelClass} htmlFor={`${uid}-to`}>
                 To
               </label>
@@ -129,6 +129,7 @@ export default function NewChatDialog({
             {from ? (
               <TemplatePicker<StartResult>
                 connectionId={from}
+                className="min-h-0 flex-1"
                 canSubmit={digits !== null}
                 submit={(template) => inbox.startChat({ ...template, connection_id: from, to: digits ?? "" })}
                 onSent={(result) => onOpened(result.conversation)}
@@ -138,7 +139,7 @@ export default function NewChatDialog({
               <p className="text-sm text-muted">Choose the number to write from, then pick a template.</p>
             )}
             {refused && (
-              <div className="flex items-center gap-2">
+              <div className="flex shrink-0 items-center gap-2">
                 <p className="flex-1 text-sm text-muted">The chat was created, but WhatsApp did not deliver this message.</p>
                 <button type="button" className={btnPrimary} onClick={() => onOpened(refused.conversation)}>
                   Open chat
