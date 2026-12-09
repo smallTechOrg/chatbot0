@@ -1,9 +1,11 @@
 "use client";
 // The reply box: typing in bot mode takes over; Enter sends on desktop; a closed window shows a panel instead.
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { btnPrimary, btnSecondary } from "@/components/app/classes";
 import type { ConversationMode, InboxConversation, InboxMessage, InboxTemplateInput } from "@/lib/api";
+import AttachButton from "./AttachButton";
 import { isDesktop } from "./format";
+import { fileProblem, fileSize, isImageFile, MAX_CAPTION } from "./media";
 import TemplatePicker from "./TemplatePicker";
 
 const MAX_HEIGHT_PX = 144; // 6 lines
@@ -17,6 +19,7 @@ export default function Composer({
   onTyping,
   onSend,
   onSendTemplate,
+  onSendMedia,
 }: {
   mode: ConversationMode;
   windowOpen: boolean;
@@ -29,11 +32,46 @@ export default function Composer({
   onSend: (text: string) => Promise<boolean>;
   /** Sends a template into this chat. A Meta refusal resolves with message.status "failed". */
   onSendTemplate: (input: InboxTemplateInput) => Promise<{ message: InboxMessage; conversation: InboxConversation }>;
+  /** Sends an image or document with an optional caption. Resolves false when it failed, so the file stays attached. */
+  onSendMedia: (file: File, caption: string) => Promise<boolean>;
 }) {
   const [picking, setPicking] = useState(false);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
+  const [file, setFile] = useState<File | null>(null);
+  const [caption, setCaption] = useState("");
+  const [pickError, setPickError] = useState<string | null>(null);
+  const [preview, setPreview] = useState<string | null>(null);
+
+  // A thumbnail of a chosen picture (not available in every browser or test environment).
+  useEffect(() => {
+    if (!file || !isImageFile(file.name) || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
+      setPreview(null);
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    setPreview(url);
+    return () => URL.revokeObjectURL?.(url);
+  }, [file]);
+
+  const pick = (chosen: File) => {
+    const problem = fileProblem(chosen);
+    setPickError(problem);
+    setFile(problem ? null : chosen);
+    setCaption("");
+  };
+
+  const submitFile = async () => {
+    if (!file || sending) return;
+    setSending(true);
+    const ok = await onSendMedia(file, caption.trim());
+    if (ok) {
+      setFile(null);
+      setCaption("");
+    }
+    setSending(false);
+  };
 
   useLayoutEffect(() => {
     const el = box.current;
@@ -64,39 +102,78 @@ export default function Composer({
           {notice}
         </p>
       )}
+      {pickError && windowOpen && (
+        <p role="alert" className="mb-2 text-sm font-medium text-bad">
+          {pickError}
+        </p>
+      )}
       {windowOpen ? (
-        <div className="flex items-end gap-2">
-          <button
-            type="button"
-            disabled
-            title="Images and files - coming soon"
-            aria-label="Images and files - coming soon"
-            className="grid h-10 w-10 shrink-0 place-items-center rounded-md border border-line text-muted disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            <span aria-hidden="true">📎</span>
-          </button>
-          <textarea
-            ref={box}
-            rows={1}
-            value={text}
-            aria-label="Write a reply"
-            placeholder="Write a reply"
-            className="max-h-36 min-h-10 flex-1 resize-none rounded-md border border-line bg-surface px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-ink"
-            onChange={(event) => {
-              setText(event.target.value);
-              if (mode === "bot" && event.target.value.length > 0) onTyping();
-            }}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && isDesktop()) {
-                event.preventDefault();
-                void submit();
-              }
-            }}
-          />
-          <button type="button" className={btnPrimary} disabled={sending || text.trim() === ""} onClick={() => void submit()}>
-            Send
-          </button>
-        </div>
+        file ? (
+          <div className="space-y-2" data-testid="attachment-preview">
+            <div className="flex items-center gap-3 rounded-md border border-line bg-surface p-2">
+              {preview ? (
+                // eslint-disable-next-line @next/next/no-img-element -- a local preview of the chosen file
+                <img src={preview} alt="" className="h-12 w-12 rounded object-cover" />
+              ) : (
+                <span aria-hidden="true" className="grid h-12 w-12 place-items-center rounded bg-line/60 text-xl">
+                  {isImageFile(file.name) ? "🖼" : "📄"}
+                </span>
+              )}
+              <div className="min-w-0 flex-1 text-sm">
+                <p className="truncate font-semibold">{file.name}</p>
+                <p className="text-xs text-muted">{fileSize(file.size)}</p>
+              </div>
+              <button type="button" className={btnSecondary} disabled={sending} onClick={() => setFile(null)}>
+                Remove
+              </button>
+            </div>
+            <div className="flex items-end gap-2">
+              <input
+                type="text"
+                value={caption}
+                maxLength={MAX_CAPTION}
+                aria-label="Caption (optional)"
+                placeholder="Add a caption (optional)"
+                className="min-h-10 flex-1 rounded-md border border-line bg-surface px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-ink"
+                onChange={(event) => setCaption(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.nativeEvent.isComposing && isDesktop()) {
+                    event.preventDefault();
+                    void submitFile();
+                  }
+                }}
+              />
+              <button type="button" className={btnPrimary} disabled={sending} onClick={() => void submitFile()}>
+                {sending ? "Sending…" : "Send file"}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-end gap-2">
+            <AttachButton onPick={pick} />
+            <textarea
+              ref={box}
+              rows={1}
+              value={text}
+              aria-label="Write a reply"
+              placeholder="Write a reply"
+              className="max-h-36 min-h-10 flex-1 resize-none rounded-md border border-line bg-surface px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-ink"
+              onChange={(event) => {
+                setText(event.target.value);
+                if (mode === "bot" && event.target.value.length > 0) onTyping();
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && isDesktop()) {
+                  event.preventDefault();
+                  void submit();
+                }
+              }}
+            />
+            <button type="button" className={btnPrimary} disabled={sending || text.trim() === ""} onClick={() => void submit()}>
+              Send
+            </button>
+          </div>
+        )
       ) : (
         <div className="rounded-md border border-line bg-surface p-3 text-sm">
           <p>The 24-hour reply window is closed. WhatsApp only allows an approved template now.</p>

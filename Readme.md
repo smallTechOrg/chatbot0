@@ -379,6 +379,8 @@ search by name or the last digits of a number; filter by WhatsApp number and sit
 | `POST /api/inbox/conversations/<id>/messages` | `{"text"}`: send a text as a person (201) |
 | `POST /api/inbox/conversations/<id>/template` | `{"template", "language", "body_params", "header_params"}`: send an approved template as a person, in or outside the 24-hour window; takes the chat over (201) |
 | `POST /api/inbox/conversations` | `{"connection_id", "to", "template", "language", "body_params", "header_params"}`: start a chat with a template (201), or send into the existing chat with that number (200) |
+| `POST /api/inbox/conversations/<id>/media` | multipart `file` + optional `caption`: send an image or document as a person (201) |
+| `GET /api/inbox/media/<message id>` | the file of a message, streamed (signed in, same tenant rule as the chat; 404 otherwise) |
 | `GET /api/inbox/filters` | the numbers and sites for the filter boxes |
 
 **Settings** (`core/config.py`, all optional):
@@ -409,9 +411,7 @@ search by name or the last digits of a number; filter by WhatsApp number and sit
   reply box is replaced by a "window closed" panel, and the API answers 409 to a text send.
 - **Past chats.** At every start `inbox/backfill.py` imports the WhatsApp chats and bot history that existed before the
   inbox (idempotent, bounded). Those bot messages have no delivery status line.
-- **Stubbed until later phases** (visible but disabled, each labelled): **New chat** and **Choose a template** in the
-  window-closed panel (coming next), and the paper clip and `[Photo]`-style chips for media (coming soon: images and
-  files).
+- **Nothing is stubbed any more:** New chat, templates, and images and files (below) are all real.
 
 **Templates (phase 2).** When the 24-hour window is closed the composer offers the template picker; **New chat**
 (top of the list) starts a chat with a number by template, in human mode. Sends from the WhatsApp page's "Send a
@@ -422,7 +422,32 @@ written to you in the last 24 hours, or with a Utility template." Also explained
 reachable on WhatsApp), 131051 and the 132000-series (template value problems). Live test:
 `test/live/test_template_journey.py`.
 
-Code: `inbox/` (schema, repository, service, handoff, alerts, backfill), `api/inbox.py`, and the page in
+**Images and files (phase 3).** What a customer sends (photo, voice note, video, document, sticker) is saved in our
+own private storage and shown in the thread: images inline (tap for full size), voice notes and videos in a player,
+documents as a chip with a download link. Staff attach an image or document (paper clip) with an optional caption;
+sending takes the chat over like a text. Files are stored under
+`media/<tenant id or 0>/<chat id>/<message id>/<safe file name>` and are reachable only through
+`GET /api/inbox/media/<message id>` (signed in, same tenant rule as the chat, `nosniff`, images inline only for
+JPEG/PNG/GIF/WebP, everything else as a download; no public or signed URLs).
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MEDIA_BUCKET` | unset | private Cloud Storage bucket (`deploy.yml` sets it per environment; the infra repository creates it). Unset: the local folder |
+| `MEDIA_LOCAL_DIR` | `.media` | local folder for development and tests (git-ignored) |
+| `MEDIA_MAX_BYTES` | 100 MiB | largest customer file kept; larger shows "File too large to keep" |
+| `MEDIA_UPLOAD_MAX_BYTES` | 16 MiB | largest file staff can send (images: 5 MiB, Meta's limit) |
+
+- **Sendable files:** `.jpg`/`.jpeg`/`.png` as images; `.pdf`, `.txt`, `.doc`/`.docx`, `.xls`/`.xlsx`, `.ppt`/`.pptx` as
+  documents. The type comes from the file name and is checked against the file's own first bytes; anything else is
+  a 400 "This file type can't be sent on WhatsApp.", and over the limit a 413, both before anything is sent.
+- **Failures never touch text chat.** A customer file that could not be saved (Meta or storage trouble) shows
+  "Couldn't save this file"; opening it fetches it from Meta once more. A send of a file whose storage fails answers
+  502 and nothing goes to the customer.
+- **Memory.** Files move in 1 MiB chunks; an upload (max 16 MiB) is spooled by the web framework and streamed on to
+  storage and to Meta, never read whole into memory. A download or view occupies one gunicorn thread meanwhile.
+- **Local dev:** with `MEDIA_BUCKET` unset, files are written to `.media/`. Live test: `test/live/test_media_journey.py`.
+
+Code: `inbox/` (schema, repository, service, handoff, alerts, backfill, media_store, media, media_rules), `api/inbox.py`, and the page in
 `frontend/src/components/inbox/`.
 
 ### Live end-to-end tests

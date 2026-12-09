@@ -4,6 +4,7 @@ a real socket, a signed-webhook helper and a signed-in session cookie. Only the 
 here can reach the real Graph API or Slack, because the fakes are wired in before anything is sent.
 """
 
+import base64
 import hashlib
 import hmac
 import json
@@ -12,7 +13,7 @@ import time
 import uuid
 
 import requests
-from flask import Flask, jsonify, request
+from flask import Flask, Response, jsonify, request
 from werkzeug.serving import make_server
 
 from core import config, db_pool
@@ -41,6 +42,14 @@ class _Server:
 
 WABA_ID = "1100220033"
 # The one approved template the fake Graph lists (GET /{waba_id}/message_templates).
+# Fixed file contents the fake Graph serves and accepts (phase 3).
+# A real 16x16 JPEG (browsers decode it) padded with a comment segment to about 48 KiB.
+_TINY_JPEG = base64.b64decode(
+    "/9j/4AAQSkZJRgABAQAASABIAAD/4QBMRXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAAEKADAAQAAAABAAAAEAAAAAD/7QA4UGhvdG9zaG9wIDMuMAA4QklNBAQAAAAAAAA4QklNBCUAAAAAABDUHYzZjwCyBOmACZjs+EJ+/8AAEQgAEAAQAwEiAAIRAQMRAf/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/EAB8BAAMBAQEBAQEBAQEAAAAAAAABAgMEBQYHCAkKC//EALURAAIBAgQEAwQHBQQEAAECdwABAgMRBAUhMQYSQVEHYXETIjKBCBRCkaGxwQkjM1LwFWJy0QoWJDThJfEXGBkaJicoKSo1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoKDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uLj5OXm5+jp6vLz9PX29/j5+v/bAEMAAgICAgICAwICAwUDAwMFBgUFBQUGCAYGBgYGCAoICAgICAgKCgoKCgoKCgwMDAwMDA4ODg4ODw8PDw8PDw8PD//bAEMBAgICBAQEBwQEBxALCQsQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEP/dAAQAAf/aAAwDAQACEQMRAD8A+e6KKK/Gz/Sw/9k="
+)
+FAKE_JPEG = _TINY_JPEG[:2] + b"\xff\xfe" + (48002).to_bytes(2, "big") + b"c" * 48000 + _TINY_JPEG[2:]
+FAKE_PDF = b"%PDF-1.4\n" + b"live-test-pdf " * 1500
+FAKE_OGG = b"OggS" + b"voice" * 2000
 FAKE_TEMPLATES = [
     {
         "name": "order_update",
@@ -59,6 +68,13 @@ class FakeGraph:
         self.sent: list[dict] = []  # {"phone_number_id", "to", "body", "token"}: text messages
         self.templates_sent: list[dict] = []  # {"phone_number_id", "to", "name", "language", "components", "wamid"}
         self.template_list_calls = 0
+        self.media_files: dict[str, tuple[str, bytes]] = {}  # media id -> (mime type, bytes) the customer "sent"
+        self.media_downloads: list[str] = []  # media ids downloaded (file requests)
+        self.fail_media_download = False  # answer 404 to file requests (the lookup still works)
+        self.uploads: list[dict] = []  # {"phone_number_id", "filename", "type", "bytes", "id", "token"}
+        self.media_sent: list[
+            dict
+        ] = []  # {"phone_number_id", "to", "type", "media_id", "caption", "filename", "wamid"}
         self.error: dict | None = None  # {"status": 400, "code": 131047, "message": "..."}: answered to every send
         self._count = 0
         self._lock = threading.Lock()
@@ -87,6 +103,22 @@ class FakeGraph:
                         }
                     )
                     return jsonify({"messaging_product": "whatsapp", "messages": [{"id": wamid}]})
+                if payload.get("type") in ("image", "document", "audio", "video"):
+                    kind = payload["type"]
+                    body = payload.get(kind) or {}
+                    self.media_sent.append(
+                        {
+                            "phone_number_id": phone_number_id,
+                            "to": payload.get("to"),
+                            "type": kind,
+                            "media_id": body.get("id"),
+                            "caption": body.get("caption"),
+                            "filename": body.get("filename"),
+                            "token": request.headers.get("Authorization", "").removeprefix("Bearer "),
+                            "wamid": wamid,
+                        }
+                    )
+                    return jsonify({"messaging_product": "whatsapp", "messages": [{"id": wamid}]})
                 self.sent.append(
                     {
                         "phone_number_id": phone_number_id,
@@ -97,6 +129,51 @@ class FakeGraph:
                     }
                 )
             return jsonify({"messaging_product": "whatsapp", "messages": [{"id": wamid}]})
+
+        @app.post("/<version>/<phone_number_id>/media")
+        def upload_media(version, phone_number_id):
+            file = request.files.get("file")
+            if file is None or request.form.get("messaging_product") != "whatsapp":
+                return jsonify({"error": {"message": "(#100) Param file must be a file", "code": 100}}), 400
+            with self._lock:
+                media_id = f"up-{len(self.uploads) + 1}"
+                self.uploads.append(
+                    {
+                        "phone_number_id": phone_number_id,
+                        "filename": file.filename,
+                        "type": request.form.get("type"),
+                        "bytes": file.read(),
+                        "id": media_id,
+                        "token": request.headers.get("Authorization", "").removeprefix("Bearer "),
+                    }
+                )
+            return jsonify({"id": media_id})
+
+        @app.get("/<version>/<media_id>")
+        def media_info(version, media_id):
+            if media_id not in self.media_files:
+                return jsonify({"error": {"message": "Unsupported get request", "code": 100}}), 400
+            mime, data = self.media_files[media_id]
+            return jsonify(
+                {
+                    "id": media_id,
+                    "url": f"{self.server.url}/media-files/{media_id}",
+                    "mime_type": mime,
+                    "file_size": len(data),
+                    "messaging_product": "whatsapp",
+                }
+            )
+
+        @app.get("/media-files/<media_id>")
+        def media_file(media_id):
+            if request.headers.get("Authorization", "") != f"Bearer {ACCESS_TOKEN}":
+                return jsonify({"error": {"message": "bad token", "code": 190}}), 401
+            with self._lock:
+                self.media_downloads.append(media_id)
+            if self.fail_media_download or media_id not in self.media_files:
+                return jsonify({"error": {"message": "gone", "code": 100}}), 404
+            mime, data = self.media_files[media_id]
+            return Response(data, mimetype=mime)
 
         @app.get("/<version>/<waba_id>/message_templates")
         def message_templates(version, waba_id):
@@ -287,6 +364,46 @@ class LiveWorld:
         )
         return wamid
 
+    def customer_sends_media(
+        self,
+        wa_id: str,
+        kind: str,
+        media_id: str,
+        mime: str,
+        data: bytes,
+        filename: str | None = None,
+        caption: str | None = None,
+    ) -> str:
+        """A signed webhook delivery of one customer file (the fake Graph serves *data* under *media_id*)."""
+        self.graph.media_files[media_id] = (mime, data)
+        wamid = f"wamid.cust-{uuid.uuid4().hex}"
+        self.wamids.append(wamid)
+        body = {"id": media_id, "mime_type": mime}
+        if filename:
+            body["filename"] = filename
+        if caption:
+            body["caption"] = caption
+        self.post_webhook(
+            {
+                "object": "whatsapp_business_account",
+                "entry": [
+                    {
+                        "changes": [
+                            {
+                                "field": "messages",
+                                "value": {
+                                    "metadata": {"phone_number_id": self.connection["phone_number_id"]},
+                                    "contacts": [{"wa_id": wa_id, "profile": {"name": "Live Customer"}}],
+                                    "messages": [{"from": wa_id, "id": wamid, "type": kind, kind: body}],
+                                },
+                            }
+                        ]
+                    }
+                ],
+            }
+        )
+        return wamid
+
     def status(self, wamid: str, status: str) -> None:
         """A signed delivery-status webhook (sent, delivered, read) for one of our messages."""
         self.post_webhook(
@@ -318,22 +435,23 @@ class LiveWorld:
         assert row, "the webhook did not create the conversation"
         return row[0]
 
-    def session_cookie(self) -> tuple[str, str]:
-        """(cookie value, csrf token) of a signed-in session for the admin, minted like Flask's own login cookie."""
+    def session_cookie(self, user: dict | None = None) -> tuple[str, str]:
+        """(cookie value, csrf token) of a signed-in session (the admin by default), minted like the login cookie."""
+        user = user or self.admin
         csrf = uuid.uuid4().hex
         serializer = self.app.session_interface.get_signing_serializer(self.app)
-        value = serializer.dumps({"uid": self.admin["id"], "sv": self.admin["session_version"], "csrf": csrf})
+        value = serializer.dumps({"uid": user["id"], "sv": user["session_version"], "csrf": csrf})
         return value, csrf
 
-    def api(self) -> "StaffApi":
-        return StaffApi(self)
+    def api(self, user: dict | None = None) -> "StaffApi":
+        return StaffApi(self, user)
 
 
 class StaffApi:
     """HTTP calls to /api/inbox as the signed-in admin, against the live server."""
 
-    def __init__(self, live: LiveWorld):
-        value, self.csrf = live.session_cookie()
+    def __init__(self, live: LiveWorld, user: dict | None = None):
+        value, self.csrf = live.session_cookie(user)
         self.base = live.server.url
         self.http = requests.Session()
         self.http.cookies.set("session", value, domain="127.0.0.1")
@@ -349,3 +467,14 @@ class StaffApi:
         resp = self.get(f"/conversations/{conversation_id}")
         assert resp.status_code == 200, resp.text
         return resp.json()
+
+    def post_file(
+        self, conversation_id: int, filename: str, data: bytes, caption: str | None = None
+    ) -> requests.Response:
+        """Upload a file to send (multipart), like the composer's attach button."""
+        return self.http.post(
+            f"{self.base}/api/inbox/conversations/{conversation_id}/media",
+            files={"file": (filename, data)},
+            data={"caption": caption} if caption else None,
+            timeout=120,
+        )

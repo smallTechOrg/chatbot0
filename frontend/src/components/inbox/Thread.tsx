@@ -6,6 +6,7 @@ import { ApiError, inbox, type InboxConversation, type InboxMessage, type InboxT
 import { displayName, mergeById, windowState } from "@/lib/inbox";
 import { btnSecondary } from "@/components/app/classes";
 import Composer from "./Composer";
+import { isImageFile } from "./media";
 import EventLine from "./EventLine";
 import { dayLabel, sameDayKey } from "./format";
 import MessageBubble from "./MessageBubble";
@@ -207,6 +208,47 @@ export default function Thread({
     }
   };
 
+  const sendMedia = async (file: File, caption: string): Promise<boolean> => {
+    setActionError(null);
+    const stamp = new Date().toISOString();
+    const temp: InboxMessage = {
+      id: -(++localId.current),
+      conversation_id: conversationId,
+      direction: "out",
+      sender: "human",
+      sender_user_id: me.id,
+      sender_name: me.display_name,
+      kind: isImageFile(file.name) ? "image" : "document",
+      body: caption || null,
+      event: null,
+      template_name: null,
+      status: "pending",
+      error: null,
+      error_code: null,
+      hint: null,
+      media: { url: "", mime: file.type, filename: file.name, size: file.size, status: "pending" },
+      created_at: stamp,
+      updated_at: stamp,
+    };
+    setLocal((current) => [...current, temp]);
+    stick.current = true;
+    try {
+      const result = await inbox.sendMedia(conversationId, file, caption);
+      setMessages((current) => mergeById(current, [result.message]));
+      apply(result.conversation);
+      return true;
+    } catch (e) {
+      setActionError(errorText(e, "Couldn't send the file."));
+      if (e instanceof ApiError && e.code === "window_closed") {
+        setClosedAt({ inbound: conversation?.last_inbound_at ?? null });
+        return true;
+      }
+      return false;
+    } finally {
+      setLocal((current) => current.filter((m) => m.id !== temp.id));
+    }
+  };
+
   const sendTemplate = async (input: InboxTemplateInput) => {
     const result = await inbox.sendTemplate(conversationId, input);
     stick.current = true;
@@ -300,6 +342,7 @@ export default function Thread({
         onTyping={() => void takeover("typing")}
         onSend={send}
         onSendTemplate={sendTemplate}
+        onSendMedia={sendMedia}
       />
     </div>
   );

@@ -1,6 +1,7 @@
 // One message: customer on the left (white), bot and people on the right (grey / green) with a label and a delivery line.
 import type { InboxMessage } from "@/lib/api";
 import DeliveryStatus from "./DeliveryStatus";
+import MediaView from "./MediaView";
 import { clockTime } from "./format";
 
 const MEDIA_LABEL: Record<string, string> = {
@@ -38,13 +39,17 @@ export default function MessageBubble({
       <div className="max-w-[80%]">
         <div className={`rounded-2xl px-3 py-2 text-sm shadow-sm ${tone}`}>
           {label && <p className="mb-0.5 text-[11px] font-semibold text-muted">{label}</p>}
-          {mediaLabel && (
-            <p className="mb-1 rounded-md bg-line/60 px-2 py-1 text-xs font-semibold">
-              {mediaLabel}
-              {FILE_KINDS.has(message.kind) && (
-                <span className="block font-normal text-muted">Files arrive in a later update</span>
-              )}
-            </p>
+          {message.media ? (
+            <div className="mb-1">
+              <MediaView kind={message.kind} media={message.media} />
+            </div>
+          ) : (
+            mediaLabel && (
+              <p className="mb-1 rounded-md bg-line/60 px-2 py-1 text-xs font-semibold">
+                {mediaLabel}
+                {FILE_KINDS.has(message.kind) && <span className="block font-normal text-muted">File not available</span>}
+              </p>
+            )
           )}
           {message.body && <p className="whitespace-pre-wrap break-words">{message.body}</p>}
           <p className="mt-1 text-right text-[10px] text-muted">{clockTime(message.created_at)}</p>

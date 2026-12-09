@@ -86,6 +86,8 @@ are `whatsapp.outreach.OutreachError` messages and statuses (400/404/409/502). A
 | `POST /conversations/<id>/media` | `multipart/form-data`: `file` (required), `caption` (optional, max 1024) | **201** `{"message": Message, "conversation": Conversation}` |
 | `GET /media/<message_id>` | – | The file bytes, streamed. `Content-Type` = stored mime; `Content-Disposition: inline` for `image/*`, `audio/*`, `video/*`, else `attachment; filename="<name>"`; `Cache-Control: private, max-age=3600`; `X-Content-Type-Options: nosniff`. 404 when not visible; 502 code `media_unavailable` when Meta and storage both fail |
 
+`GET /media/<message_id>` also answers a single `Range: bytes=a-b` request with 206 (and 416 when outside the file), and sends `Accept-Ranges: bytes` and `Content-Security-Policy: sandbox; default-src 'none'`; inline display is limited to JPEG, PNG, GIF, WebP, audio and video (SVG and everything else are downloads). `open_stream(key, offset=0, length=None)` takes the byte range.
+
 Upload rules: max `MEDIA_UPLOAD_MAX_BYTES`; images `image/jpeg`, `image/png` (max 5 MiB, Meta's limit) are sent
 as `image`; `application/pdf`, `text/plain`, `application/msword`, `application/vnd.openxmlformats-officedocument.*`,
 `application/vnd.ms-excel`, `application/vnd.ms-powerpoint` are sent as `document`; anything else 400 `"This file

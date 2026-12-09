@@ -21,6 +21,7 @@ vi.mock("@/lib/api", async () => {
       handback: vi.fn(),
       send: vi.fn(),
       sendTemplate: vi.fn(),
+      sendMedia: vi.fn(),
     },
     whatsapp: { templates: vi.fn() },
   };
@@ -104,17 +105,54 @@ describe("messages", () => {
     expect(screen.getByText("old")).toBeTruthy();
   });
 
-  it("shows customer media as a labelled chip with the later-update note", async () => {
+  it("renders stored files: image inline, voice note and video players, document chip", async () => {
+    const media = (over: object) => ({ url: "/api/inbox/media/1", mime: "x/y", filename: null, size: null, status: "stored", ...over });
     open(conv(), [
-      msg({ id: 1, kind: "image", body: null }),
-      msg({ id: 2, kind: "audio", body: null }),
-      msg({ id: 3, kind: "document", body: null }),
+      msg({ id: 1, kind: "image", body: "My receipt", media: media({ url: "/api/inbox/media/1", filename: "image.jpg" }) }),
+      msg({ id: 2, kind: "audio", body: null, media: media({ url: "/api/inbox/media/2", filename: "audio.ogg" }) }),
+      msg({ id: 3, kind: "document", body: null, media: media({ url: "/api/inbox/media/3", filename: "Order 12.pdf", size: 48213 }) }),
+      msg({ id: 4, kind: "video", body: null, media: media({ url: "/api/inbox/media/4", filename: "video.mp4" }) }),
     ]);
     await mount();
+    const img = screen.getByAltText("image.jpg") as HTMLImageElement;
+    expect(img.getAttribute("src")).toBe("/api/inbox/media/1");
+    expect(screen.getByRole("link", { name: "Open image.jpg full size" }).getAttribute("target")).toBe("_blank");
+    expect(screen.getByText("My receipt")).toBeTruthy();
+    expect(document.querySelector("audio")?.getAttribute("src")).toBe("/api/inbox/media/2");
+    expect(document.querySelector("video")?.getAttribute("src")).toBe("/api/inbox/media/4");
+    const doc = screen.getByRole("link", { name: /Order 12\.pdf/ });
+    expect(doc.getAttribute("href")).toBe("/api/inbox/media/3");
+    expect(doc.hasAttribute("download")).toBe(true);
+    expect(screen.getByText("47 KB")).toBeTruthy();
+  });
+
+  it("says in words when a file could not be kept", async () => {
+    const media = (status: string) => ({ url: "/api/inbox/media/9", mime: "image/jpeg", filename: "a.jpg", size: null, status });
+    open(conv(), [
+      msg({ id: 1, kind: "image", body: null, media: media("failed") }),
+      msg({ id: 2, kind: "video", body: null, media: media("too_large") }),
+      msg({ id: 3, kind: "image", body: null, media: media("pending") }),
+    ]);
+    await mount();
+    expect(screen.getByText("Couldn't save this file")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Try again" }).getAttribute("href")).toBe("/api/inbox/media/9");
+    expect(screen.getByText("File too large to keep")).toBeTruthy();
+    expect(screen.getByText("Loading photo…")).toBeTruthy();
+  });
+
+  it("falls back to the failure line when an image does not load", async () => {
+    open(conv(), [msg({ id: 1, kind: "image", body: null, media: { url: "/api/inbox/media/1", mime: "image/jpeg", filename: "a.jpg", size: 1, status: "stored" } })]);
+    await mount();
+    fireEvent.error(screen.getByAltText("a.jpg"));
+    expect(screen.getByText("Couldn't save this file")).toBeTruthy();
+  });
+
+  it("keeps a plain label for customer media from before files were kept", async () => {
+    open(conv(), [msg({ id: 1, kind: "image", body: null }), msg({ id: 2, kind: "location", body: null })]);
+    await mount();
     expect(screen.getByText("[Photo]")).toBeTruthy();
-    expect(screen.getByText("[Voice message]")).toBeTruthy();
-    expect(screen.getByText("[Document]")).toBeTruthy();
-    expect(screen.getAllByText("Files arrive in a later update")).toHaveLength(3);
+    expect(screen.getByText("File not available")).toBeTruthy();
+    expect(screen.getByText("[Location]")).toBeTruthy();
   });
 
   it("loads earlier messages and merges them above", async () => {
@@ -380,9 +418,68 @@ describe("composer", () => {
     expect(screen.getAllByText("Meta did not deliver this marketing message.").length).toBeGreaterThan(0);
   });
 
-  it("labels the paper clip as a disabled stub", async () => {
-    open();
-    await mount();
-    expect((screen.getByRole("button", { name: "Images and files - coming soon" }) as HTMLButtonElement).disabled).toBe(true);
+  describe("attaching a file", () => {
+    const attach = (file: File) => fireEvent.change(screen.getByTestId("attach-input"), { target: { files: [file] } });
+    const pdf = (size = 2048, name = "Invoice.pdf") => {
+      const f = new File(["x"], name, { type: "application/pdf" });
+      Object.defineProperty(f, "size", { value: size });
+      return f;
+    };
+
+    it("offers an enabled attach button", async () => {
+      open();
+      await mount();
+      expect((screen.getByRole("button", { name: "Attach an image or file" }) as HTMLButtonElement).disabled).toBe(false);
+      expect(screen.queryByText(/coming soon/)).toBeNull();
+    });
+
+    it("previews the file, sends it with the caption and clears the preview", async () => {
+      open();
+      vi.mocked(inbox.sendMedia).mockResolvedValue({
+        message: msg({ id: 50, direction: "out", sender: "human", kind: "document", body: "Here you go", status: "accepted",
+          media: { url: "/api/inbox/media/50", mime: "application/pdf", filename: "Invoice.pdf", size: 2048, status: "stored" } }),
+        conversation: conv({ mode: "human" }),
+      });
+      await mount();
+      const file = pdf();
+      attach(file);
+      expect(screen.getByText("Invoice.pdf")).toBeTruthy();
+      expect(screen.getByText("2 KB")).toBeTruthy();
+      fireEvent.change(screen.getByLabelText("Caption (optional)"), { target: { value: "Here you go" } });
+      fireEvent.click(screen.getByRole("button", { name: "Send file" }));
+      await waitFor(() => expect(inbox.sendMedia).toHaveBeenCalledWith(1, file, "Here you go"));
+      await screen.findByText("Here you go");
+      await waitFor(() => expect(screen.queryByTestId("attachment-preview")).toBeNull());
+      expect(screen.getByPlaceholderText("Write a reply")).toBeTruthy();
+    });
+
+    it("refuses a .zip and a file over 16 MB before anything is sent", async () => {
+      open();
+      await mount();
+      attach(new File(["x"], "archive.zip"));
+      expect(screen.getByRole("alert").textContent).toBe("This file type can't be sent on WhatsApp.");
+      expect(screen.queryByTestId("attachment-preview")).toBeNull();
+      attach(pdf(20 * 1024 * 1024, "big.pdf"));
+      expect(screen.getByRole("alert").textContent).toBe("That file is too large. The limit is 16 MB.");
+      expect(inbox.sendMedia).not.toHaveBeenCalled();
+    });
+
+    it("keeps the file attached and shows the error when the server refuses", async () => {
+      open();
+      vi.mocked(inbox.sendMedia).mockRejectedValue(new ApiError(502, "Couldn't save the file, so nothing was sent. Try again in a moment.", "storage_unavailable"));
+      await mount();
+      attach(pdf());
+      fireEvent.click(screen.getByRole("button", { name: "Send file" }));
+      await screen.findByText(/nothing was sent/);
+      expect(screen.getByTestId("attachment-preview")).toBeTruthy();
+    });
+
+    it("can remove the attachment", async () => {
+      open();
+      await mount();
+      attach(pdf());
+      fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+      expect(screen.queryByTestId("attachment-preview")).toBeNull();
+    });
   });
 });
