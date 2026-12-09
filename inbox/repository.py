@@ -377,6 +377,136 @@ def _mark_conversation_failed(cur, message_id: int, conversation_id: int) -> Non
 
 
 @with_connection
+def get_or_create_conversation(conn, connection: dict, wa_id: str, mode: str, user: dict | None) -> tuple[dict, bool]:
+    """
+    The one conversation of (business number, customer), created when missing. Returns (conversation row as
+    `get_conversation` reads it, created). Never a second row for the same pair (the unique key decides a race).
+
+    A new chat starts in `mode`. A chat a person starts (`mode == "human"` with a `user`) is a takeover from the
+    first moment: `mode_version` 1, who/when, the event line "<name> started this chat" (event `chat_started`) and
+    the person as participant. An existing conversation is returned untouched (mode, preview and window included).
+    `connection` has the keys id, phone_number_id and domain_key.
+    """
+    from whatsapp.service import session_id_for  # lazy: whatsapp.service imports this module
+
+    if mode not in ("bot", "human"):
+        raise ValueError(f"unknown mode {mode!r}")
+    session_id = session_id_for(connection["phone_number_id"], wa_id)
+    started_by_person = mode == "human" and user is not None
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute("SELECT tenant_id FROM domains WHERE key = %s ORDER BY id LIMIT 1", (connection["domain_key"],))
+        owner = cur.fetchone()
+        cur.execute(
+            """
+            INSERT INTO wa_conversations (session_id, connection_id, phone_number_id, wa_id, tenant_id, domain_key,
+                                          mode, mode_version, mode_changed_at, mode_changed_by, live_since)
+            VALUES (%(session)s, %(connection)s, %(pnid)s, %(wa_id)s, %(tenant)s, %(domain)s, %(mode)s,
+                    %(version)s, CASE WHEN %(person)s THEN clock_timestamp() END, %(by)s, clock_timestamp())
+            ON CONFLICT DO NOTHING
+            RETURNING id
+            """,
+            {
+                "session": session_id,
+                "connection": connection["id"],
+                "pnid": connection["phone_number_id"],
+                "wa_id": wa_id,
+                "tenant": owner["tenant_id"] if owner else None,
+                "domain": connection["domain_key"],
+                "mode": mode,
+                "version": 1 if started_by_person else 0,
+                "person": started_by_person,
+                "by": user["id"] if started_by_person else None,
+            },
+        )
+        row = cur.fetchone()
+        created = row is not None
+        if created:
+            conversation_id = row["id"]
+            with conn.cursor() as plain:  # the shared import reads its result by position
+                import_session_history(plain, conversation_id)
+            if started_by_person:
+                name = _user_name(user) or "Someone"
+                _insert_message(
+                    cur, conversation_id, "event", "system", "event", f"{name} started this chat", None,
+                    user=user, event="chat_started",
+                )  # fmt: skip
+                _touch_participant(cur, conversation_id, user)
+        else:
+            cur.execute(
+                "SELECT id FROM wa_conversations WHERE phone_number_id = %s AND wa_id = %s",
+                (connection["phone_number_id"], wa_id),
+            )
+            conversation_id = cur.fetchone()["id"]
+        cur.execute(_conversation_select() + "WHERE c.id = %s", (conversation_id,))
+        return cur.fetchone(), created
+
+
+@with_connection
+def record_template(
+    conn,
+    conversation_id: int,
+    sender: dict | None,
+    text: str,
+    template_name: str,
+    language: str,
+    ok: bool,
+    wa_message_id: str | None,
+    error: str | None,
+    error_code: int | None,
+) -> int:
+    """
+    Record a template send that already went to Meta: an `out` message of kind `template` (sender `human` with the
+    user, or `system` without), status `accepted` + wamid, or `failed` + error and code. Moves the latest-message
+    fields like a text send. It never touches `last_inbound_at` (a template does not reopen the 24-hour window) or
+    the mode. A human send also clears `handoff_requested_at` and makes the person a participant.
+    """
+    with conn.cursor(row_factory=dict_row) as cur:
+        _lock(cur, conversation_id)
+        message_id, inserted = _insert_message(
+            cur,
+            conversation_id,
+            "out",
+            "human" if sender else "system",
+            "template",
+            text,
+            "accepted" if ok else "failed",
+            user=sender,
+            wa_message_id=wa_message_id if ok else None,
+            template_name=template_name,
+            template_language=language,
+        )
+        if not ok:
+            cur.execute(
+                "UPDATE wa_messages SET error = %s, error_code = %s WHERE id = %s",
+                ((error or None) and error[:ERROR_CHARS], error_code, message_id),
+            )
+        if not inserted:  # the same wamid was recorded before: nothing new to move
+            return message_id
+        if sender:
+            _touch_participant(cur, conversation_id, sender)
+        cur.execute(
+            f"""
+            UPDATE wa_conversations SET
+                handoff_requested_at = CASE WHEN %(human)s THEN NULL ELSE handoff_requested_at END,
+                last_message_at = clock_timestamp(), last_message_preview = %(preview)s,
+                last_message_sender = %(who)s, last_message_sender_name = %(name)s, last_outbound_failed = %(failed)s,
+                needs_reply = {_needs_reply("%(who)s", handoff="CASE WHEN %(human)s THEN NULL ELSE handoff_requested_at END")},
+                live_since = COALESCE(live_since, clock_timestamp()), updated_at = clock_timestamp()
+            WHERE id = %(id)s
+            """,  # noqa: E501
+            {
+                "human": sender is not None,
+                "preview": _preview("template", text),
+                "who": "human" if sender else "system",
+                "name": _user_name(sender) if sender else None,
+                "failed": not ok,
+                "id": conversation_id,
+            },
+        )
+        return message_id
+
+
+@with_connection
 def mark_sent(
     conn, message_id: int, ok: bool, wa_message_id: str | None, error: str | None, error_code: int | None
 ) -> None:

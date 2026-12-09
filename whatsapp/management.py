@@ -206,7 +206,13 @@ def send_template(user: dict[str, Any], connection_id: str, data: dict[str, Any]
     if not result["ok"]:
         if result.get("code") in TOKEN_ERROR_CODES:
             repository.mark_error(connection_id, result["error"], needs_attention=True)
-        return {"ok": False, "error": result["error"], "hint": SEND_HINTS.get(result.get("code"), "")}
+        return {
+            "ok": False,
+            "error": result["error"],
+            "hint": SEND_HINTS.get(result.get("code"), ""),
+            "message_id": result.get("message_id"),
+            "conversation_id": result.get("conversation_id"),
+        }
     return result
 
 
