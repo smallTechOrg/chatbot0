@@ -181,6 +181,15 @@ WHATSAPP_GRAPH_BASE_URL = os.getenv("WHATSAPP_GRAPH_BASE_URL", "https://graph.fa
 # there: the scheme and host of DASHBOARD_URL.
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/")
 
+# Images and files (inbox/media_store.py). MEDIA_BUCKET names a private Cloud Storage bucket (deploy.yml sets it per
+# environment; the bucket comes from the infra repository). Unset: files go to MEDIA_LOCAL_DIR (dev and tests).
+MEDIA_BUCKET = os.getenv("MEDIA_BUCKET", "").strip()
+MEDIA_LOCAL_DIR = os.getenv("MEDIA_LOCAL_DIR", ".media").strip() or ".media"
+# Largest file kept from a customer (Meta's document limit, 100 MiB) and largest upload from staff (16 MiB, under
+# Cloud Run's 32 MiB request limit).
+MEDIA_MAX_BYTES = int(os.getenv("MEDIA_MAX_BYTES", str(100 * 1024 * 1024)))
+MEDIA_UPLOAD_MAX_BYTES = int(os.getenv("MEDIA_UPLOAD_MAX_BYTES", str(16 * 1024 * 1024)))
+
 # ---------------------------------------------------------------------------
 # Slack (periodic summary)
 # ---------------------------------------------------------------------------

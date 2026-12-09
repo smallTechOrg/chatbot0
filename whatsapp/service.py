@@ -64,11 +64,34 @@ def _message_text(msg: dict) -> str | None:
     return None
 
 
+# Message types that carry a file Meta keeps for us to download.
+_FILE_TYPES = {"image", "audio", "video", "document", "sticker"}
+
+
+def _media_of(msg: dict) -> dict | None:
+    """{media_id, mime, filename, caption} of an image/audio/video/document/sticker message, else None."""
+    kind = "audio" if msg.get("type") == "voice" else msg.get("type")
+    body = msg.get(msg.get("type") or "") if kind in _FILE_TYPES else None
+    if not isinstance(body, dict) or not body.get("id"):
+        return None
+
+    def text(key: str, limit: int) -> str | None:
+        value = body.get(key)
+        return value.strip()[:limit] or None if isinstance(value, str) else None
+
+    return {
+        "media_id": str(body["id"])[:200],
+        "mime": text("mime_type", 100),
+        "filename": text("filename", 255),
+        "caption": text("caption", 1024),
+    }
+
+
 def iter_events(payload: dict) -> Iterator[dict]:
     """
     Yield one event per message or delivery status in a webhook payload:
       {"kind": "text", phone_number_id, wa_id, name, message_id, text}
-      {"kind": "media", phone_number_id, wa_id, message_id, type}
+      {"kind": "media", phone_number_id, wa_id, message_id, type, media}   (media: see _media_of, or None)
       {"kind": "failed_status", phone_number_id, error}
       {"kind": "status", phone_number_id, message_id, status, error, code}   (sent, delivered, read or failed)
     """
@@ -103,7 +126,8 @@ def iter_events(payload: dict) -> Iterator[dict]:
                         "phone_number_id": pnid,
                         "wa_id": wa_id,
                         "message_id": mid,
-                        "type": msg.get("type"),
+                        "type": "audio" if msg.get("type") == "voice" else msg.get("type"),
+                        "media": _media_of(msg),
                     }
             for status in value.get("statuses") or []:
                 err = (status.get("errors") or [{}])[0]
@@ -151,7 +175,7 @@ def handle_payload(connection: dict, payload: dict) -> None:
                 logger.info(f"[WHATSAPP] message {event['message_id']} already handled; ignoring the redelivery")
                 continue
             if event["kind"] == "media":
-                handle_media(conn, event["wa_id"], event["message_id"], event["type"])
+                handle_media(conn, event["wa_id"], event["message_id"], event["type"], event.get("media"))
             else:
                 handle_text(conn, event["wa_id"], event["name"], event["text"], event["message_id"])
         except Exception:
@@ -205,23 +229,57 @@ def _conversation(inbound: inbox_repo.Inbound, wa_id: str, name: str | None) -> 
     return {"id": inbound.conversation_id, "domain_key": inbound.domain_key, "wa_id": wa_id, "contact_name": name}
 
 
-def _record(conn: dict, wa_id: str, name: str | None, wamid: str, kind: str, body: str | None):
+def _record(
+    conn: dict, wa_id: str, name: str | None, wamid: str, kind: str, body: str | None, media: dict | None = None
+):
     """Record the customer message in the inbox thread. None when it was already recorded (a redelivery)."""
     started = time.monotonic()
-    inbound = inbox_repo.record_inbound(conn, wa_id, name, wamid, kind, body)
+    inbound = inbox_repo.record_inbound(conn, wa_id, name, wamid, kind, body, media)
     _log_inbox("record_inbound", inbound, "recorded" if inbound.created else "duplicate", started)
     return inbound if inbound.created else None
 
 
-def handle_media(conn: dict, wa_id: str, wamid: str, kind: str) -> None:
-    """A message that is not text: recorded in the thread; the bot answers with the fixed text-only notice."""
-    inbound = _record(conn, wa_id, None, wamid, kind, None)
+def handle_media(conn: dict, wa_id: str, wamid: str, kind: str, media: dict | None = None) -> None:
+    """
+    A message that is not text: recorded in the thread (file messages with `media_status = pending` and the caption
+    as body), the file is downloaded into private storage right away, and then the bot answers with the fixed
+    text-only notice (a person who has the chat is only alerted). Saving never blocks the answer: any failure is a
+    media status.
+    """
+    record = (
+        {"media_id": media["media_id"], "mime": media["mime"], "filename": media["filename"], "status": "pending"}
+        if media
+        else None
+    )
+    inbound = _record(conn, wa_id, None, wamid, kind, media["caption"] if media else None, record)
     if inbound is None:
         return
+    if media:
+        _save_media(conn, inbound, kind, media)
     if inbound.mode == "human":
         alerts.customer_waiting(_conversation(inbound, wa_id, None), f"[{kind}]")
         return
     _send_through_gate(conn, inbound, wa_id, [TEXT_ONLY_REPLY])
+
+
+def _save_media(conn: dict, inbound: inbox_repo.Inbound, kind: str, media: dict) -> None:
+    from inbox import media as inbox_media
+
+    try:
+        inbox_media.fetch_and_store(
+            conn,
+            {
+                "id": inbound.message_id,
+                "conversation_id": inbound.conversation_id,
+                "kind": kind,
+                "media_id": media["media_id"],
+                "media_mime": media["mime"],
+                "media_filename": media["filename"],
+            },
+            inbound.tenant_id,
+        )
+    except Exception:  # fetch_and_store does not raise; this keeps the reply safe whatever happens
+        logger.exception("[WHATSAPP] saving a customer file failed")
 
 
 def handle_text(conn: dict, wa_id: str, name: str | None, text: str, wamid: str) -> None:

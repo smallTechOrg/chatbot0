@@ -81,10 +81,13 @@ def _user_name(user: dict) -> str | None:
     return user.get("display_name") or user.get("email")
 
 
-def _preview(kind: str, body: str | None) -> str | None:
+def _preview(kind: str, body: str | None, filename: str | None = None) -> str | None:
+    """`[Photo] caption`, `[Document] name.pdf` (a document's file name stands for a missing caption)."""
     text = (body or "").strip()
     label = _MEDIA_LABELS.get(kind)
     if label:
+        if kind == "document" and filename and not text:
+            text = filename
         text = f"{label} {text}".strip()
     return text[:PREVIEW_CHARS] or None
 
@@ -119,13 +122,19 @@ def _insert_message(
     wa_message_id: str | None = None,
     template_name: str | None = None,
     template_language: str | None = None,
+    media: dict | None = None,
 ) -> tuple[int, bool]:
-    """Insert a thread row. Returns (id, inserted); inserted is False when the wamid was already recorded."""
+    """
+    Insert a thread row. Returns (id, inserted); inserted is False when the wamid was already recorded.
+    `media` (phase 3): keys media_id, mime, filename, status.
+    """
+    media = media or {}
     cur.execute(
         """
         INSERT INTO wa_messages (conversation_id, direction, sender, sender_user_id, sender_name, kind, body, event,
-                                 template_name, template_language, wa_message_id, status)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                                 template_name, template_language, wa_message_id, status,
+                                 media_id, media_mime, media_filename, media_status)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         ON CONFLICT (wa_message_id) WHERE wa_message_id IS NOT NULL DO NOTHING
         RETURNING id
         """,
@@ -142,6 +151,10 @@ def _insert_message(
             template_language,
             wa_message_id,
             status,
+            media.get("media_id"),
+            media.get("mime"),
+            media.get("filename"),
+            media.get("status"),
         ),
     )
     row = cur.fetchone()
@@ -187,14 +200,22 @@ def _switch_mode(cur, locked: dict, mode: str, user: dict) -> None:
 
 @with_connection
 def record_inbound(
-    conn, connection: dict, wa_id: str, profile_name: str | None, wa_message_id: str, kind: str, body: str | None
+    conn,
+    connection: dict,
+    wa_id: str,
+    profile_name: str | None,
+    wa_message_id: str,
+    kind: str,
+    body: str | None,
+    media: dict | None = None,
 ) -> Inbound:
     """
     Record one customer message (both modes). One transaction: find or create the conversation (locked), insert the
     `in` message with status `received`, move the conversation's latest-message fields and `needs_reply`, and read
     the mode under the same lock. A redelivery of the same wamid changes nothing and returns `created=False`.
 
-    `connection` is the whatsapp_connections row (keys id, phone_number_id, domain_key).
+    `connection` is the whatsapp_connections row (keys id, phone_number_id, domain_key). `media` (a media message):
+    media_id, mime, filename, status (`pending`: the download has not happened yet); `body` is then its caption.
     """
     from whatsapp.service import session_id_for  # lazy: whatsapp.service imports this module
 
@@ -226,7 +247,7 @@ def record_inbound(
             with conn.cursor() as plain:  # the shared import reads its result by position
                 import_session_history(plain, conversation_id)
         message_id, inserted = _insert_message(
-            cur, conversation_id, "in", "customer", kind, body, "received", wa_message_id=wa_message_id
+            cur, conversation_id, "in", "customer", kind, body, "received", wa_message_id=wa_message_id, media=media
         )
         if inserted:
             cur.execute(
@@ -246,7 +267,7 @@ def record_inbound(
                     "domain": connection["domain_key"],
                     "tenant": tenant_id,
                     "name": (profile_name or "").strip() or None,
-                    "preview": _preview(kind, body),
+                    "preview": _preview(kind, body, (media or {}).get("filename")),
                     "id": conversation_id,
                 },
             )
@@ -319,14 +340,16 @@ def claim_human_message(
     conversation_id: int,
     user: dict,
     kind: str,
-    body: str,
+    body: str | None,
     template_name: str | None = None,
     template_language: str | None = None,
+    media: dict | None = None,
 ) -> tuple[int, bool]:
     """
     A person's send, claimed before it goes to Meta. One transaction: lock, take over first when the chat is in
     bot mode (event line, `mode_version + 1`), insert the `out`/`human` message as `pending`, record the person as
-    a participant, clear `handoff_requested_at`. Returns (message id, took_over).
+    a participant, clear `handoff_requested_at`. Returns (message id, took_over). `media`: see _insert_message (a
+    file send).
     """
     with conn.cursor(row_factory=dict_row) as cur:
         locked = _lock(cur, conversation_id)
@@ -344,6 +367,7 @@ def claim_human_message(
             user=user,
             template_name=template_name,
             template_language=template_language,
+            media=media,
         )
         _touch_participant(cur, conversation_id, user)
         cur.execute(
@@ -356,7 +380,11 @@ def claim_human_message(
                 live_since = COALESCE(live_since, clock_timestamp()), updated_at = clock_timestamp()
             WHERE id = %(id)s
             """,
-            {"preview": _preview(kind, body), "name": _user_name(user), "id": conversation_id},
+            {
+                "preview": _preview(kind, body, (media or {}).get("filename")),
+                "name": _user_name(user),
+                "id": conversation_id,
+            },
         )
         return message_id, took_over
 
@@ -544,6 +572,35 @@ def mark_sent(
             )
         else:
             _mark_conversation_failed(cur, message_id, row["conversation_id"])
+
+
+@with_connection
+def set_media(
+    conn,
+    message_id: int,
+    media_id: str | None,
+    mime: str | None,
+    filename: str | None,
+    size: int | None,
+    object_key: str | None,
+    status: str,
+) -> bool:
+    """
+    The outcome of saving (or fetching again) a message's file: status `stored`, `failed`, `too_large` (or `pending`).
+    A value of None leaves the column as it is. Bumps `updated_at` so open threads pick the change up.
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE wa_messages SET
+                media_id = COALESCE(%s, media_id), media_mime = COALESCE(%s, media_mime),
+                media_filename = COALESCE(%s, media_filename), media_size = COALESCE(%s, media_size),
+                media_object = COALESCE(%s, media_object), media_status = %s, updated_at = clock_timestamp()
+            WHERE id = %s
+            """,
+            (media_id, mime, filename, size, object_key, status, message_id),
+        )
+        return cur.rowcount == 1
 
 
 @with_connection

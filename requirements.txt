@@ -23,3 +23,5 @@ google-auth==2.62.1
 cryptography==50.0.2
 # Verifies the RS256 tokens Zer0 signs (auth/zer0.py); uses cryptography for RSA.
 PyJWT==2.10.1
+# Private storage of inbox images and files (inbox/media_store.py, when MEDIA_BUCKET is set).
+google-cloud-storage==3.18.0

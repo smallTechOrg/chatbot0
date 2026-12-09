@@ -14,14 +14,17 @@ import binascii
 import json
 import logging
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from cryptography.fernet import InvalidToken
 
+from core import config
 from core.errors import ServiceError
-from inbox import repository
+from inbox import media as inbox_media
+from inbox import media_rules, media_store, repository
 from tenancy import repository as tenants
 from whatsapp import client
 from whatsapp import repository as whatsapp_repository
@@ -188,6 +191,19 @@ def conversation_json(row: dict) -> dict:
     }
 
 
+def media_json(row: dict) -> dict | None:
+    """The file of a message (api.md "Message.media"); the URL is the authenticated endpoint, never a storage link."""
+    if not row.get("media_status"):
+        return None
+    return {
+        "url": f"/api/inbox/media/{row['id']}",
+        "mime": row.get("media_mime"),
+        "filename": row.get("media_filename"),
+        "size": row.get("media_size"),
+        "status": row["media_status"],
+    }
+
+
 def message_json(row: dict) -> dict:
     return {
         "id": row["id"],
@@ -204,7 +220,7 @@ def message_json(row: dict) -> dict:
         "error": row["error"],
         "error_code": row["error_code"],
         "hint": SEND_HINTS.get(row["error_code"]) if row["error_code"] is not None else None,
-        "media": None,
+        "media": media_json(row),
         "created_at": _iso(row["created_at"]),
         "updated_at": _iso(row["updated_at"]),
     }
@@ -534,3 +550,217 @@ def start_chat(user: dict, data: Mapping[str, Any]) -> tuple[dict, bool]:
         conversation, created = repository.get_or_create_conversation(connection, to, "human", user)
     payload = _send_template_into(user, conversation, connection, data, started, "start_chat", validated=created)
     return {"conversation": payload["conversation"], "message": payload["message"]}, created
+
+
+# -- images and files (phase 3) --------------------------------------------------------------------------------
+
+MEDIA_FAILED_TEXT = "Couldn't save the file, so nothing was sent."
+
+
+def _read_chunks(stream, size: int = media_store.CHUNK) -> Iterator[bytes]:
+    while chunk := stream.read(size):
+        yield chunk
+
+
+def _media_error(upload_error: media_rules.Rejected) -> InboxError:
+    return InboxError(upload_error.message, upload_error.status)
+
+
+def send_media(user: dict, conversation_id: int, filename: str | None, stream, caption: Any) -> dict:
+    """
+    Send an image or document as a person. Order: validate (type, size, caption; nothing recorded or sent on a
+    refusal), claim the message (takes over like any human send), keep our private copy, upload to Meta, send.
+    `stream` is a seekable file object (the upload, already limited by the API layer); it is never read into memory
+    whole. A storage failure answers 502 with the message marked failed and nothing sent.
+    """
+    started = time.monotonic()
+    _require_active(user)
+    conversation = _visible(user, conversation_id)
+    try:
+        upload = media_rules.check_upload(filename, stream)
+        text = media_rules.clean_caption(caption)
+    except media_rules.Rejected as exc:
+        _log_write("send_media", conversation, user, f"rejected_{exc.status}", started)
+        raise _media_error(exc) from exc
+    if not _window_open(conversation):
+        _log_write("send_media", conversation, user, "window_closed", started)
+        raise InboxError("The 24-hour window is closed. Only an approved template can be sent.", 409, "window_closed")
+    try:
+        connection = _credentials(conversation)
+    except InboxError:
+        _log_write("send_media", conversation, user, "no_connection", started)
+        raise
+    name = media_store.display_name(upload.filename) or "file"  # shown and sent as typed; the storage key is sanitized
+    try:
+        message_id, _ = repository.claim_human_message(
+            conversation_id,
+            user,
+            upload.kind,
+            text,
+            media={"mime": upload.mime, "filename": name, "status": "pending"},
+        )
+    except repository.ConversationNotFound as exc:
+        raise _no_chat() from exc
+
+    key = media_store.make_key(conversation["tenant_id"], conversation_id, message_id, name)
+    try:
+        size = media_store.put_stream(key, _read_chunks(stream), upload.mime, config.MEDIA_UPLOAD_MAX_BYTES)
+    except (media_store.StorageUnavailable, media_store.TooLarge) as exc:
+        logger.warning("[MEDIA] message=%s upload not stored: %s", message_id, type(exc).__name__)
+        repository.set_media(message_id, None, upload.mime, name, None, None, "failed")
+        repository.mark_sent(message_id, False, None, MEDIA_FAILED_TEXT, None)
+        _log_write("send_media", conversation, user, "storage_failed", started)
+        raise InboxError(MEDIA_FAILED_TEXT + " Try again in a moment.", 502, "storage_unavailable") from exc
+    repository.set_media(message_id, None, upload.mime, name, size, key, "stored")
+
+    stream.seek(0)
+    token = connection["access_token"]
+    uploaded = client.upload_media(connection["phone_number_id"], token, name, upload.mime, stream)
+    media_id = (uploaded.data or {}).get("id") if uploaded.ok else None
+    if uploaded.ok and media_id:
+        result = client.send_media(
+            connection["phone_number_id"],
+            token,
+            conversation["wa_id"],
+            upload.kind,
+            str(media_id),
+            caption=text,
+            filename=name if upload.kind == "document" else None,
+        )
+    else:
+        result = uploaded if not uploaded.ok else client.GraphResult(False, error="Meta did not return a file id")
+    if result.ok:
+        messages = (result.data or {}).get("messages") or [{}]
+        repository.set_media(message_id, str(media_id), None, None, None, None, "stored")
+        repository.mark_sent(message_id, True, messages[0].get("id"), None, None)
+        label = "photo" if upload.kind == "image" else "file"
+        _remember_in_bot_history(conversation, user, f"[Sent a {label}: {name}] {text or ''}".strip())
+        outcome = "sent"
+    else:
+        error = (result.error or "send failed").replace(token, "[token]")
+        repository.mark_sent(message_id, False, None, error, result.code)
+        if result.token_problem:
+            whatsapp_repository.mark_error(connection["id"], error, needs_attention=True)
+        outcome = f"failed_{result.code}" if result.code is not None else "failed"
+    _log_write("send_media", conversation, user, outcome, started)
+    return {
+        "message": message_json(repository.get_message(message_id)),
+        "conversation": conversation_json(repository.get_conversation(conversation_id)),
+    }
+
+
+_SAFE_INLINE = ("image/jpeg", "image/png", "image/gif", "image/webp")
+
+
+@dataclass
+class MediaResponse:
+    status: int
+    headers: dict[str, str]
+    chunks: Iterator[bytes]
+
+
+def _inline_ok(mime: str) -> bool:
+    base = mime.split(";")[0].strip().lower()
+    return base in _SAFE_INLINE or base.startswith(("audio/", "video/"))
+
+
+def _byte_range(header: str | None, size: int | None) -> tuple[int, int] | None | str:
+    """(first, last) of a single `bytes=a-b` range; None when absent or not understood (serve everything);
+    "unsatisfiable" when it lies outside the file."""
+    if not header or size is None or not header.startswith("bytes=") or "," in header:
+        return None
+    first, _, last = header[6:].strip().partition("-")
+    try:
+        if first == "":  # the last N bytes
+            count = int(last)
+            if count <= 0:
+                return "unsatisfiable"
+            return max(0, size - count), size - 1
+        start = int(first)
+        end = min(int(last), size - 1) if last else size - 1
+    except ValueError:
+        return None
+    if start >= size or start < 0 or end < start:
+        return "unsatisfiable"
+    return start, end
+
+
+def serve_media(user: dict, message_id: int, range_header: str | None = None) -> MediaResponse:
+    """
+    The bytes of a message's file for the authenticated endpoint. A chat of another tenant, or a message without a
+    file, is 404. A customer's file that is not stored (never saved, or gone) is fetched from Meta once more and
+    kept; when that fails too (or storage is down) the answer is 502 `media_unavailable`.
+    """
+    if not 1 <= message_id <= MAX_ID:
+        raise InboxError("No such file.", 404)
+    row = repository.get_message(message_id)
+    if row is None or not row.get("media_status"):
+        raise InboxError("No such file.", 404)
+    conversation = _visible(user, row["conversation_id"])  # 404 for another tenant
+    if row["media_status"] == "too_large":
+        raise InboxError("This file is too large to keep.", 404, "too_large")
+
+    opened = None
+    if row["media_status"] == "stored" and row.get("media_object"):
+        plan = _range_plan(row, range_header)
+        opened = _open_stored(row, plan[0], plan[1])
+    if opened is None and row["direction"] == "in" and row.get("media_id"):
+        row = _fetch_again(conversation, row)
+        if row["media_status"] == "too_large":
+            raise InboxError("This file is too large to keep.", 404, "too_large")
+        if row["media_status"] == "stored" and row.get("media_object"):
+            plan = _range_plan(row, range_header)
+            opened = _open_stored(row, plan[0], plan[1])
+    if opened is None:
+        raise InboxError("This file isn't available right now.", 502, "media_unavailable")
+    start, length, wanted = plan
+    end = start + length - 1 if length is not None else None
+    size = row.get("media_size")
+    mime = row.get("media_mime") or "application/octet-stream"
+    name = media_store.safe_filename(row.get("media_filename"))
+    headers = {
+        "Content-Type": mime,
+        "Content-Disposition": f'inline; filename="{name}"' if _inline_ok(mime) else f'attachment; filename="{name}"',
+        "Cache-Control": "private, max-age=3600",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "sandbox; default-src 'none'",
+        "Accept-Ranges": "bytes",
+    }
+    if length is not None:
+        headers["Content-Length"] = str(length)
+    status = 200
+    if wanted is not None:
+        status = 206
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+    return MediaResponse(status, headers, opened)
+
+
+def _range_plan(row: dict, range_header: str | None) -> tuple[int, int | None, tuple[int, int] | None]:
+    """(first byte, number of bytes or None for "to the end", the range asked for or None) from the Range header."""
+    size = row.get("media_size")
+    wanted = _byte_range(range_header, size)
+    if wanted == "unsatisfiable":
+        raise InboxError("Requested range not satisfiable.", 416)
+    if isinstance(wanted, tuple):
+        return wanted[0], wanted[1] - wanted[0] + 1, wanted
+    return 0, size if size else None, None
+
+
+def _open_stored(row: dict, start: int | None, length: int | None):
+    """The stored object's chunk iterator, or None when it is missing or storage fails (never raises)."""
+    try:
+        return media_store.open_stream(row["media_object"], start or 0, length)
+    except media_store.StorageUnavailable as exc:
+        if not isinstance(exc, media_store.NotStored):
+            logger.warning("[MEDIA] message=%s storage unavailable: %s", row["id"], exc)
+        return None
+
+
+def _fetch_again(conversation: dict, row: dict) -> dict:
+    """One more try at Meta for a customer's file that is not stored. Returns the message row as it is afterwards."""
+    try:
+        connection = _credentials(conversation)
+    except InboxError:
+        raise InboxError("This file isn't available right now.", 502, "media_unavailable") from None
+    inbox_media.fetch_and_store(connection, row, conversation["tenant_id"])
+    return repository.get_message(row["id"]) or row

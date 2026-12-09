@@ -518,3 +518,25 @@ paste into Meta (WhatsApp > Configuration > Webhook; subscribe to `messages`).
 Nothing is configured at deploy time, so adding or changing a number needs no
 deploy or restart. Prompts come from the connection's domain, inheriting from
 its parent domain as on the web.
+
+## Media storage (inbox images and files)
+
+The inbox keeps its own private copy of every image, voice note, video and document a customer sends, and of every
+file staff send (`inbox/media_store.py`). Files are stored under
+`media/<tenant_id or 0>/<conversation_id>/<message_id>/<safe file name>` and are served only through the signed-in
+endpoint `GET /api/inbox/media/<message id>`, with the same tenant rule as the chat. There are no public or signed
+URLs.
+
+- `MEDIA_BUCKET` selects Cloud Storage. `deploy.yml` writes it into `env.yaml`:
+  `ai-agent-boilerplate0-chatbot0-media` for `main`, `ai-agent-boilerplate0-chatbot0-media-staging` for every other
+  deployed branch. The buckets and the `roles/storage.objectAdmin` binding for the runtime service account come from
+  the infra repository (`smallTechOrg/infra`); this repository never creates them. Staging and production share the
+  runtime service account, so the separation is by bucket name.
+- `MEDIA_BUCKET` unset: files go to `MEDIA_LOCAL_DIR` (default `.media`, git-ignored). That is for development and
+  tests only: on Cloud Run the folder is memory and disappears with the instance.
+- `MEDIA_MAX_BYTES` (default 100 MiB) is the largest customer file kept; `MEDIA_UPLOAD_MAX_BYTES` (default 16 MiB,
+  under Cloud Run's 32 MiB request limit) is the largest file staff can send.
+- If the bucket is missing or Cloud Storage fails, text chat keeps working: an inbound file is shown as "Couldn't save
+  this file" and is fetched from Meta again the next time someone opens it (Meta keeps media ids for a limited time);
+  a send of a file answers 502 and nothing is sent.
+- No lifecycle rule: files are kept.

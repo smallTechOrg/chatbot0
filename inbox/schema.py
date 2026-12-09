@@ -108,6 +108,14 @@ CREATE TABLE IF NOT EXISTS inbox_backfill_state (
 );
 INSERT INTO inbox_backfill_state (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
 
+-- Images and files (phase 3): what Meta sent or we sent, where our private copy is, and how saving went.
+ALTER TABLE wa_messages ADD COLUMN IF NOT EXISTS media_id TEXT;
+ALTER TABLE wa_messages ADD COLUMN IF NOT EXISTS media_mime TEXT;
+ALTER TABLE wa_messages ADD COLUMN IF NOT EXISTS media_filename TEXT;
+ALTER TABLE wa_messages ADD COLUMN IF NOT EXISTS media_size BIGINT;
+ALTER TABLE wa_messages ADD COLUMN IF NOT EXISTS media_object TEXT;
+ALTER TABLE wa_messages ADD COLUMN IF NOT EXISTS media_status TEXT;
+
 -- The Zer0 `name` claim, shown as the sender of human messages.
 ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name TEXT;
 """

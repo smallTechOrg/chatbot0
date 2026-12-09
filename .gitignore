@@ -17,3 +17,6 @@ venv/
 # Claude Code local settings (usage gate)
 .claude/settings.local.json
 frontend_out/
+
+# Local files of the inbox (MEDIA_LOCAL_DIR)
+.media/
