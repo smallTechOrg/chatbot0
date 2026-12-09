@@ -193,21 +193,25 @@ export function paramCount(text: string | null | undefined): number {
   return highest;
 }
 
-function fill(text: string, params: string[]): string {
+function fill(text: string, params: string[], names: string[] = []): string {
   return text.replace(PLACEHOLDER, (whole, key: string) => {
-    if (!/^\d+$/.test(key)) return whole;
-    const value = params[Number(key) - 1];
+    const index = /^\d+$/.test(key) ? Number(key) - 1 : names.indexOf(key);
+    const value = index >= 0 ? params[index] : undefined;
     return value === undefined ? whole : value;
   });
 }
 
 /** The text the person sees (mirrors whatsapp/outreach.py render): header, body and footer, joined by a blank line. */
 export function renderTemplate(
-  template: { header: string; body: string; footer: string },
+  template: { header: string; body: string; footer: string; header_names?: string[]; body_names?: string[] },
   headerParams: string[],
   bodyParams: string[],
 ): string {
-  return [fill(template.header, headerParams), fill(template.body, bodyParams), template.footer]
+  return [
+    fill(template.header, headerParams, template.header_names),
+    fill(template.body, bodyParams, template.body_names),
+    template.footer,
+  ]
     .filter((part) => part)
     .join("\n\n");
 }

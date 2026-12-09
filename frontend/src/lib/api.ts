@@ -269,6 +269,11 @@ export interface MessageTemplate {
   footer: string;
   header_params: number;
   body_params: number;
+  /** Placeholder names in order, one per value: "1", "2" for numbered templates, the real names for named ones. */
+  header_names?: string[];
+  body_names?: string[];
+  /** Meta's named parameter format ({{name}}); the values are still sent in the order of the names. */
+  named?: boolean;
   sendable: boolean;
   /** Why an approved template still cannot be sent from here (null when it can). */
   problem: string | null;

@@ -15,6 +15,10 @@ SIZES = [
     pytest.param({"width": 1280, "height": 800}, id="desktop-1280x800"),
     pytest.param({"width": 390, "height": 844}, id="phone-390x844"),
 ]
+PICKER_SIZES = [
+    pytest.param({"width": 1280, "height": 720}, id="laptop-1280x720"),
+    pytest.param({"width": 390, "height": 844}, id="phone-390x844"),
+]
 WAIT_MS = 15_000
 POLL_MS = 8_000  # a new customer message must show within this long (the thread polls every few seconds)
 
@@ -227,3 +231,65 @@ def test_media_in_the_browser(page, live_world, tmp_path, monkeypatch):
     )
     expect(chat.get_by_text("This file type can't be sent on WhatsApp.")).to_be_visible()
     assert len(live.graph.uploads) == sent_before
+
+
+def _inside_viewport(page, locator):
+    box = locator.bounding_box()
+    size = page.viewport_size
+    assert box is not None, "the button is not on the page"
+    assert box["y"] >= 0 and box["y"] + box["height"] <= size["height"], (box, size)
+    assert box["x"] >= 0 and box["x"] + box["width"] <= size["width"], (box, size)
+    assert page.evaluate("document.documentElement.scrollHeight") <= size["height"], "the page itself scrolls"
+
+
+@pytest.mark.parametrize("page", PICKER_SIZES, indirect=True)
+def test_template_picker_stays_in_the_viewport(page, live_world, inbox_world):
+    from playwright.sync_api import expect
+
+    live = live_world
+    # window open: the composer and its Send button are on screen
+    open_id = live.new_customer()
+    live.customer_says(open_id, "Hi there", name="Open Customer")
+    page.goto(f"{live.server.url}/dashboard/inbox/?c={live.conversation_id(open_id)}")
+    chat = page.get_by_label("Chat", exact=True)
+    expect(chat.get_by_label("Write a reply")).to_be_visible()
+    _inside_viewport(page, chat.get_by_role("button", name="Send", exact=True))
+
+    # window closed: selecting a template (no values, then one with a value) keeps Send template on screen
+    old_id = live.new_customer()
+    live.customer_says(old_id, "Hello from long ago", name="Old Customer")
+    inbox_world.backdate_inbound(live.conversation_id(old_id), 30)
+    page.goto(f"{live.server.url}/dashboard/inbox/?c={live.conversation_id(old_id)}")
+    chat = page.get_by_label("Chat", exact=True)
+    chat.get_by_role("button", name="Choose a template").click()
+    send = chat.get_by_role("button", name="Send template")
+    _inside_viewport(page, send)
+    chat.get_by_role("button", name="greetingsfromsmalltech").click()
+    expect(chat.get_by_test_id("template-preview")).to_contain_text("Greetings from smallTech!")
+    expect(send).to_be_enabled()
+    _inside_viewport(page, send)
+    chat.get_by_role("button", name="order_update").click()
+    chat.get_by_label("Body value 1").fill("Maya")
+    _inside_viewport(page, send)
+    _inside_viewport(page, chat.get_by_role("button", name="Cancel"))
+    # a named template: one input per name, the preview fills them, and Graph gets parameter_name
+    chat.get_by_role("button", name="enquiry_followup").click()
+    chat.get_by_label("name", exact=True).fill("Maya")
+    chat.get_by_label("enquiry", exact=True).fill("pricing")
+    expect(chat.get_by_test_id("template-preview")).to_have_text("Hi Maya, thanks for asking about pricing.")
+    _inside_viewport(page, send)
+    send.click()
+    expect(
+        chat.locator('[data-sender="human"]').get_by_text("Hi Maya, thanks for asking about pricing.")
+    ).to_be_visible()
+    sent = live.graph.templates_sent[-1]
+    assert sent["to"] == old_id and sent["name"] == "enquiry_followup"
+    assert sent["components"] == [
+        {
+            "type": "body",
+            "parameters": [
+                {"type": "text", "parameter_name": "name", "text": "Maya"},
+                {"type": "text", "parameter_name": "enquiry", "text": "pricing"},
+            ],
+        }
+    ]
