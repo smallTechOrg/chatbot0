@@ -25,6 +25,7 @@ from inbox import repository
 from tenancy import repository as tenants
 from whatsapp import client
 from whatsapp import repository as whatsapp_repository
+from whatsapp.client import TOKEN_ERROR_CODES
 from whatsapp.input import SEND_HINTS
 
 logger = logging.getLogger(__name__)
@@ -425,3 +426,101 @@ def send_text(user: dict, conversation_id: int, text: str) -> dict:
         "message": message_json(repository.get_message(message_id)),
         "conversation": conversation_json(repository.get_conversation(conversation_id)),
     }
+
+
+# -- templates (phase 2) ---------------------------------------------------------------------------------------
+
+
+def _template_fields(data: Mapping[str, Any]) -> tuple[str, str, Any, Any]:
+    name, language = data.get("template"), data.get("language")
+    if not (isinstance(name, str) and name.strip() and isinstance(language, str) and language.strip()):
+        raise InboxError("Choose a template.", 400)
+    return name.strip(), language.strip(), data.get("body_params"), data.get("header_params")
+
+
+def _send_template_into(
+    user: dict, conversation: dict, connection: dict, data: Mapping[str, Any], started: float, action: str
+) -> dict:
+    """Take over, send the template into *conversation* and record it. Returns {message, conversation}."""
+    from whatsapp import outreach
+
+    name, language, body_params, header_params = _template_fields(data)
+    try:
+        # Validation first (no Graph call, nothing recorded) so a bad request never takes the chat over.
+        outreach.check_template_request(connection, conversation["wa_id"], name, language, body_params, header_params)
+    except outreach.OutreachError as exc:
+        _log_write(action, conversation, user, f"rejected_{exc.status}", started)
+        raise InboxError(exc.message, exc.status) from exc
+    try:
+        repository.set_mode(conversation["id"], "human", user, "template")
+    except repository.ConversationNotFound as exc:
+        raise _no_chat() from exc
+    try:
+        result = outreach.send_template(
+            connection,
+            conversation["wa_id"],
+            name,
+            language,
+            body_params,
+            header_params,
+            sender=user,
+            conversation_id=conversation["id"],
+        )
+    except outreach.OutreachError as exc:
+        _log_write(action, conversation, user, f"rejected_{exc.status}", started)
+        raise InboxError(exc.message, exc.status) from exc
+    if not result["ok"] and result.get("code") in TOKEN_ERROR_CODES:
+        whatsapp_repository.mark_error(connection["id"], result["error"], needs_attention=True)
+    _log_write(action, conversation, user, "sent" if result["ok"] else f"failed_{result.get('code')}", started)
+    message_id = result.get("message_id")
+    if message_id is None:
+        raise InboxError("The template was sent but could not be recorded in the inbox. Refresh the chat.", 502)
+    return {
+        "message": message_json(repository.get_message(message_id)),
+        "conversation": conversation_json(repository.get_conversation(conversation["id"])),
+    }
+
+
+def send_template(user: dict, conversation_id: int, data: Mapping[str, Any]) -> dict:
+    started = time.monotonic()
+    _require_active(user)
+    conversation = _visible(user, conversation_id)
+    connection = _credentials(conversation)
+    return _send_template_into(user, conversation, connection, data, started, "send_template")
+
+
+def start_chat(user: dict, data: Mapping[str, Any]) -> tuple[dict, bool]:
+    """Start (or continue) the chat with a number by template. Returns ({conversation, message}, created)."""
+    import uuid
+
+    from whatsapp import management, outreach
+
+    started = time.monotonic()
+    _require_active(user)
+    raw_connection = data.get("connection_id")
+    try:
+        connection_id = str(uuid.UUID(str(raw_connection)))
+    except ValueError:
+        raise InboxError("Choose the WhatsApp number to send from.", 400) from None
+    try:
+        management.get_connection(user, connection_id)  # 404 / 403 by tenant
+        connection = management.credentials_for_send(user, connection_id)
+    except management.WhatsAppError as exc:
+        raise InboxError(exc.message, exc.status) from exc
+    except InvalidToken:
+        raise InboxError("This chat's WhatsApp number is no longer connected.", 409, "no_connection") from None
+    to = outreach.normalize_recipient(str(data.get("to") or ""))
+    _template_fields(data)
+    existing = repository.find_conversation(connection["phone_number_id"], to)
+    if existing is not None:
+        conversation, created = _visible(user, existing["id"]), False
+    else:
+        # Validate before creating anything, so a bad request leaves no empty chat behind.
+        name, language, body_params, header_params = _template_fields(data)
+        try:
+            outreach.check_template_request(connection, to, name, language, body_params, header_params)
+        except outreach.OutreachError as exc:
+            raise InboxError(exc.message, exc.status) from exc
+        conversation, created = repository.get_or_create_conversation(connection, to, "human", user)
+    payload = _send_template_into(user, conversation, connection, data, started, "start_chat")
+    return {"conversation": payload["conversation"], "message": payload["message"]}, created

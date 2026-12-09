@@ -655,6 +655,14 @@ def get_conversation(conn, conversation_id: int) -> dict | None:
 
 
 @with_connection
+def find_conversation(conn, phone_number_id: str, wa_id: str) -> dict | None:
+    """The conversation of (business number, customer), or None."""
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(_conversation_select() + "WHERE c.phone_number_id = %s AND c.wa_id = %s", (phone_number_id, wa_id))
+        return cur.fetchone()
+
+
+@with_connection
 def get_message(conn, message_id: int) -> dict | None:
     with conn.cursor(row_factory=dict_row) as cur:
         cur.execute("SELECT * FROM wa_messages WHERE id = %s", (message_id,))

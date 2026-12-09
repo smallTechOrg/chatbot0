@@ -175,6 +175,50 @@ def _record_in_inbox(
         return None, conversation_id
 
 
+def normalize_recipient(to_wa_id: str) -> str:
+    """The recipient as digits with country code; OutreachError (400) when it is not 7-15 digits."""
+    to = (to_wa_id or "").strip().replace(" ", "").replace("-", "").lstrip("+")
+    if not RECIPIENT_DIGITS.match(to):
+        raise OutreachError("Enter the recipient with country code, digits only, e.g. 919876543210.", 400)
+    return to
+
+
+def _checked_request(
+    connection: dict[str, Any],
+    to_wa_id: str,
+    template_name: str,
+    language: str,
+    body_params: list[str] | None,
+    header_params: list[str] | None,
+) -> tuple[str, dict[str, Any], list[str], list[str]]:
+    """Everything that can be refused before Meta is called. Returns (to, template, body values, header values)."""
+    to = normalize_recipient(to_wa_id)
+    template = next(
+        (t for t in list_templates(connection) if t["name"] == template_name and t["language"] == language), None
+    )
+    if template is None:
+        raise OutreachError(f"No template {template_name!r} in language {language!r} on this account.", 404)
+    if template["status"] != "APPROVED":
+        raise OutreachError(f"Template {template_name!r} is {template['status']}, not APPROVED.", 400)
+    if not template["sendable"]:
+        raise OutreachError(f"Template {template_name!r} cannot be sent from here. {template['problem']}", 400)
+    body_values = _clean_params(body_params, template["body_params"], "body")
+    header_values = _clean_params(header_params, template["header_params"], "header")
+    return to, template, body_values, header_values
+
+
+def check_template_request(
+    connection: dict[str, Any],
+    to_wa_id: str,
+    template_name: str,
+    language: str,
+    body_params: list[str] | None,
+    header_params: list[str] | None = None,
+) -> None:
+    """Raise OutreachError when the send would be refused before Meta is called; sends and records nothing."""
+    _checked_request(connection, to_wa_id, template_name, language, body_params, header_params)
+
+
 def send_template(
     connection: dict[str, Any],
     to_wa_id: str,
@@ -198,20 +242,9 @@ def send_template(
     (the dashboard test panel). Sending never changes the chat's mode. `conversation_id` names the chat; without it
     the chat of (connection, recipient) is found or created (human mode with a sender, bot mode without).
     """
-    to = (to_wa_id or "").strip().replace(" ", "").replace("-", "").lstrip("+")
-    if not RECIPIENT_DIGITS.match(to):
-        raise OutreachError("Enter the recipient with country code, digits only, e.g. 919876543210.", 400)
-    template = next(
-        (t for t in list_templates(connection) if t["name"] == template_name and t["language"] == language), None
+    to, template, body_values, header_values = _checked_request(
+        connection, to_wa_id, template_name, language, body_params, header_params
     )
-    if template is None:
-        raise OutreachError(f"No template {template_name!r} in language {language!r} on this account.", 404)
-    if template["status"] != "APPROVED":
-        raise OutreachError(f"Template {template_name!r} is {template['status']}, not APPROVED.", 400)
-    if not template["sendable"]:
-        raise OutreachError(f"Template {template_name!r} cannot be sent from here. {template['problem']}", 400)
-    body_values = _clean_params(body_params, template["body_params"], "body")
-    header_values = _clean_params(header_params, template["header_params"], "header")
 
     components = []
     if header_values:
