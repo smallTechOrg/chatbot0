@@ -193,3 +193,11 @@ Branch `feature/human-takeover-p3-20261209` (from main after PRs #130 and #131),
 - **Deviations from the spec:** `open_stream` also takes `offset`/`length` (for ranges); `delete(key)` and `display_name` added to `media_store`; the media `Message.media.filename` is the name as the customer or staff gave it (the storage key and the download header use the sanitized name); an inbound file with no name gets `image.jpg`, `audio.ogg`, ... ; old rows from before phase 3 show `[Photo]` with "File not available".
 - **Known gaps:** with `MEDIA_BUCKET` unset on Cloud Run the local-folder backend writes to memory-backed disk (dev only; `deploy.yml` always sets the bucket); no lifecycle rule or deletion of files when a chat is deleted (chats are never deleted).
 - **Audit (phase 3): VERIFIED, 0 blockers.** Fixed: a customer file stuck `pending` for over 2 minutes shows "Try again" (the view then re-fetches); media downloads no longer follow redirects (3xx is a failure); a media type with a line break is rejected (`clean_mime`); media ids are checked before the Graph path; `.media` is in `.dockerignore`. Memory is honest now: the Meta upload (`requests`) holds about two copies of the file (up to about 32 MiB per send; 8 threads stays inside 1 Gi). Left (nits): unstarted generators close their handle on garbage collection; a webhook that downloads for up to 60 s can occupy a gunicorn thread (Meta retries are deduplicated by wamid).
+
+## SMA-158 human takeover shipped (2026-12-09)
+
+Phases 1-3 are live (PRs #130, #131, #132; buckets from smallTechOrg/infra#70). The build plan spec/roadmap.md was
+removed after the last phase, as with earlier plans; spec/ keeps the lasting design (architecture, data, api, ui,
+agent, capabilities). Lessons: background code-generators' hand-backs were lost twice, so later phases ran slices
+inline; date-fixed frontend fixtures broke CI after midnight IST; a dead throwaway Postgres made pytest hang on the
+600-attempt schema bootstrap retry.
