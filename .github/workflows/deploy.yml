@@ -48,12 +48,12 @@ jobs:
       # 0 scales to zero: the first request after a quiet spell waits for a
       # cold start.
       MIN_INSTANCES: ${{ vars.CLOUD_RUN_MIN_INSTANCES }}
-      # Each instance opens up to DB_POOL_MAX_SIZE (2) connections on the
-      # shared database: this caps the total at 2 x MAX_INSTANCES.
+      # Each instance opens up to DB_POOL_MAX_SIZE (3) connections on the
+      # shared database: this caps the total at 3 x MAX_INSTANCES.
       MAX_INSTANCES: ${{ vars.CLOUD_RUN_MAX_INSTANCES || '3' }}
       # Requests one instance takes at once. Matches gunicorn's --threads 8 in
       # the Dockerfile: more would only queue inside gunicorn (and fight over
-      # the 2 pooled DB connections) instead of making Cloud Run scale out.
+      # the 3 pooled DB connections) instead of making Cloud Run scale out.
       CONCURRENCY: ${{ vars.CLOUD_RUN_CONCURRENCY || '8' }}
       # The summary job stays paused unless this is "true".
       SCHEDULER_JOB_ENABLED: ${{ vars.CLOUD_SCHEDULER_ENABLED || 'false' }}

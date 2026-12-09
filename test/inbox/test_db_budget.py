@@ -1,0 +1,156 @@
+"""
+Database cost of the inbox endpoints (real Postgres, Meta faked at the HTTP layer so whatsapp.client runs for real).
+
+On 2026-12-09 the shared database was slow (swapping) and every round trip cost hundreds of ms: a takeover took 14 s
+and a template send 17 s, because one request made 23-50 round trips over 4-12 separate pool checkouts and queued
+behind the inbox's own polls for the two pooled connections. These tests keep the fix in place:
+
+- each inbox request takes one pooled connection (two when a Graph call sits in between), never two at once;
+- no connection is held while Meta answers;
+- the round trips per request stay within a budget (reads run in autocommit: no BEGIN / COMMIT).
+"""
+
+import uuid
+
+import psycopg
+import pytest
+from conftest import sign_in
+from psycopg import pq
+
+from core import config, crypto, db_pool
+from whatsapp import client, outreach
+
+BASE = "/api/inbox"
+
+TEMPLATES = [
+    {"name": "order_update", "language": "en", "status": "APPROVED", "category": "UTILITY",
+     "components": [{"type": "BODY", "text": "Hi {{1}}, your order is ready."}]},
+]  # fmt: skip
+
+
+class FakeResponse:
+    def __init__(self, body: dict):
+        self.status_code = 200
+        self._body = body
+        self.text = ""
+
+    def json(self):
+        return self._body
+
+
+@pytest.fixture
+def meta(monkeypatch):
+    """Meta's Graph API at the requests layer; records whether a pooled connection was held during each call."""
+    monkeypatch.setattr(config, "CHATBOT0_SECRET_KEY", "unit-test-secret-key")
+    outreach.clear_cache()
+    calls = []
+
+    def fake_request(method, url, **kwargs):
+        calls.append({"url": url, "held": db_pool.held_connections()})
+        if url.endswith("/message_templates"):
+            return FakeResponse({"data": TEMPLATES})
+        return FakeResponse({"messages": [{"id": f"wamid.{uuid.uuid4().hex}"}]})
+
+    monkeypatch.setattr(client.requests, "request", fake_request)
+    return calls
+
+
+class RoundTrips:
+    """Counts what each request sends to Postgres: statements, plus the BEGIN and COMMIT of each transaction."""
+
+    def __init__(self, monkeypatch):
+        self.count = 0
+        counter = self
+        original_execute, original_many = psycopg.Cursor.execute, psycopg.Cursor.executemany
+        original_commit = psycopg.Connection.commit
+
+        def begins(cur):
+            conn = cur.connection
+            return 0 if conn.autocommit or conn.info.transaction_status != pq.TransactionStatus.IDLE else 1
+
+        def execute(cur, *args, **kwargs):
+            counter.count += 1 + begins(cur)
+            return original_execute(cur, *args, **kwargs)
+
+        def executemany(cur, *args, **kwargs):
+            counter.count += 1 + begins(cur)
+            return original_many(cur, *args, **kwargs)
+
+        def commit(conn):
+            if conn.info.transaction_status != pq.TransactionStatus.IDLE:
+                counter.count += 1
+            return original_commit(conn)
+
+        monkeypatch.setattr(psycopg.Cursor, "execute", execute)
+        monkeypatch.setattr(psycopg.Cursor, "executemany", executemany)
+        monkeypatch.setattr(psycopg.Connection, "commit", commit)
+
+
+@pytest.fixture
+def world_(inbox_world, world, monkeypatch):
+    tenant = inbox_world.tenant("Budget")
+    connection = inbox_world.connection(tenant["key"])
+    with db_pool.get_connection() as conn:
+        conn.execute(
+            "UPDATE whatsapp_connections SET access_token_enc = %s, app_secret_enc = %s, waba_id = '1100' "
+            "WHERE id = %s",
+            (crypto.encrypt("EAAtoken"), crypto.encrypt("secret"), connection["id"]),
+        )
+    user = inbox_world.user(tenant["id"], f"budget-{uuid.uuid4().hex[:6]}@inbox-test.invalid", display_name="B")
+    conversation = inbox_world.conversation(connection, text="hello")
+    world.sessions.append(conversation["session_id"])
+    return {"user": user, "conversation": conversation}
+
+
+def _acquisitions() -> int:
+    return db_pool.get_pool().get_stats().get("requests_num", 0)
+
+
+# endpoint -> (pool checkouts, round trips at most; a checkout again after each Graph call). Measured: list 4,
+# changes 5, open 6, thread changes 5,
+# takeover 12, send 22, template 23, handback 11 (before: 12, 13, 17, 18, 23, 41, 50, 24 round trips).
+BUDGETS = {
+    "list": (1, 5),
+    "list_changes": (1, 6),
+    "open": (1, 7),
+    "thread_changes": (1, 6),
+    "takeover": (1, 13),
+    "send": (2, 24),
+    "send_template": (3, 26),  # two Graph calls here: the template list (cache is cold) and the send
+    "handback": (1, 12),
+}
+
+
+def test_inbox_requests_stay_within_their_database_budget(app, meta, world_, monkeypatch):
+    http = app.test_client()
+    headers = {"X-CSRF-Token": sign_in(http, world_["user"]["email"])}
+    cid = world_["conversation"]["id"]
+    since = http.get(f"{BASE}/conversations?limit=30").get_json()["since"]
+    trips = RoundTrips(monkeypatch)
+    requests = {
+        "list": lambda: http.get(f"{BASE}/conversations?limit=30"),
+        "list_changes": lambda: http.get(f"{BASE}/conversations/changes?since={since}"),
+        "open": lambda: http.get(f"{BASE}/conversations/{cid}"),
+        "thread_changes": lambda: http.get(f"{BASE}/conversations/{cid}/changes?since={since}"),
+        "takeover": lambda: http.post(
+            f"{BASE}/conversations/{cid}/takeover", json={"reason": "button"}, headers=headers
+        ),
+        "send": lambda: http.post(f"{BASE}/conversations/{cid}/messages", json={"text": "hi"}, headers=headers),
+        "send_template": lambda: http.post(
+            f"{BASE}/conversations/{cid}/template",
+            json={"template": "order_update", "language": "en", "body_params": ["Asha"]},
+            headers=headers,
+        ),
+        "handback": lambda: http.post(f"{BASE}/conversations/{cid}/handback", headers=headers),
+    }
+    db_pool.max_borrow_depth_seen = 0
+    seen = {}
+    for name, call in requests.items():
+        before_checkouts, trips.count = _acquisitions(), 0
+        response = call()
+        assert response.status_code < 300, (name, response.get_json())
+        seen[name] = (_acquisitions() - before_checkouts, trips.count)
+    over = {n: (seen[n], BUDGETS[n]) for n in BUDGETS if seen[n][0] > BUDGETS[n][0] or seen[n][1] > BUDGETS[n][1]}
+    assert not over, f"(checkouts, round trips) over budget: {over}"
+    assert db_pool.max_borrow_depth_seen == 1, "a request held two pooled connections at once"
+    assert meta and all(call["held"] == 0 for call in meta), f"a connection was held during a Graph call: {meta}"

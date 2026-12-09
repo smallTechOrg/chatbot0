@@ -36,7 +36,7 @@ USER app
 ENV PORT=8080
 EXPOSE 8080
 
-# One worker process: the DB pool is deliberately tiny (DB_POOL_MAX_SIZE=2)
+# One worker process: the DB pool is deliberately tiny (DB_POOL_MAX_SIZE=3)
 # and the in-memory state (scheduler, locks) is per process. Threads give the
 # concurrency; requests spend their time waiting on the LLM, not on CPU.
 # --timeout 0: Cloud Run enforces the request timeout itself.

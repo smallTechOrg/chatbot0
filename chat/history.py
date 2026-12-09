@@ -24,10 +24,11 @@ class PooledChatMessageHistory(PostgresChatMessageHistory):
     def __init__(self, table: str, session_id: str) -> None:
         super().__init__(table, session_id, sync_connection=_UNBOUND)
 
-    def _run(self, operation, label):
+    def _run(self, operation, label, autocommit=False):
         """
         Run one parent operation on a pooled connection, with retry. A retry
         can write a message two times, which is better than a failed request.
+        `autocommit` for a read (no BEGIN / COMMIT round trips).
         """
 
         def with_connection(conn):
@@ -37,10 +38,10 @@ class PooledChatMessageHistory(PostgresChatMessageHistory):
             finally:
                 self._connection = _UNBOUND
 
-        return run_with_retry(with_connection, label=label)
+        return run_with_retry(with_connection, label=label, autocommit=autocommit)
 
     def get_messages(self) -> list[BaseMessage]:
-        return self._run(super().get_messages, "chat history read")
+        return self._run(super().get_messages, "chat history read", autocommit=True)
 
     def add_messages(self, messages) -> None:
         self._run(lambda: super(PooledChatMessageHistory, self).add_messages(messages), "chat history write")

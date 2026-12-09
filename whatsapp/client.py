@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from core import config
+from core import config, db_pool
 
 GRAPH = "{base}/{version}/{path}"  # base: config.WHATSAPP_GRAPH_BASE_URL (tests point it at a fake Graph)
 
@@ -51,13 +51,15 @@ def signature_is_valid(raw_body: bytes, header: str | None, app_secret: str) -> 
 def _call(method: str, path: str, token: str, **kwargs) -> GraphResult:
     url = GRAPH.format(base=config.WHATSAPP_GRAPH_BASE_URL, version=config.WHATSAPP_GRAPH_VERSION, path=path)
     try:
-        resp = requests.request(
-            method,
-            url,
-            headers={"Authorization": f"Bearer {token}"},
-            timeout=config.WHATSAPP_TIMEOUT,
-            **kwargs,
-        )
+        # A request inside db_pool.connection_scope gives its connection back while Meta answers.
+        with db_pool.released():
+            resp = requests.request(
+                method,
+                url,
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=config.WHATSAPP_TIMEOUT,
+                **kwargs,
+            )
     except requests.RequestException as exc:
         return GraphResult(False, error=f"network error: {type(exc).__name__}")
     try:

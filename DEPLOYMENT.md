@@ -88,8 +88,8 @@ You can re-run a deploy by hand: Actions → *Deploy to Cloud Run* → *Run work
   environment's `CLOUD_RUN_MIN_INSTANCES`; both are `0`, so the first request
   after a quiet spell waits for a cold start.
   `max-instances` is 3 (`CLOUD_RUN_MAX_INSTANCES` to change it): every
-  instance opens up to `DB_POOL_MAX_SIZE` (2) connections, so the shared
-  database sees at most 6 from each service.
+  instance opens up to `DB_POOL_MAX_SIZE` (3) connections, so the shared
+  database sees at most 9 from each service.
 
 **GitHub settings used by the workflow**
 
@@ -406,8 +406,8 @@ declared in `core/config.py` with its default; `.env` carries values only. See
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `DB_POOL_MIN_SIZE` | 1 | Connections kept open |
-| `DB_POOL_MAX_SIZE` | 2 | Ceiling on concurrent connections |
+| `DB_POOL_MIN_SIZE` | 2 | Connections kept open |
+| `DB_POOL_MAX_SIZE` | 3 | Ceiling on concurrent connections |
 | `DB_POOL_TIMEOUT` | 5 | Seconds one attempt waits for a working connection |
 | `DB_RETRY_ATTEMPTS` | 3 | Attempts before a request gives up |
 | `DB_RECONNECT_TIMEOUT` | 10 | Caps the pool's background reconnect backoff |
@@ -424,12 +424,19 @@ declared in `core/config.py` with its default; `.env` carries values only. See
 Worst case a request waits during a full outage is roughly
 `DB_RETRY_ATTEMPTS x DB_POOL_TIMEOUT` plus backoff (about 16s by default).
 
-`DB_POOL_MAX_SIZE` is 2 on purpose: the database is a shared cloud instance, so
-the app stays a light tenant rather than sizing for its own peak. Two is enough
-because no request holds a connection across the LLM call - every borrow is one
-query lasting milliseconds. Measured on this app, 50 simultaneous visitors
-(350 requests) complete in about 1s against 2 connections, and extra callers
-queue rather than fail.
+`DB_POOL_MAX_SIZE` is 3 on purpose: the database is a shared cloud instance, so
+the app stays a light tenant rather than sizing for its own peak. Three is
+enough because no request holds a connection across the LLM or a Graph call.
+An open inbox polls the list and the thread at once; with 2 connections a send
+or a webhook queued behind those polls whenever the shared instance was slow.
+Extra callers queue rather than fail.
+
+**Round trips are what cost.** On the shared instance each round trip is a few
+ms on a good day and far more when it is busy (2026-12-09: swapping, a send
+took 17s). The inbox endpoints therefore run on one connection per request
+(`db_pool.connection_scope`, which `whatsapp.client` hands back during each
+Graph call), and reads / single-statement writes use
+`@with_connection(autocommit=True)` (no BEGIN / COMMIT round trips).
 
 **If another process holds a lock** (a migration, a manual `ALTER TABLE`, or
 another app), the app's own queries block on it. With only two pooled

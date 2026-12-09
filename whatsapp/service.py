@@ -21,7 +21,7 @@ from concurrent.futures import TimeoutError as FuturesTimeout
 from chat.engine import draft_reply
 from chat.history import get_session_history
 from chat.outage import BUSY_REPLY, LLMUnavailable
-from core import config
+from core import config, db_pool
 from core.config import agent_type
 from inbox import alerts, handoff
 from inbox import repository as inbox_repo
@@ -182,6 +182,7 @@ def handle_payload(connection: dict, payload: dict) -> None:
             logger.exception(f"[WHATSAPP] failed handling {event['kind']} event")
 
 
+@db_pool.connection_scope()  # two short writes on one connection
 def _handle_status(conn: dict, event: dict) -> None:
     started = time.monotonic()
     repository.update_outbound_status(conn["id"], event["message_id"], event["status"], event["error"], event["code"])

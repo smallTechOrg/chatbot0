@@ -5,10 +5,15 @@ from werkzeug.exceptions import RequestEntityTooLarge
 
 from api.guard import guarded
 from auth.session import current_user, login_required
-from core import config
+from core import config, db_pool
 from inbox import service
 
 inbox_bp = Blueprint("inbox", __name__, url_prefix="/api/inbox")
+
+# The JSON endpoints run on one pooled connection each (the sign-in check included) instead of taking and checking
+# one per query: the database is a small shared instance, so every round trip counts. A Graph call in between hands
+# the connection back first (whatsapp.client). Not the media endpoints: they stream to and from storage.
+_one_connection = db_pool.connection_scope
 
 
 def _body() -> dict:
@@ -17,6 +22,7 @@ def _body() -> dict:
 
 
 @inbox_bp.get("/conversations")
+@_one_connection()
 @guarded
 @login_required
 def list_conversations():
@@ -24,6 +30,7 @@ def list_conversations():
 
 
 @inbox_bp.get("/conversations/changes")
+@_one_connection()
 @guarded
 @login_required
 def conversation_changes():
@@ -31,6 +38,7 @@ def conversation_changes():
 
 
 @inbox_bp.get("/conversations/<int:conversation_id>")
+@_one_connection()
 @guarded
 @login_required
 def open_conversation(conversation_id: int):
@@ -38,6 +46,7 @@ def open_conversation(conversation_id: int):
 
 
 @inbox_bp.get("/conversations/<int:conversation_id>/messages")
+@_one_connection()
 @guarded
 @login_required
 def older_messages(conversation_id: int):
@@ -53,6 +62,7 @@ def older_messages(conversation_id: int):
 
 
 @inbox_bp.get("/conversations/<int:conversation_id>/changes")
+@_one_connection()
 @guarded
 @login_required
 def thread_changes(conversation_id: int):
@@ -60,6 +70,7 @@ def thread_changes(conversation_id: int):
 
 
 @inbox_bp.post("/conversations/<int:conversation_id>/takeover")
+@_one_connection()
 @guarded
 @login_required
 def take_over(conversation_id: int):
@@ -68,6 +79,7 @@ def take_over(conversation_id: int):
 
 
 @inbox_bp.post("/conversations/<int:conversation_id>/handback")
+@_one_connection()
 @guarded
 @login_required
 def hand_back(conversation_id: int):
@@ -75,6 +87,7 @@ def hand_back(conversation_id: int):
 
 
 @inbox_bp.post("/conversations/<int:conversation_id>/messages")
+@_one_connection()
 @guarded
 @login_required
 def send_message(conversation_id: int):
@@ -82,6 +95,7 @@ def send_message(conversation_id: int):
 
 
 @inbox_bp.post("/conversations/<int:conversation_id>/template")
+@_one_connection()
 @guarded
 @login_required
 def send_template(conversation_id: int):
@@ -127,6 +141,7 @@ def get_media(message_id: int):
 
 
 @inbox_bp.post("/conversations")
+@_one_connection()
 @guarded
 @login_required
 def start_chat():
@@ -135,6 +150,7 @@ def start_chat():
 
 
 @inbox_bp.get("/filters")
+@_one_connection()
 @guarded
 @login_required
 def filters():
