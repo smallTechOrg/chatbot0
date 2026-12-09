@@ -5,7 +5,10 @@ import {
   displayName,
   formatListTime,
   mergeById,
+  normalizeRecipient,
+  paramCount,
   previewText,
+  renderTemplate,
   statusLabel,
   windowState,
 } from "./inbox";
@@ -317,5 +320,39 @@ describe("formatListTime", () => {
     expect(formatListTime(null, NOW)).toBe("");
     expect(formatListTime(undefined, NOW)).toBe("");
     expect(formatListTime("nope", NOW)).toBe("");
+  });
+});
+
+describe("renderTemplate and paramCount", () => {
+  const tpl = { header: "Hi {{1}}", body: "Order {{1}} ships {{2}}. {{ 1 }}", footer: "Shop Co" };
+
+  it("fills header and body separately and joins the parts with a blank line", () => {
+    expect(renderTemplate(tpl, ["Ravi"], ["A1", "Monday"])).toBe("Hi Ravi\n\nOrder A1 ships Monday. A1\n\nShop Co");
+  });
+
+  it("leaves out empty parts and keeps a placeholder with no value", () => {
+    expect(renderTemplate({ header: "", body: "Hello {{1}} {{2}}", footer: "" }, [], ["Ann"])).toBe("Hello Ann {{2}}");
+  });
+
+  it("counts the highest numbered placeholder", () => {
+    expect(paramCount("Order {{1}} ships {{2}} {{1}}")).toBe(2);
+    expect(paramCount("no values")).toBe(0);
+    expect(paramCount("{{name}}")).toBe(0);
+    expect(paramCount(null)).toBe(0);
+  });
+});
+
+describe("normalizeRecipient", () => {
+  it("strips plus, spaces and dashes and accepts 7 to 15 digits", () => {
+    expect(normalizeRecipient("+91 98765-43210")).toBe("919876543210");
+    expect(normalizeRecipient("1234567")).toBe("1234567");
+    expect(normalizeRecipient("123456789012345")).toBe("123456789012345");
+  });
+
+  it("rejects too short, too long and non-digits", () => {
+    expect(normalizeRecipient("123456")).toBeNull();
+    expect(normalizeRecipient("1234567890123456")).toBeNull();
+    expect(normalizeRecipient("98765abc43210")).toBeNull();
+    expect(normalizeRecipient("")).toBeNull();
   });
 });

@@ -2,7 +2,7 @@
 // The open chat: header with mode bar and window timer, the messages, and the composer. Polls every 3 s.
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { usePoll } from "@/hooks/usePoll";
-import { ApiError, inbox, type InboxConversation, type InboxMessage, type User } from "@/lib/api";
+import { ApiError, inbox, type InboxConversation, type InboxMessage, type InboxTemplateInput, type User } from "@/lib/api";
 import { displayName, mergeById, windowState } from "@/lib/inbox";
 import { btnSecondary } from "@/components/app/classes";
 import Composer from "./Composer";
@@ -207,6 +207,14 @@ export default function Thread({
     }
   };
 
+  const sendTemplate = async (input: InboxTemplateInput) => {
+    const result = await inbox.sendTemplate(conversationId, input);
+    stick.current = true;
+    setMessages((current) => mergeById(current, [result.message]));
+    apply(result.conversation);
+    return result;
+  };
+
   if (loading) {
     return (
       <p className="m-auto text-sm text-muted" aria-busy="true">
@@ -286,10 +294,12 @@ export default function Thread({
       <Composer
         mode={conversation.mode}
         windowOpen={win.canSend && !forcedClosed}
+        connectionId={conversation.connection_id}
         error={actionError}
         notice={conversation.mode === "human" ? notice : null}
         onTyping={() => void takeover("typing")}
         onSend={send}
+        onSendTemplate={sendTemplate}
       />
     </div>
   );

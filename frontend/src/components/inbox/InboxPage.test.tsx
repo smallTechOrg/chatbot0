@@ -29,11 +29,13 @@ vi.mock("@/lib/api", async () => {
       takeover: vi.fn(),
       handback: vi.fn(),
       send: vi.fn(),
+      startChat: vi.fn(),
     },
+    whatsapp: { list: vi.fn(), templates: vi.fn() },
   };
 });
 import { SessionProvider } from "@/components/app/SessionContext";
-import { inbox, type Me } from "@/lib/api";
+import { inbox, whatsapp, type Me, type WhatsAppConnection } from "@/lib/api";
 import InboxPage from "./InboxPage";
 import { conv, msg, user } from "./testkit";
 
@@ -126,11 +128,48 @@ describe("chat list", () => {
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
   });
 
-  it("labels the New chat button as a disabled stub", async () => {
+  it("enables the New chat button, opens the dialog, and opens the chat it returns", async () => {
+    vi.mocked(whatsapp.list).mockResolvedValue({
+      connections: [{ id: "c1", phone_number_id: "p1", display_number: "15550001111", verified_name: "Shop", waba_id: "w1" } as WhatsAppConnection],
+      domain_keys: [],
+    });
+    vi.mocked(whatsapp.templates).mockResolvedValue({
+      templates: [
+        {
+          name: "hello",
+          language: "en",
+          status: "APPROVED",
+          category: "UTILITY",
+          header: "",
+          body: "Hello",
+          footer: "",
+          header_params: 0,
+          body_params: 0,
+          sendable: true,
+          problem: null,
+        },
+      ],
+    });
+    vi.mocked(inbox.startChat).mockResolvedValue({ conversation: conv({ id: 9, display_name: "New Person" }), message: msg({ id: 5, status: "accepted" }) });
     renderPage();
     await screen.findByText("No chats yet.");
-    const button = screen.getByRole("button", { name: "Start a chat with a template - coming next" });
-    expect((button as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: /coming next/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "New chat" }));
+    fireEvent.change(await screen.findByLabelText("From"), { target: { value: "c1" } });
+    fireEvent.change(screen.getByLabelText("To"), { target: { value: "+91 98765 43210" } });
+    fireEvent.click(await screen.findByRole("button", { name: /hello/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Send template" }));
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/dashboard/inbox/?c=9"));
+    expect(inbox.startChat).toHaveBeenCalledWith({
+      connection_id: "c1",
+      to: "919876543210",
+      template: "hello",
+      language: "en",
+      header_params: [],
+      body_params: [],
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByText("New Person")).toBeTruthy();
   });
 
   it("merges polled changes: a new message moves its row to the top, and a row that no longer matches goes", async () => {

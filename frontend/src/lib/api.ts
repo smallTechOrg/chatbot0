@@ -487,6 +487,19 @@ export interface InboxConnectionOption {
   domain_key: string;
 }
 
+export interface InboxTemplateInput {
+  template: string;
+  language: string;
+  body_params: string[];
+  header_params: string[];
+}
+
+export interface InboxStartChatInput extends InboxTemplateInput {
+  connection_id: string;
+  /** Digits with country code. */
+  to: string;
+}
+
 function inboxQuery(params: Record<string, string | number | undefined | null>): string {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
@@ -548,6 +561,18 @@ export const inbox = {
     request<{ message: InboxMessage; conversation: InboxConversation }>(`${conversationPath(id)}/messages`, {
       method: "POST",
       body: { text },
+    }),
+  /** Send an approved template into a chat, in or out of the window. A Meta refusal still resolves with status "failed". */
+  sendTemplate: (id: number, input: InboxTemplateInput) =>
+    request<{ message: InboxMessage; conversation: InboxConversation }>(`${conversationPath(id)}/template`, {
+      method: "POST",
+      body: input,
+    }),
+  /** Start a chat with a template. 201 for a new chat, 200 when the number already had one (the template is sent there). */
+  startChat: (input: InboxStartChatInput) =>
+    request<{ conversation: InboxConversation; message: InboxMessage }>("/api/inbox/conversations", {
+      method: "POST",
+      body: input,
     }),
   filters: () =>
     request<{ connections: InboxConnectionOption[]; domain_keys: string[] }>("/api/inbox/filters"),

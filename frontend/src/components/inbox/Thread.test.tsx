@@ -13,10 +13,19 @@ vi.mock("@/lib/api", async () => {
   }
   return {
     ApiError,
-    inbox: { open: vi.fn(), messages: vi.fn(), threadChanges: vi.fn(), takeover: vi.fn(), handback: vi.fn(), send: vi.fn() },
+    inbox: {
+      open: vi.fn(),
+      messages: vi.fn(),
+      threadChanges: vi.fn(),
+      takeover: vi.fn(),
+      handback: vi.fn(),
+      send: vi.fn(),
+      sendTemplate: vi.fn(),
+    },
+    whatsapp: { templates: vi.fn() },
   };
 });
-import { ApiError, inbox } from "@/lib/api";
+import { ApiError, inbox, whatsapp } from "@/lib/api";
 import Thread from "./Thread";
 import { conv, msg, user } from "./testkit";
 
@@ -303,12 +312,72 @@ describe("composer", () => {
     expect(await screen.findByText("The 24-hour reply window is closed. WhatsApp only allows an approved template now.")).toBeTruthy();
   });
 
-  it("replaces the text box with the closed-window panel and a disabled template button", async () => {
-    open(conv({ last_inbound_at: new Date(Date.now() - 30 * 3600_000).toISOString() }));
+  const closedChat = () => open(conv({ last_inbound_at: new Date(Date.now() - 30 * 3600_000).toISOString() }));
+  const template = {
+    name: "promo",
+    language: "en",
+    status: "APPROVED",
+    category: "MARKETING",
+    header: "",
+    body: "Hi {{1}}",
+    footer: "",
+    header_params: 0,
+    body_params: 1,
+    sendable: true,
+    problem: null,
+  };
+
+  it("replaces the text box with the closed-window panel and a template button", async () => {
+    closedChat();
     await mount();
     expect(screen.getByText("The 24-hour reply window is closed. WhatsApp only allows an approved template now.")).toBeTruthy();
     expect(screen.queryByPlaceholderText("Write a reply")).toBeNull();
-    expect((screen.getByRole("button", { name: "Choose a template - coming next" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: /coming next/ })).toBeNull();
+    expect((screen.getByRole("button", { name: "Choose a template" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("sends a template from the closed-window panel and shows the message", async () => {
+    closedChat();
+    vi.mocked(whatsapp.templates).mockResolvedValue({ templates: [template] });
+    vi.mocked(inbox.sendTemplate).mockResolvedValue({
+      message: msg({ id: 20, direction: "out", sender: "human", kind: "template", template_name: "promo", body: "Hi Ann", status: "accepted" }),
+      conversation: conv({ mode: "human" }),
+    });
+    await mount();
+    fireEvent.click(screen.getByRole("button", { name: "Choose a template" }));
+    fireEvent.click(await screen.findByRole("button", { name: /promo/ }));
+    expect(screen.getByRole("note").textContent).toContain("Marketing template");
+    fireEvent.change(screen.getByLabelText("Body value 1"), { target: { value: "Ann" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send template" }));
+    expect(await screen.findByText("Template: promo")).toBeTruthy();
+    expect(inbox.sendTemplate).toHaveBeenCalledWith(1, { template: "promo", language: "en", header_params: [], body_params: ["Ann"] });
+  });
+
+  it("shows Meta's refusal and its hint in plain words when the template fails", async () => {
+    closedChat();
+    vi.mocked(whatsapp.templates).mockResolvedValue({ templates: [template] });
+    vi.mocked(inbox.sendTemplate).mockResolvedValue({
+      message: msg({
+        id: 21,
+        direction: "out",
+        sender: "human",
+        kind: "template",
+        template_name: "promo",
+        status: "failed",
+        error: "Message undeliverable",
+        error_code: 131049,
+        hint: "Meta did not deliver this marketing message.",
+      }),
+      conversation: conv({ mode: "human" }),
+    });
+    await mount();
+    fireEvent.click(screen.getByRole("button", { name: "Choose a template" }));
+    fireEvent.click(await screen.findByRole("button", { name: /promo/ }));
+    fireEvent.change(screen.getByLabelText("Body value 1"), { target: { value: "Ann" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send template" }));
+    const alerts = await screen.findAllByText("Not delivered: Message undeliverable (code 131049)");
+    expect(alerts.length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Meta did not deliver this marketing message.").length).toBeGreaterThan(0);
   });
 
   it("labels the paper clip as a disabled stub", async () => {

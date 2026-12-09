@@ -8,6 +8,7 @@ import { usePoll } from "@/hooks/usePoll";
 import { inbox, type InboxConnectionOption, type InboxConversation, type InboxFilters, type InboxView } from "@/lib/api";
 import { applyListChanges } from "@/lib/inbox";
 import ConversationList from "./ConversationList";
+import NewChatDialog from "./NewChatDialog";
 import Thread from "./Thread";
 
 export const LIST_POLL_MS = 4000;
@@ -36,6 +37,7 @@ export default function InboxPage() {
   const [reconnecting, setReconnecting] = useState(false);
   const [connections, setConnections] = useState<InboxConnectionOption[]>([]);
   const [domainKeys, setDomainKeys] = useState<string[]>([]);
+  const [newChat, setNewChat] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const sinceRef = useRef<string | null>(null);
   const generation = useRef(0);
@@ -136,8 +138,16 @@ export default function InboxPage() {
     );
   }, []);
 
+  // A chat started (or reused) from the dialog: put it in the list if missing and open it.
+  const openStarted = (conversation: InboxConversation) => {
+    setRows((current) => applyListChanges(current, [{ ...conversation, matches: true }]));
+    setNewChat(false);
+    select(conversation.id);
+  };
+
   return (
     <div className="flex min-h-0 flex-1 bg-readme">
+      {newChat && <NewChatDialog onClose={() => setNewChat(false)} onOpened={openStarted} />}
       <section
         aria-label="Chat list"
         className={`${selectedId === null ? "flex" : "hidden md:flex"} min-h-0 w-full flex-col border-r border-line md:w-[360px] md:shrink-0`}
@@ -164,6 +174,7 @@ export default function InboxPage() {
           domain={domain}
           onConnection={setConnectionId}
           onDomain={setDomain}
+          onNewChat={() => setNewChat(true)}
         />
       </section>
       <section

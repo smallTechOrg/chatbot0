@@ -1,28 +1,36 @@
 "use client";
 // The reply box: typing in bot mode takes over; Enter sends on desktop; a closed window shows a panel instead.
 import { useLayoutEffect, useRef, useState } from "react";
-import { btnPrimary } from "@/components/app/classes";
-import type { ConversationMode } from "@/lib/api";
+import { btnPrimary, btnSecondary } from "@/components/app/classes";
+import type { ConversationMode, InboxConversation, InboxMessage, InboxTemplateInput } from "@/lib/api";
 import { isDesktop } from "./format";
+import TemplatePicker from "./TemplatePicker";
 
 const MAX_HEIGHT_PX = 144; // 6 lines
 
 export default function Composer({
   mode,
   windowOpen,
+  connectionId,
   error,
   notice,
   onTyping,
   onSend,
+  onSendTemplate,
 }: {
   mode: ConversationMode;
   windowOpen: boolean;
+  /** The chat's WhatsApp number, whose templates the closed-window panel offers. */
+  connectionId: string;
   error: string | null;
   notice: string | null;
   onTyping: () => void;
   /** Resolves false when the send failed, so the text can be put back. */
   onSend: (text: string) => Promise<boolean>;
+  /** Sends a template into this chat. A Meta refusal resolves with message.status "failed". */
+  onSendTemplate: (input: InboxTemplateInput) => Promise<{ message: InboxMessage; conversation: InboxConversation }>;
 }) {
+  const [picking, setPicking] = useState(false);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
@@ -92,13 +100,20 @@ export default function Composer({
       ) : (
         <div className="rounded-md border border-line bg-surface p-3 text-sm">
           <p>The 24-hour reply window is closed. WhatsApp only allows an approved template now.</p>
-          <button
-            type="button"
-            disabled
-            className="mt-2 inline-flex min-h-10 items-center rounded-md border border-line px-4 text-sm font-semibold text-muted disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            Choose a template - coming next
-          </button>
+          {picking ? (
+            <div className="mt-3">
+              <TemplatePicker
+                connectionId={connectionId}
+                submit={onSendTemplate}
+                onSent={() => setPicking(false)}
+                onCancel={() => setPicking(false)}
+              />
+            </div>
+          ) : (
+            <button type="button" className={`${btnSecondary} mt-2`} onClick={() => setPicking(true)}>
+              Choose a template
+            </button>
+          )}
         </div>
       )}
     </div>

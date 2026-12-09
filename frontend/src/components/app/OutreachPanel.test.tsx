@@ -13,7 +13,7 @@ vi.mock("@/lib/api", async () => {
   return { ApiError, whatsapp: { templates: vi.fn(), outbound: vi.fn(), sendTemplate: vi.fn(), update: vi.fn() } };
 });
 import { whatsapp, type MessageTemplate, type OutboundMessage, type WhatsAppConnection } from "@/lib/api";
-import OutreachPanel, { REFRESH_MS } from "./OutreachPanel";
+import OutreachPanel, { notSentText, REFRESH_MS } from "./OutreachPanel";
 
 const connection = { id: "c1", waba_id: "555" } as WhatsAppConnection;
 
@@ -127,5 +127,16 @@ describe("OutreachPanel", () => {
     fireEvent.change(screen.getByLabelText("WhatsApp Business Account ID"), { target: { value: "1234567890" } });
     fireEvent.click(screen.getByRole("button", { name: "Save ID" }));
     await waitFor(() => expect(whatsapp.update).toHaveBeenCalledWith("c1", { waba_id: "1234567890" }));
+  });
+});
+
+describe("notSentText", () => {
+  it("adds the hint after the reason", () => {
+    expect(notSentText("Message undeliverable", "Use a Utility template.")).toBe("Not sent: Message undeliverable. Use a Utility template.");
+  });
+
+  it("has no stray full stop or space when there is no hint", () => {
+    expect(notSentText("Bad number.", "")).toBe("Not sent: Bad number.");
+    expect(notSentText(undefined, null)).toBe("Not sent: unknown error.");
   });
 });
