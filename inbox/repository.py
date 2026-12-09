@@ -290,7 +290,7 @@ def record_inbound(
     )
 
 
-@with_connection
+@with_connection(autocommit=True)
 def recent_context(conn, conversation_id: int, before_id: int, limit: int = 4) -> list[dict]:
     """The last `limit` customer/bot/human messages with text before message `before_id`, oldest first."""
     with conn.cursor(row_factory=dict_row) as cur:
@@ -574,7 +574,7 @@ def mark_sent(
             _mark_conversation_failed(cur, message_id, row["conversation_id"])
 
 
-@with_connection
+@with_connection(autocommit=True)
 def set_media(
     conn,
     message_id: int,
@@ -704,14 +704,14 @@ def _conversation_select(extra: str = "") -> str:
     return _CONVERSATION_SELECT.format(extra=extra)
 
 
-@with_connection
+@with_connection(autocommit=True)
 def get_conversation(conn, conversation_id: int) -> dict | None:
     with conn.cursor(row_factory=dict_row) as cur:
         cur.execute(_conversation_select() + "WHERE c.id = %s", (conversation_id,))
         return cur.fetchone()
 
 
-@with_connection
+@with_connection(autocommit=True)
 def find_conversation(conn, phone_number_id: str, wa_id: str) -> dict | None:
     """The conversation of (business number, customer), or None."""
     with conn.cursor(row_factory=dict_row) as cur:
@@ -719,7 +719,7 @@ def find_conversation(conn, phone_number_id: str, wa_id: str) -> dict | None:
         return cur.fetchone()
 
 
-@with_connection
+@with_connection(autocommit=True)
 def get_message(conn, message_id: int) -> dict | None:
     with conn.cursor(row_factory=dict_row) as cur:
         cur.execute("SELECT * FROM wa_messages WHERE id = %s", (message_id,))
@@ -765,7 +765,7 @@ def _view_clauses(filters: Filters, params: dict[str, Any]) -> list[str]:
     return clauses
 
 
-@with_connection
+@with_connection(autocommit=True)
 def list_conversations(
     conn, tenant_id: int | None, filters: Filters, after: tuple[datetime, int] | None, limit: int
 ) -> list[dict]:
@@ -786,7 +786,7 @@ def list_conversations(
         return cur.fetchall()
 
 
-@with_connection
+@with_connection(autocommit=True)
 def changed_conversations(conn, tenant_id: int | None, filters: Filters, since: datetime, limit: int) -> list[dict]:
     """
     Conversations of the scope (tenant, connection, site) changed after `since` minus the overlap, oldest change
@@ -805,7 +805,7 @@ def changed_conversations(conn, tenant_id: int | None, filters: Filters, since: 
         return cur.fetchall()
 
 
-@with_connection
+@with_connection(autocommit=True)
 def thread(conn, conversation_id: int, before_id: int | None, limit: int) -> list[dict]:
     """Messages of a chat, newest first; `before_id` pages back (messages with a smaller id)."""
     with conn.cursor(row_factory=dict_row) as cur:
@@ -817,7 +817,7 @@ def thread(conn, conversation_id: int, before_id: int | None, limit: int) -> lis
         return cur.fetchall()
 
 
-@with_connection
+@with_connection(autocommit=True)
 def changed_messages(conn, conversation_id: int, since: datetime, limit: int = 200) -> list[dict]:
     """Messages of a chat new or changed after `since` minus the overlap (status updates included), by id."""
     with conn.cursor(row_factory=dict_row) as cur:
@@ -828,7 +828,7 @@ def changed_messages(conn, conversation_id: int, since: datetime, limit: int = 2
         return cur.fetchall()
 
 
-@with_connection
+@with_connection(autocommit=True)
 def filter_options(conn, tenant_id: int | None) -> dict:
     """The WhatsApp numbers and sites a tenant (None: all) can filter by."""
     with conn.cursor(row_factory=dict_row) as cur:
@@ -846,7 +846,7 @@ def filter_options(conn, tenant_id: int | None) -> dict:
     return {"connections": connections, "domain_keys": sorted({c["domain_key"] for c in connections})}
 
 
-@with_connection
+@with_connection(autocommit=True)
 def db_now(conn) -> datetime:
     """The database clock (the basis of every `since` cursor: one clock, not the web instances')."""
     with conn.cursor() as cur:

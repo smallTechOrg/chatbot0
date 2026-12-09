@@ -10,7 +10,7 @@ from core.db_pool import with_connection
 Tenant = dict[str, Any]
 
 
-@with_connection
+@with_connection(autocommit=True)
 def find_tenant(conn, tenant_id: int) -> Tenant | None:
     with conn.cursor(row_factory=dict_row) as cur:
         cur.execute(

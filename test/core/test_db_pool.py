@@ -350,3 +350,58 @@ class TestRestartRecovery:
         kill_app_connections()
 
         assert client.get("/chat-info").status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# One connection per request (connection_scope) and autocommit reads
+# ---------------------------------------------------------------------------
+
+
+def _backend_pid() -> int:
+    return db_pool.run_with_retry(lambda conn: conn.execute("SELECT pg_backend_pid()").fetchone()[0])
+
+
+class TestConnectionScope:
+    def test_calls_in_a_scope_share_one_connection_and_keep_their_own_transactions(self):
+        before = db_pool.get_pool().get_stats().get("requests_num", 0)
+        with db_pool.connection_scope():
+            first, second = _backend_pid(), _backend_pid()
+            assert db_pool.held_connections() == 1
+            with pytest.raises(psycopg.errors.DivisionByZero):
+                db_pool.run_with_retry(lambda conn: conn.execute("SELECT 1/0"))
+            # The failed call rolled back its own transaction; the shared connection still works.
+            assert _backend_pid() == first
+        assert first == second
+        assert db_pool.get_pool().get_stats().get("requests_num", 0) - before == 1
+        assert db_pool.held_connections() == 0
+
+    def test_released_hands_the_connection_back_for_a_remote_call(self):
+        with db_pool.connection_scope():
+            _backend_pid()
+            with db_pool.released():
+                assert db_pool.held_connections() == 0
+            _backend_pid()  # taken again on demand
+            assert db_pool.held_connections() == 1
+        assert db_pool.held_connections() == 0
+
+    def test_a_nested_borrow_inside_a_scope_still_gets_its_own_connection(self):
+        db_pool.max_borrow_depth_seen = 0
+        with db_pool.connection_scope(), db_pool.get_connection() as outer:
+            with db_pool.get_connection() as inner:
+                assert inner is not outer
+        db_pool.max_borrow_depth_seen = 0  # the nesting was on purpose here
+
+    def test_a_lost_connection_in_a_scope_is_replaced_on_retry(self):
+        with db_pool.connection_scope():
+            first = _backend_pid()
+            kill_app_connections()
+            assert _backend_pid() != first
+
+    def test_autocommit_reads_send_no_transaction_and_leave_the_connection_transactional(self):
+        with db_pool.get_connection(autocommit=True) as conn:
+            conn.execute("SELECT 1")
+            assert conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+        with db_pool.get_connection() as conn:
+            assert conn.autocommit is False
+            conn.execute("SELECT 1")
+            assert conn.info.transaction_status == psycopg.pq.TransactionStatus.INTRANS

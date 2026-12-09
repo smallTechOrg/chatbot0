@@ -32,14 +32,14 @@ def list_connections(conn) -> list[dict]:
         return cur.fetchall()
 
 
-@with_connection
+@with_connection(autocommit=True)
 def get_connection(conn, connection_id: str) -> dict | None:
     with conn.cursor(row_factory=dict_row) as cur:
         cur.execute(f"SELECT {_PUBLIC} FROM whatsapp_connections WHERE id = %s;", (connection_id,))
         return cur.fetchone()
 
 
-@with_connection
+@with_connection(autocommit=True)
 def _credentials(conn, where: str, value: str) -> dict | None:
     with conn.cursor(row_factory=dict_row) as cur:
         cur.execute(
@@ -167,7 +167,7 @@ def mark_checked(
         )
 
 
-@with_connection
+@with_connection(autocommit=True)
 def mark_inbound(conn, connection_id: str) -> None:
     """A signed message arrived: the webhook is wired up."""
     with conn.cursor() as cur:
@@ -220,7 +220,7 @@ def claim_message(conn, message_id: str) -> bool:
         return first
 
 
-@with_connection
+@with_connection(autocommit=True)
 def ensure_chat_info(conn, session_id: str, domain: str, request_type: str, mobile: str, name: str | None) -> None:
     """
     Make the lead row for a WhatsApp chat: channel 'whatsapp', the sender's
@@ -257,7 +257,7 @@ def set_waba_id(conn, connection_id: str, waba_id: str | None) -> bool:
 _STATUS_RANK = {"accepted": 0, "sent": 1, "delivered": 2, "read": 3, "failed": 9}
 
 
-@with_connection
+@with_connection(autocommit=True)
 def record_outbound(
     conn,
     connection_id: str,

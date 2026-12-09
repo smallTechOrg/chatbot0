@@ -12,21 +12,21 @@ User = dict[str, Any]
 _USER_COLUMNS = "id, tenant_id, email, is_admin, session_version, created_at, last_login_at, zer0_sub, display_name"
 
 
-@with_connection
+@with_connection(autocommit=True)
 def find_user_by_email(conn, email: str) -> User | None:
     with conn.cursor(row_factory=dict_row) as cur:
         cur.execute(f"SELECT {_USER_COLUMNS} FROM users WHERE lower(email) = lower(%s)", (email,))
         return cur.fetchone()
 
 
-@with_connection
+@with_connection(autocommit=True)
 def find_user(conn, user_id: int) -> User | None:
     with conn.cursor(row_factory=dict_row) as cur:
         cur.execute(f"SELECT {_USER_COLUMNS} FROM users WHERE id = %s", (user_id,))
         return cur.fetchone()
 
 
-@with_connection
+@with_connection(autocommit=True)
 def find_user_by_zer0_sub(conn, sub: str) -> User | None:
     with conn.cursor(row_factory=dict_row) as cur:
         cur.execute(f"SELECT {_USER_COLUMNS} FROM users WHERE zer0_sub = %s", (sub,))

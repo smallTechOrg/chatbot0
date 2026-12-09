@@ -252,9 +252,13 @@ print("Connecting to:", _redact_password(DATABASE_URL))
 # ---------------------------------------------------------------------------
 
 # The database is a small shared instance. Keep the pool small. Do not set the
-# maximum to 1: one slow query then blocks all requests.
-DB_POOL_MIN_SIZE = int(os.getenv("DB_POOL_MIN_SIZE", "1"))
-DB_POOL_MAX_SIZE = int(os.getenv("DB_POOL_MAX_SIZE", "2"))
+# maximum to 1: one slow query then blocks all requests. Three: an open inbox
+# polls the list and the thread at the same time, so with two a send or a
+# webhook queued behind the polls whenever the database was slow. Two stay
+# open: a new backend on the busy shared instance is the slowest thing of all.
+# 3 instances x 3 = 9 of the instance's connections at most.
+DB_POOL_MIN_SIZE = int(os.getenv("DB_POOL_MIN_SIZE", "2"))
+DB_POOL_MAX_SIZE = int(os.getenv("DB_POOL_MAX_SIZE", "3"))
 
 # Seconds that one attempt waits for a connection. The pool retries the connect
 # in this time, so a request can wait for a database restart.

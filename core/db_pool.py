@@ -162,16 +162,22 @@ with contextlib.suppress(ValueError, OSError):  # not the main thread
 
 # A request must not take a second connection while it holds the first. With
 # two connections, two such requests wait for each other. The test uses this
-# counter.
-_borrow_depth = threading.local()
+# counter: the most connections one thread held at the same moment.
+_held = threading.local()
 max_borrow_depth_seen = 0
 
 
-@contextmanager
-def _track_borrow_depth() -> Iterator[None]:
+def held_connections() -> int:
+    """How many pooled connections the calling thread holds right now (0 or 1 unless something nests)."""
+    return getattr(_held, "value", 0)
+
+
+def _hold(pool: ConnectionPool, attempts: int, timeout: float | None) -> psycopg.Connection:
+    """Take a connection and count it against the calling thread."""
     global max_borrow_depth_seen
-    depth = getattr(_borrow_depth, "value", 0) + 1
-    _borrow_depth.value = depth
+    conn = _getconn_with_retry(pool, attempts, timeout)
+    depth = held_connections() + 1
+    _held.value = depth
     max_borrow_depth_seen = max(max_borrow_depth_seen, depth)
     if depth > 1:
         logger.warning(
@@ -182,10 +188,75 @@ def _track_borrow_depth() -> Iterator[None]:
             config.DB_POOL_MAX_SIZE,
             "".join(traceback.format_stack()),
         )
+    return conn
+
+
+def _give_back(pool: ConnectionPool, conn: psycopg.Connection) -> None:
+    """Return a connection (putconn rolls back an open transaction and discards a broken connection)."""
+    _held.value = held_connections() - 1
+    pool.putconn(conn)
+
+
+class _Scope:
+    """The one connection a `connection_scope` block shares, taken on first use."""
+
+    def __init__(self, pool: ConnectionPool) -> None:
+        self.pool = pool
+        self.conn: psycopg.Connection | None = None
+        self.busy = False  # a get_connection block is using it right now
+
+    def drop(self) -> None:
+        if self.conn is not None:
+            conn, self.conn = self.conn, None
+            _give_back(self.pool, conn)
+
+
+_scope = threading.local()
+
+
+def _current_scope() -> _Scope | None:
+    return getattr(_scope, "value", None)
+
+
+@contextmanager
+def connection_scope() -> Iterator[None]:
+    """
+    Share one pooled connection between every get_connection / run_with_retry /
+    @with_connection call of this thread inside the block, instead of taking
+    and checking a connection for each one. Each call is still its own
+    transaction (committed or rolled back when it ends); only the connection
+    is shared. The connection is taken on first use and returned at the end.
+
+    A remote call (Meta's Graph API, ...) inside the block must go through
+    `released()`, which hands the connection back for its duration: a request
+    never holds a connection across a network call. whatsapp.client does this
+    for every Graph call. Nested scopes are one scope. Also usable as a
+    decorator.
+    """
+    if _current_scope() is not None:
+        yield
+        return
+    scope = _Scope(get_pool())
+    _scope.value = scope
     try:
         yield
     finally:
-        _borrow_depth.value = depth - 1
+        _scope.value = None
+        scope.drop()
+
+
+@contextmanager
+def released() -> Iterator[None]:
+    """
+    Give the scope's connection back to the pool for the duration of the
+    block (a remote call), so other requests can use it. The next query
+    takes one again. Outside a scope, or while a query block is open (a bug
+    of its own), it changes nothing.
+    """
+    scope = _current_scope()
+    if scope is not None and not scope.busy:
+        scope.drop()
+    yield
 
 
 def _rollback_quietly(conn: psycopg.Connection) -> None:
@@ -220,37 +291,70 @@ def _getconn_with_retry(
 
 
 @contextmanager
+def _transaction(conn: psycopg.Connection, autocommit: bool) -> Iterator[psycopg.Connection]:
+    """
+    One unit of work: commit on success, roll back on an error. With
+    autocommit each statement commits by itself and no BEGIN / COMMIT round
+    trips are spent: only for a block that reads, or runs one statement.
+    """
+    if autocommit:
+        conn.autocommit = True  # client-side only; the connection is idle here
+    try:
+        yield conn
+    except Exception:
+        _rollback_quietly(conn)
+        raise
+    else:
+        try:
+            conn.commit()  # nothing to send in autocommit
+        except Exception:
+            _rollback_quietly(conn)
+            raise
+    finally:
+        if autocommit:
+            with contextlib.suppress(Exception):  # a broken connection is discarded anyway
+                conn.autocommit = False
+
+
+@contextmanager
 def get_connection(
     *,
     attempts: int | None = None,
     timeout: float | None = None,
+    autocommit: bool = False,
 ) -> Iterator[psycopg.Connection]:
     """
     Take one connection from the pool. Commit on success, roll back on an
     error, then return the connection. This retries only the request for a
     connection. Use run_with_retry to retry the operation.
+
+    Inside a `connection_scope` the scope's connection is used (and kept).
+    `autocommit`: see _transaction.
     """
-    pool = get_pool()
-    with _track_borrow_depth():
-        conn = _getconn_with_retry(
-            pool,
-            config.DB_RETRY_ATTEMPTS if attempts is None else attempts,
-            timeout,
-        )
+    attempts = config.DB_RETRY_ATTEMPTS if attempts is None else attempts
+    scope = _current_scope()
+    if scope is not None and not scope.busy:
+        if scope.conn is None:
+            scope.conn = _hold(scope.pool, attempts, timeout)
+        scope.busy = True
         try:
-            yield conn
-        except Exception:
-            _rollback_quietly(conn)
+            with _transaction(scope.conn, autocommit) as conn:
+                yield conn
+        except RETRYABLE_ERRORS:
+            scope.drop()  # lost: the next call (or a retry) takes a fresh one
             raise
-        else:
-            try:
-                conn.commit()
-            except Exception:
-                _rollback_quietly(conn)
-                raise
         finally:
-            # putconn discards a connection that it cannot reset.
-            pool.putconn(conn)
+            scope.busy = False
+        return
+
+    pool = get_pool()
+    conn = _hold(pool, attempts, timeout)
+    try:
+        with _transaction(conn, autocommit):
+            yield conn
+    finally:
+        # putconn discards a connection that it cannot reset.
+        _give_back(pool, conn)
 
 
 def run_with_retry[T](
@@ -259,6 +363,7 @@ def run_with_retry[T](
     attempts: int | None = None,
     timeout: float | None = None,
     label: str | None = None,
+    autocommit: bool = False,
 ) -> T:
     """
     Run operation(conn) on a pooled connection. Retry on a new connection if
@@ -272,7 +377,7 @@ def run_with_retry[T](
     for attempt in range(1, attempts + 1):
         try:
             # attempts=1: this loop applies the delay.
-            with get_connection(attempts=1, timeout=timeout) as conn:
+            with get_connection(attempts=1, timeout=timeout, autocommit=autocommit) as conn:
                 return operation(conn)
         except RETRYABLE_ERRORS as exc:
             if not _is_retryable(exc):
@@ -289,18 +394,23 @@ def run_with_retry[T](
     raise DatabaseUnavailable(f"{what} failed after {attempts} attempt(s): {last_error}") from last_error
 
 
-def with_connection[T](fn: Callable[..., T]) -> Callable[..., T]:
+def with_connection(fn: Callable[..., Any] | None = None, *, autocommit: bool = False) -> Any:
     """
     Give a function a pooled connection as the first argument, with retry. For
     a method, use run_with_retry: this decorator puts the connection before
-    self.
+    self. `@with_connection(autocommit=True)` for a function that only reads or
+    runs a single statement (saves the BEGIN and COMMIT round trips).
     """
 
-    @functools.wraps(fn)
-    def wrapper(*args: Any, **kwargs: Any) -> T:
-        return run_with_retry(
-            lambda conn: fn(conn, *args, **kwargs),
-            label=fn.__qualname__,
-        )
+    def decorate[T](f: Callable[..., T]) -> Callable[..., T]:
+        @functools.wraps(f)
+        def wrapper(*args: Any, **kwargs: Any) -> T:
+            return run_with_retry(
+                lambda conn: f(conn, *args, **kwargs),
+                label=f.__qualname__,
+                autocommit=autocommit,
+            )
 
-    return wrapper
+        return wrapper
+
+    return decorate(fn) if fn is not None else decorate
