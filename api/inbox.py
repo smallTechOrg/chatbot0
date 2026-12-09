@@ -1,9 +1,11 @@
 """The inbox JSON API: /api/inbox (chat list, thread, incremental changes, take over, hand back, send a text)."""
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, Response, jsonify, request
+from werkzeug.exceptions import RequestEntityTooLarge
 
 from api.guard import guarded
 from auth.session import current_user, login_required
+from core import config
 from inbox import service
 
 inbox_bp = Blueprint("inbox", __name__, url_prefix="/api/inbox")
@@ -84,6 +86,44 @@ def send_message(conversation_id: int):
 @login_required
 def send_template(conversation_id: int):
     return jsonify(service.send_template(current_user(), conversation_id, _body())), 201
+
+
+# The multipart envelope around the file (boundaries, the caption field): the file itself is limited exactly later.
+_UPLOAD_OVERHEAD = 256 * 1024
+
+
+@inbox_bp.post("/conversations/<int:conversation_id>/media")
+@guarded
+@login_required
+def send_media(conversation_id: int):
+    # Per request: the body is refused as soon as it is known to be too big, before any of it is parsed or kept.
+    request.max_content_length = config.MEDIA_UPLOAD_MAX_BYTES + _UPLOAD_OVERHEAD
+    too_big = service.InboxError(
+        f"That file is too large. The limit is {config.MEDIA_UPLOAD_MAX_BYTES // (1024 * 1024)} MB.", 413
+    )
+    if (request.content_length or 0) > request.max_content_length:
+        raise too_big
+    try:
+        upload = request.files.get("file")
+        caption = request.form.get("caption")
+    except RequestEntityTooLarge:
+        raise too_big from None
+    if upload is None:
+        raise service.InboxError("Choose a file to send.", 400)
+    try:
+        return jsonify(
+            service.send_media(current_user(), conversation_id, upload.filename, upload.stream, caption)
+        ), 201
+    finally:
+        upload.close()
+
+
+@inbox_bp.get("/media/<int:message_id>")
+@guarded
+@login_required
+def get_media(message_id: int):
+    served = service.serve_media(current_user(), message_id, request.headers.get("Range"))
+    return Response(served.chunks, status=served.status, headers=served.headers, direct_passthrough=True)
 
 
 @inbox_bp.post("/conversations")

@@ -85,13 +85,15 @@ interface RequestOptions {
 
 async function request<T>(path: string, { method = "GET", body, public: isPublic = false }: RequestOptions = {}): Promise<T> {
   const headers: Record<string, string> = { accept: "application/json" };
-  if (body !== undefined) headers["Content-Type"] = "application/json";
+  // A file upload is multipart: the browser sets Content-Type (with the boundary) itself.
+  const isForm = typeof FormData !== "undefined" && body instanceof FormData;
+  if (body !== undefined && !isForm) headers["Content-Type"] = "application/json";
   if (method !== "GET") headers["X-CSRF-Token"] = csrfToken;
   const res = await fetch(path, {
     method,
     headers,
     credentials: "same-origin",
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: body === undefined ? undefined : isForm ? (body as FormData) : JSON.stringify(body),
   });
   let data: unknown = null;
   try {
@@ -562,6 +564,16 @@ export const inbox = {
       method: "POST",
       body: { text },
     }),
+  /** Send an image or document (multipart, with the CSRF header). A Meta refusal still resolves with status "failed". */
+  sendMedia: (id: number, file: File, caption?: string) => {
+    const form = new FormData();
+    form.append("file", file, file.name);
+    if (caption && caption.trim()) form.append("caption", caption.trim());
+    return request<{ message: InboxMessage; conversation: InboxConversation }>(`${conversationPath(id)}/media`, {
+      method: "POST",
+      body: form,
+    });
+  },
   /** Send an approved template into a chat, in or out of the window. A Meta refusal still resolves with status "failed". */
   sendTemplate: (id: number, input: InboxTemplateInput) =>
     request<{ message: InboxMessage; conversation: InboxConversation }>(`${conversationPath(id)}/template`, {

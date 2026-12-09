@@ -10,7 +10,11 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import re
+from collections.abc import Iterator
 from dataclasses import dataclass
+from typing import IO
+from urllib.parse import urlsplit
 
 import requests
 
@@ -123,6 +127,109 @@ def send_template(
             "to": to,
             "type": "template",
             "template": template,
+        },
+    )
+
+
+# -- media (images, voice notes, videos, documents) -------------------------------------------------------------------
+
+MEDIA_CHUNK = 1024 * 1024  # 1 MiB
+# Hosts Meta serves media from. The access token is only ever sent to these (and to the configured Graph host).
+_MEDIA_HOST_SUFFIXES = (".facebook.com", ".fbsbx.com", ".fbcdn.net", ".whatsapp.net")
+
+
+def media_info(media_id: str, token: str) -> GraphResult:
+    """Where a media id can be downloaded: `data` has url, mime_type, file_size, sha256, id."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", str(media_id)):
+        return GraphResult(False, error="invalid media id")
+    return _call("GET", str(media_id), token)
+
+
+def _media_url_allowed(url: str) -> bool:
+    """The download URL comes from Meta's answer; only a Meta host (or the configured Graph host) gets the token."""
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+        graph = urlsplit(config.WHATSAPP_GRAPH_BASE_URL)
+    except ValueError:
+        return False
+    if not host or parts.scheme not in ("http", "https"):
+        return False
+    if host == (graph.hostname or "").lower() and parts.scheme == graph.scheme:
+        return True
+    return parts.scheme == "https" and any(host.endswith(suffix) for suffix in _MEDIA_HOST_SUFFIXES)
+
+
+def download_media(url: str, token: str) -> tuple[GraphResult, Iterator[bytes] | None]:
+    """
+    Start downloading a media file. Returns (result, chunks): chunks (1 MiB at a time) is None when the result is not
+    ok. The file is never held whole in memory. A network failure while reading raises from the iterator; the
+    iterator closes the connection when it ends or is closed.
+    """
+    if not _media_url_allowed(url):
+        return GraphResult(False, error="download address is not a Meta address"), None
+    try:
+        resp = requests.get(
+            url,
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=config.WHATSAPP_TIMEOUT,
+            stream=True,
+            allow_redirects=False,
+        )
+    except requests.RequestException as exc:
+        return GraphResult(False, error=f"network error: {type(exc).__name__}"), None
+    if resp.status_code >= 300:  # redirects are not followed: the host check applies to the first address only
+        resp.close()
+        return GraphResult(False, error=f"HTTP {resp.status_code}: media download refused"), None
+
+    def chunks() -> Iterator[bytes]:
+        try:
+            yield from resp.iter_content(chunk_size=MEDIA_CHUNK)
+        finally:
+            resp.close()
+
+    return GraphResult(True, data={"content_type": resp.headers.get("Content-Type")}), chunks()
+
+
+def upload_media(
+    phone_number_id: str, token: str, filename: str, content_type: str, data: bytes | IO[bytes]
+) -> GraphResult:
+    """Upload a file to Meta (`data`: bytes or a file object). On success `data` has the new media `id`. Note: requests
+    reads the file into memory to build the body (about two copies of at most 16 MiB)."""
+    return _call(
+        "POST",
+        f"{phone_number_id}/media",
+        token,
+        data={"messaging_product": "whatsapp", "type": content_type},
+        files={"file": (filename, data, content_type)},
+    )
+
+
+def send_media(
+    phone_number_id: str,
+    token: str,
+    to: str,
+    kind: str,
+    media_id: str,
+    caption: str | None = None,
+    filename: str | None = None,
+) -> GraphResult:
+    """Send an uploaded file as `image`, `document`, `audio` or `video`. Captions: images, videos and documents."""
+    media: dict = {"id": media_id}
+    if caption and kind in ("image", "video", "document"):
+        media["caption"] = caption
+    if filename and kind == "document":
+        media["filename"] = filename
+    return _call(
+        "POST",
+        f"{phone_number_id}/messages",
+        token,
+        json={
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": to,
+            "type": kind,
+            kind: media,
         },
     )
 

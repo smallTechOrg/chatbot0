@@ -146,6 +146,8 @@ jobs:
           SLACK_TIMEOUT: "10"
           PERIODIC_SUMMARY_TIMEZONE: "Asia/Kolkata"
           DB_APPLICATION_NAME: "${SERVICE}"
+          # Private bucket for inbox images and files (inbox/media_store.py); created by the infra repository.
+          MEDIA_BUCKET: "${{ github.ref_name == 'main' && 'ai-agent-boilerplate0-chatbot0-media' || 'ai-agent-boilerplate0-chatbot0-media-staging' }}"
           EOF
           # Names only: values may carry secrets and this repository's logs are public.
           sed 's/:.*//' "$RUNNER_TEMP/env.yaml"

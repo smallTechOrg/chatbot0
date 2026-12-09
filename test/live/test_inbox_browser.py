@@ -92,15 +92,15 @@ def test_inbox_in_the_browser(page, live_world, inbox_world):
     expect(chat.get_by_text("handed the chat back to the bot")).to_be_visible()
     expect(chat.get_by_text("The bot is replying")).to_be_visible()
 
-    # the paper clip is still a labelled stub (media arrives in phase 3); New chat is real now
+    # the paper clip is a real button now (phase 3; see test_media_in_the_browser); New chat is real too
     new_chat = page.get_by_role("button", name="New chat", exact=True)
-    paper_clip = chat.get_by_role("button", name="Images and files - coming soon")
+    paper_clip = chat.get_by_role("button", name="Attach an image or file")
     if phone:
         expect(new_chat).to_be_hidden()  # the list is behind the thread on a phone
     else:
         expect(new_chat).to_be_visible()
         expect(new_chat).to_be_enabled()
-    expect(paper_clip).to_be_disabled()
+    expect(paper_clip).to_be_enabled()
     back = chat.get_by_role("button", name="Chats")
     if phone:
         # the back arrow returns to the list
@@ -170,3 +170,53 @@ def test_new_chat_in_the_browser(page, live_world):
     expect(chat.get_by_text("limits how many marketing messages a person gets").first).to_be_visible()
     expect(chat.get_by_text("Utility template").first).to_be_visible()
     live.graph.answer_ok()
+
+
+@pytest.mark.parametrize("page", SIZES, indirect=True)
+def test_media_in_the_browser(page, live_world, tmp_path, monkeypatch):
+    from playwright.sync_api import expect
+
+    from live.harness import FAKE_JPEG, FAKE_PDF
+
+    monkeypatch.setattr(config, "MEDIA_BUCKET", "")
+    monkeypatch.setattr(config, "MEDIA_LOCAL_DIR", str(tmp_path / "media"))
+    live = live_world
+    wa_id = live.new_customer()
+    live.customer_sends_media(wa_id, "image", "browser-img", "image/jpeg", FAKE_JPEG, caption="Look at this")
+    media_responses = []
+    page.on("response", lambda r: media_responses.append((r.url, r.status)) if "/api/inbox/media/" in r.url else None)
+    page.goto(f"{live.server.url}/dashboard/inbox/?c={live.conversation_id(wa_id)}")
+    chat = page.get_by_label("Chat", exact=True)
+
+    # the customer's photo is an <img> whose request returned 200, with its caption
+    image = chat.locator("img[src^='/api/inbox/media/']")
+    expect(image).to_be_visible()
+    expect(chat.get_by_text("Look at this")).to_be_visible()
+    decoded = (
+        "() => { const i = document.querySelector(\"img[src^='/api/inbox/media/']\"); "
+        "return !!i && i.complete && i.naturalWidth > 0; }"
+    )
+    page.wait_for_function(decoded)
+    assert any(status == 200 for _, status in media_responses), media_responses
+
+    # attach a PDF with a caption and send it: shows the document chip and the plain-words status
+    chat.get_by_test_id("attach-input").set_input_files(
+        files=[{"name": "Quote.pdf", "mimeType": "application/pdf", "buffer": FAKE_PDF}]
+    )
+    expect(chat.get_by_test_id("attachment-preview")).to_be_visible()
+    chat.get_by_label("Caption (optional)").fill("The quote")
+    chat.get_by_role("button", name="Send file").click()
+    bubble = chat.locator('[data-sender="human"]')
+    expect(bubble.get_by_text("The quote")).to_be_visible()
+    expect(bubble.get_by_text("Quote.pdf").first).to_be_visible()
+    expect(bubble.get_by_text("Accepted by WhatsApp, not delivered yet")).to_be_visible()
+    assert live.graph.media_sent[-1]["type"] == "document" and live.graph.media_sent[-1]["filename"] == "Quote.pdf"
+    assert live.graph.uploads[-1]["bytes"] == FAKE_PDF
+
+    # a .zip is refused in the browser before anything is sent
+    sent_before = len(live.graph.uploads)
+    chat.get_by_test_id("attach-input").set_input_files(
+        files=[{"name": "archive.zip", "mimeType": "application/zip", "buffer": b"PK\x03\x04" + b"0" * 50}]
+    )
+    expect(chat.get_by_text("This file type can't be sent on WhatsApp.")).to_be_visible()
+    assert len(live.graph.uploads) == sent_before
