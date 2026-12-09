@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 #: Longest a single download may take in total (each Graph call also has WHATSAPP_TIMEOUT).
 DOWNLOAD_SECONDS = 60.0
 
-_MIME = re.compile(r"^[a-z0-9][a-z0-9.+-]*/[a-z0-9][a-z0-9.+-]*(\s*;\s*[a-z0-9._=\"+ -]{1,60})?$", re.IGNORECASE)
+_MIME = re.compile(r"^[a-z0-9][a-z0-9.+-]*/[a-z0-9][a-z0-9.+-]*([ \t]*;[ \t]*[a-z0-9._=\"+ -]{1,60})?$", re.IGNORECASE)
 _EXTENSIONS = {
     "image/jpeg": ".jpg",
     "image/png": ".png",

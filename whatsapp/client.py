@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import IO
@@ -139,6 +140,8 @@ _MEDIA_HOST_SUFFIXES = (".facebook.com", ".fbsbx.com", ".fbcdn.net", ".whatsapp.
 
 def media_info(media_id: str, token: str) -> GraphResult:
     """Where a media id can be downloaded: `data` has url, mime_type, file_size, sha256, id."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", str(media_id)):
+        return GraphResult(False, error="invalid media id")
     return _call("GET", str(media_id), token)
 
 
@@ -167,11 +170,15 @@ def download_media(url: str, token: str) -> tuple[GraphResult, Iterator[bytes] |
         return GraphResult(False, error="download address is not a Meta address"), None
     try:
         resp = requests.get(
-            url, headers={"Authorization": f"Bearer {token}"}, timeout=config.WHATSAPP_TIMEOUT, stream=True
+            url,
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=config.WHATSAPP_TIMEOUT,
+            stream=True,
+            allow_redirects=False,
         )
     except requests.RequestException as exc:
         return GraphResult(False, error=f"network error: {type(exc).__name__}"), None
-    if resp.status_code >= 400:
+    if resp.status_code >= 300:  # redirects are not followed: the host check applies to the first address only
         resp.close()
         return GraphResult(False, error=f"HTTP {resp.status_code}: media download refused"), None
 
@@ -187,7 +194,8 @@ def download_media(url: str, token: str) -> tuple[GraphResult, Iterator[bytes] |
 def upload_media(
     phone_number_id: str, token: str, filename: str, content_type: str, data: bytes | IO[bytes]
 ) -> GraphResult:
-    """Upload a file to Meta (`data`: bytes or a file object, streamed). On success `data` has the new media `id`."""
+    """Upload a file to Meta (`data`: bytes or a file object). On success `data` has the new media `id`. Note: requests
+    reads the file into memory to build the body (about two copies of at most 16 MiB)."""
     return _call(
         "POST",
         f"{phone_number_id}/media",

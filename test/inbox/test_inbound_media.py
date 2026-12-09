@@ -263,3 +263,10 @@ def test_a_redelivered_media_message_is_downloaded_once(world_):
     world_.webhook("image", "m1", mime="image/jpeg", wamid=wamid)
     assert world_.calls.count(("download", "m1")) == 1
     assert len(world_.messages()) == 1
+
+
+def test_a_mime_with_a_line_break_is_not_kept():
+    from inbox import media
+
+    assert media.clean_mime("image/png\r\n;a=b") is None
+    assert media.clean_mime("audio/ogg; codecs=opus") == "audio/ogg; codecs=opus"

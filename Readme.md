@@ -443,8 +443,8 @@ JPEG/PNG/GIF/WebP, everything else as a download; no public or signed URLs).
 - **Failures never touch text chat.** A customer file that could not be saved (Meta or storage trouble) shows
   "Couldn't save this file"; opening it fetches it from Meta once more. A send of a file whose storage fails answers
   502 and nothing goes to the customer.
-- **Memory.** Files move in 1 MiB chunks; an upload (max 16 MiB) is spooled by the web framework and streamed on to
-  storage and to Meta, never read whole into memory. A download or view occupies one gunicorn thread meanwhile.
+- **Memory.** Files move in 1 MiB chunks; an upload (max 16 MiB) is spooled by the web framework and streamed to
+  storage; the call to Meta (`requests`) builds its body in memory, about two copies (at most about 32 MiB per send). A download or view occupies one gunicorn thread meanwhile.
 - **Local dev:** with `MEDIA_BUCKET` unset, files are written to `.media/`. Live test: `test/live/test_media_journey.py`.
 
 Code: `inbox/` (schema, repository, service, handoff, alerts, backfill, media_store, media, media_rules), `api/inbox.py`, and the page in

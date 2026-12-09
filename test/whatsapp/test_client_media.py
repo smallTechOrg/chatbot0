@@ -128,3 +128,16 @@ def test_send_media_payloads(graph):
     assert sent["document"] == {"id": "up2", "caption": "Invoice", "filename": "inv.pdf"}
     client.send_media("555", "TOK", "919876543210", "image", "up3")
     assert json.loads(Handler.log[-1][4])["image"] == {"id": "up3"}
+
+
+def test_redirects_are_not_followed_and_ids_are_checked(graph, monkeypatch):
+    class Redirecting(Handler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", "http://127.0.0.1:9/internal")
+            self.end_headers()
+
+    graph.RequestHandlerClass = Redirecting
+    result, chunks = client.download_media(f"http://127.0.0.1:{graph.server_port}/file/x", "TOK")
+    assert not result.ok and chunks is None and "302" in result.error
+    assert not client.media_info("../x?y=1", "TOK").ok

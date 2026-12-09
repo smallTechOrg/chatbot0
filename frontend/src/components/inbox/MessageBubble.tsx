@@ -16,6 +16,14 @@ const MEDIA_LABEL: Record<string, string> = {
 };
 const FILE_KINDS = new Set(["image", "audio", "video", "document", "sticker"]);
 
+const STALE_PENDING_MS = 2 * 60 * 1000;
+
+/** A customer file still "pending" long after it arrived: its download never finished. */
+function stalePending(message: InboxMessage, now: number): boolean {
+  if (message.direction !== "in" || message.media?.status !== "pending") return false;
+  return now - new Date(message.updated_at).getTime() > STALE_PENDING_MS;
+}
+
 export default function MessageBubble({
   message,
   currentUserId,
@@ -41,7 +49,7 @@ export default function MessageBubble({
           {label && <p className="mb-0.5 text-[11px] font-semibold text-muted">{label}</p>}
           {message.media ? (
             <div className="mb-1">
-              <MediaView kind={message.kind} media={message.media} />
+              <MediaView kind={message.kind} media={message.media} stale={stalePending(message, now)} />
             </div>
           ) : (
             mediaLabel && (

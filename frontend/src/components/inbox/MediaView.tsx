@@ -13,12 +13,13 @@ const KIND_LABEL: Record<string, string> = {
   sticker: "Sticker",
 };
 
-export default function MediaView({ kind, media }: { kind: string; media: InboxMedia }) {
+export default function MediaView({ kind, media, stale = false }: { kind: string; media: InboxMedia; stale?: boolean }) {
   const [broken, setBroken] = useState(false);
   const name = media.filename || KIND_LABEL[kind] || "File";
   const label = KIND_LABEL[kind] ?? "File";
 
-  if (media.status === "pending") {
+  // A download that never finished (the server stopped mid-way) stays pending: after a while offer a retry.
+  if (media.status === "pending" && !stale) {
     return (
       <p className="rounded-md bg-line/60 px-2 py-1 text-xs" role="status">
         {media.url ? `Loading ${label.toLowerCase()}…` : `Uploading ${name}…`}
@@ -28,7 +29,7 @@ export default function MediaView({ kind, media }: { kind: string; media: InboxM
   if (media.status === "too_large") {
     return <p className="rounded-md bg-line/60 px-2 py-1 text-xs font-semibold">File too large to keep</p>;
   }
-  if (media.status === "failed" || broken) {
+  if (media.status === "failed" || media.status === "pending" || broken) {
     return (
       <p className="rounded-md bg-line/60 px-2 py-1 text-xs">
         <span className="font-semibold">Couldn&apos;t save this file</span>{" "}

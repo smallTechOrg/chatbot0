@@ -140,6 +140,14 @@ describe("messages", () => {
     expect(screen.getByText("Loading photo…")).toBeTruthy();
   });
 
+  it("offers a retry for a customer file stuck pending for minutes", async () => {
+    open(conv(), [
+      msg({ id: 1, kind: "image", body: null, updated_at: "2020-01-01T00:00:00Z", media: { url: "/api/inbox/media/5", mime: "image/jpeg", filename: "a.jpg", size: null, status: "pending" } }),
+    ]);
+    await mount();
+    expect(screen.getByRole("link", { name: "Try again" }).getAttribute("href")).toBe("/api/inbox/media/5");
+  });
+
   it("falls back to the failure line when an image does not load", async () => {
     open(conv(), [msg({ id: 1, kind: "image", body: null, media: { url: "/api/inbox/media/1", mime: "image/jpeg", filename: "a.jpg", size: 1, status: "stored" } })]);
     await mount();
