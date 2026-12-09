@@ -191,3 +191,23 @@ def test_get_or_create_rejects_an_unknown_mode(site):
 def test_record_template_on_a_missing_conversation_raises(site):
     with pytest.raises(repo.ConversationNotFound):
         repo.record_template(987654321, None, "x", "t", "en", True, None, None, None)
+
+
+def test_a_status_that_arrives_before_the_row_is_applied_on_the_retry(site, graph, monkeypatch):
+    import time
+
+    from whatsapp import service
+
+    monkeypatch.setattr(service, "STATUS_RETRY_SECONDS", 0.2)
+    event = {"message_id": "wamid.early-1", "status": "delivered", "error": None, "code": None}
+    conn = {"id": site["connection"]["id"]}
+    service._handle_status(conn, event)  # nothing to update yet: a retry is scheduled
+    graph["send"] = GraphResult(True, {"messages": [{"id": "wamid.early-1"}]})
+    result = send(site)
+    assert result["ok"] is True
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if repo.get_message(result["message_id"])["status"] == "delivered":
+            break
+        time.sleep(0.1)
+    assert repo.get_message(result["message_id"])["status"] == "delivered"

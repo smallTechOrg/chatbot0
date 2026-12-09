@@ -439,7 +439,13 @@ def _template_fields(data: Mapping[str, Any]) -> tuple[str, str, Any, Any]:
 
 
 def _send_template_into(
-    user: dict, conversation: dict, connection: dict, data: Mapping[str, Any], started: float, action: str
+    user: dict,
+    conversation: dict,
+    connection: dict,
+    data: Mapping[str, Any],
+    started: float,
+    action: str,
+    validated: bool = False,
 ) -> dict:
     """Take over, send the template into *conversation* and record it. Returns {message, conversation}."""
     from whatsapp import outreach
@@ -447,7 +453,11 @@ def _send_template_into(
     name, language, body_params, header_params = _template_fields(data)
     try:
         # Validation first (no Graph call, nothing recorded) so a bad request never takes the chat over.
-        outreach.check_template_request(connection, conversation["wa_id"], name, language, body_params, header_params)
+        # `validated`: the caller just did it (and created the chat after), so do not ask Meta's list again.
+        if not validated:
+            outreach.check_template_request(
+                connection, conversation["wa_id"], name, language, body_params, header_params
+            )
     except outreach.OutreachError as exc:
         _log_write(action, conversation, user, f"rejected_{exc.status}", started)
         raise InboxError(exc.message, exc.status) from exc
@@ -522,5 +532,5 @@ def start_chat(user: dict, data: Mapping[str, Any]) -> tuple[dict, bool]:
         except outreach.OutreachError as exc:
             raise InboxError(exc.message, exc.status) from exc
         conversation, created = repository.get_or_create_conversation(connection, to, "human", user)
-    payload = _send_template_into(user, conversation, connection, data, started, "start_chat")
+    payload = _send_template_into(user, conversation, connection, data, started, "start_chat", validated=created)
     return {"conversation": payload["conversation"], "message": payload["message"]}, created

@@ -188,7 +188,10 @@ def _outreach_connection(user: dict[str, Any], connection_id: str) -> dict[str, 
 
 def credentials_for_send(user: dict[str, Any], connection_id: str) -> dict[str, Any]:
     """The connection with credentials for a user who may send from it (the inbox's New chat)."""
-    return _outreach_connection(user, connection_id)
+    connection = _outreach_connection(user, connection_id)
+    if connection is None:
+        raise WhatsAppError("This WhatsApp number is no longer connected.", 409)
+    return connection
 
 
 def templates(user: dict[str, Any], connection_id: str) -> list[dict[str, Any]]:

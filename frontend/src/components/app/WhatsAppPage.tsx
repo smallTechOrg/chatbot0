@@ -5,7 +5,7 @@ import { ApiError, whatsapp, type GraphCheck, type WhatsAppConnection } from "@/
 import { alertError, alertOk, btnPrimary, btnSecondary, card, input, label } from "./classes";
 import { useMe } from "./SessionContext";
 import DisplayNameStatus from "./DisplayNameStatus";
-import OutreachPanel from "./OutreachPanel";
+import OutreachPanel, { notSentText } from "./OutreachPanel";
 
 function describeCheck(check: GraphCheck | null | undefined): { ok: boolean; text: string } | null {
   if (!check) return null;
@@ -105,7 +105,7 @@ function ConnectionCard({ connection, editable, domainKeys, onChanged }: { conne
               e.preventDefault();
               void run(async () => {
                 const { result } = await whatsapp.test(connection.id, to, "");
-                return result.ok ? { ok: true, text: `Sent to ${result.to}.` } : { ok: false, text: `Not sent: ${result.error ?? "unknown error"}. ${result.hint ?? ""}`.trim() };
+                return result.ok ? { ok: true, text: `Sent to ${result.to}.` } : { ok: false, text: notSentText(result.error, result.hint) };
               });
             }}
           >
