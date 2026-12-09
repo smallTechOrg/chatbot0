@@ -1,5 +1,5 @@
 "use client";
-// The top of the chat list: tabs, search, the WhatsApp number and Site selects, and the New chat button (a stub).
+// The top of the chat list: tabs, search, the WhatsApp number and Site selects, and the New chat button.
 import { useEffect, useRef, useState } from "react";
 import type { InboxConnectionOption, InboxView } from "@/lib/api";
 import { input } from "@/components/app/classes";
@@ -23,6 +23,7 @@ export default function FiltersBar({
   domain,
   onConnection,
   onDomain,
+  onNewChat,
 }: {
   view: InboxView;
   onView: (view: InboxView) => void;
@@ -34,6 +35,7 @@ export default function FiltersBar({
   domain: string;
   onConnection: (id: string) => void;
   onDomain: (key: string) => void;
+  onNewChat: () => void;
 }) {
   const [text, setText] = useState("");
   const onSearchRef = useRef(onSearch);
@@ -51,10 +53,8 @@ export default function FiltersBar({
         <h1 className="flex-1 text-lg font-bold">Inbox</h1>
         <button
           type="button"
-          disabled
-          title="Start a chat with a template - coming next"
-          aria-label="Start a chat with a template - coming next"
-          className="inline-flex min-h-9 items-center rounded-md border border-line px-3 text-sm font-semibold text-muted disabled:cursor-not-allowed disabled:opacity-60"
+          onClick={onNewChat}
+          className="inline-flex min-h-9 items-center rounded-md border border-ink px-3 text-sm font-semibold hover:bg-surface focus-visible:outline-2 focus-visible:outline-ink"
         >
           New chat
         </button>

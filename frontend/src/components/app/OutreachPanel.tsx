@@ -26,6 +26,13 @@ function errorText(err: unknown, fallback: string): string {
   return err instanceof ApiError ? err.message : fallback;
 }
 
+/** "Not sent: <reason>." plus Meta's plain-words hint when there is one. */
+export function notSentText(error?: string | null, hint?: string | null): string {
+  const reason = (error ?? "").trim().replace(/[.\s]+$/, "") || "unknown error";
+  const advice = (hint ?? "").trim();
+  return advice ? `Not sent: ${reason}. ${advice}` : `Not sent: ${reason}.`;
+}
+
 /** Send an approved message template to one number, and watch what happens to the messages sent from this number. */
 export default function OutreachPanel({ connection, onChanged }: { connection: WhatsAppConnection; onChanged?: () => void }) {
   const id = connection.id;
@@ -95,7 +102,7 @@ export default function OutreachPanel({ connection, onChanged }: { connection: W
       setNotice(
         result.ok
           ? { ok: true, text: `Accepted by Meta for ${result.to}. Delivery status updates below.` }
-          : { ok: false, text: `Not sent: ${result.error ?? "unknown error"}. ${result.hint ?? ""}`.trim() },
+          : { ok: false, text: notSentText(result.error, result.hint) },
       );
     } catch (err) {
       setNotice({ ok: false, text: errorText(err, "That did not work. Please try again.") });

@@ -181,3 +181,46 @@ export function formatListTime(iso: string | null | undefined, now: Date | numbe
   const text = `${date.getDate()} ${MONTHS[date.getMonth()]}`;
   return date.getFullYear() === today.getFullYear() ? text : `${text} ${date.getFullYear()}`;
 }
+
+const PLACEHOLDER = /\{\{\s*([^{}\s]+)\s*\}\}/g;
+
+/** How many values a piece of template text needs: the highest `{{n}}` in it (0 when none). */
+export function paramCount(text: string | null | undefined): number {
+  let highest = 0;
+  for (const match of (text ?? "").matchAll(PLACEHOLDER)) {
+    if (/^\d+$/.test(match[1])) highest = Math.max(highest, Number(match[1]));
+  }
+  return highest;
+}
+
+function fill(text: string, params: string[]): string {
+  return text.replace(PLACEHOLDER, (whole, key: string) => {
+    if (!/^\d+$/.test(key)) return whole;
+    const value = params[Number(key) - 1];
+    return value === undefined ? whole : value;
+  });
+}
+
+/** The text the person sees (mirrors whatsapp/outreach.py render): header, body and footer, joined by a blank line. */
+export function renderTemplate(
+  template: { header: string; body: string; footer: string },
+  headerParams: string[],
+  bodyParams: string[],
+): string {
+  return [fill(template.header, headerParams), fill(template.body, bodyParams), template.footer]
+    .filter((part) => part)
+    .join("\n\n");
+}
+
+/** The number as digits when it looks like a phone number with country code (7-15 digits after removing + space -). */
+export function normalizeRecipient(raw: string): string | null {
+  const digits = raw.replace(/[+\s-]/g, "");
+  return /^\d{7,15}$/.test(digits) ? digits : null;
+}
+
+export const RECIPIENT_PLACEHOLDER = "Number with country code, e.g. 919876543210";
+export const RECIPIENT_ERROR = "Enter the number with its country code: 7 to 15 digits.";
+
+export const MARKETING_NOTE =
+  "Marketing template: Meta may refuse it if the person got many marketing messages lately. " +
+  "It usually works once the customer has written to you in the last 24 hours, or use a Utility template.";

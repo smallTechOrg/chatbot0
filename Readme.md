@@ -377,6 +377,8 @@ search by name or the last digits of a number; filter by WhatsApp number and sit
 | `POST /api/inbox/conversations/<id>/takeover` | `{"reason": "button" or "typing"}`: a person takes the chat |
 | `POST /api/inbox/conversations/<id>/handback` | the bot takes the chat back |
 | `POST /api/inbox/conversations/<id>/messages` | `{"text"}`: send a text as a person (201) |
+| `POST /api/inbox/conversations/<id>/template` | `{"template", "language", "body_params", "header_params"}`: send an approved template as a person, in or outside the 24-hour window; takes the chat over (201) |
+| `POST /api/inbox/conversations` | `{"connection_id", "to", "template", "language", "body_params", "header_params"}`: start a chat with a template (201), or send into the existing chat with that number (200) |
 | `GET /api/inbox/filters` | the numbers and sites for the filter boxes |
 
 **Settings** (`core/config.py`, all optional):
@@ -410,6 +412,15 @@ search by name or the last digits of a number; filter by WhatsApp number and sit
 - **Stubbed until later phases** (visible but disabled, each labelled): **New chat** and **Choose a template** in the
   window-closed panel (coming next), and the paper clip and `[Photo]`-style chips for media (coming soon: images and
   files).
+
+**Templates (phase 2).** When the 24-hour window is closed the composer offers the template picker; **New chat**
+(top of the list) starts a chat with a number by template, in human mode. Sends from the WhatsApp page's "Send a
+template" panel also show in the inbox thread, as system messages, without changing the mode. When Meta refuses a send
+the thread says why in plain words (`whatsapp/input.py` `SEND_HINTS`), for example 131049: "Meta did not deliver this
+marketing message: it limits how many marketing messages a person gets. It usually works once the customer has
+written to you in the last 24 hours, or with a Utility template." Also explained: 131047 (window closed), 131026 (not
+reachable on WhatsApp), 131051 and the 132000-series (template value problems). Live test:
+`test/live/test_template_journey.py`.
 
 Code: `inbox/` (schema, repository, service, handoff, alerts, backfill), `api/inbox.py`, and the page in
 `frontend/src/components/inbox/`.

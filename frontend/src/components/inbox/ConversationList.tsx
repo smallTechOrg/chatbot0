@@ -34,6 +34,7 @@ export default function ConversationList({
   domain,
   onConnection,
   onDomain,
+  onNewChat,
 }: {
   rows: InboxConversation[];
   loading: boolean;
@@ -56,6 +57,7 @@ export default function ConversationList({
   domain: string;
   onConnection: (id: string) => void;
   onDomain: (key: string) => void;
+  onNewChat: () => void;
 }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -70,6 +72,7 @@ export default function ConversationList({
         domain={domain}
         onConnection={onConnection}
         onDomain={onDomain}
+        onNewChat={onNewChat}
       />
       {reconnecting && (
         <div role="status" className="bg-gold/20 px-3 py-1 text-center text-xs font-semibold">

@@ -186,6 +186,14 @@ def _outreach_connection(user: dict[str, Any], connection_id: str) -> dict[str, 
     return repository.get_connection_with_credentials(connection_id)
 
 
+def credentials_for_send(user: dict[str, Any], connection_id: str) -> dict[str, Any]:
+    """The connection with credentials for a user who may send from it (the inbox's New chat)."""
+    connection = _outreach_connection(user, connection_id)
+    if connection is None:
+        raise WhatsAppError("This WhatsApp number is no longer connected.", 409)
+    return connection
+
+
 def templates(user: dict[str, Any], connection_id: str) -> list[dict[str, Any]]:
     return outreach.list_templates(_outreach_connection(user, connection_id))
 
@@ -206,7 +214,13 @@ def send_template(user: dict[str, Any], connection_id: str, data: dict[str, Any]
     if not result["ok"]:
         if result.get("code") in TOKEN_ERROR_CODES:
             repository.mark_error(connection_id, result["error"], needs_attention=True)
-        return {"ok": False, "error": result["error"], "hint": SEND_HINTS.get(result.get("code"), "")}
+        return {
+            "ok": False,
+            "error": result["error"],
+            "hint": SEND_HINTS.get(result.get("code"), ""),
+            "message_id": result.get("message_id"),
+            "conversation_id": result.get("conversation_id"),
+        }
     return result
 
 

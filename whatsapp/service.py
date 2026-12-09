@@ -11,6 +11,7 @@ are pull-only: the customer writes first, so free-form replies are allowed
 from __future__ import annotations
 
 import logging
+import threading
 import time
 import uuid
 from collections.abc import Iterator
@@ -161,10 +162,29 @@ def _handle_status(conn: dict, event: dict) -> None:
     started = time.monotonic()
     repository.update_outbound_status(conn["id"], event["message_id"], event["status"], event["error"], event["code"])
     changed = inbox_repo.apply_status(event["message_id"], event["status"], event["error"], event["code"])
+    if not changed:
+        _retry_status_later(event)
     logger.info(
         f"[INBOX] action=status conversation=- tenant=- user=- outcome={event['status']}"
         f"{'' if changed else '_ignored'} latency_ms={_ms(started)}"
     )
+
+
+STATUS_RETRY_SECONDS = 3.0
+
+
+def _retry_status_later(event: dict) -> None:
+    """A template's inbox row is written right after Meta accepts it; a very fast status can arrive first."""
+
+    def retry() -> None:
+        try:
+            inbox_repo.apply_status(event["message_id"], event["status"], event["error"], event["code"])
+        except Exception:
+            logger.exception("[INBOX] status retry failed")
+
+    timer = threading.Timer(STATUS_RETRY_SECONDS, retry)
+    timer.daemon = True
+    timer.start()
 
 
 def _ms(started: float) -> int:

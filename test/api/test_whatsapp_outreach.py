@@ -86,6 +86,7 @@ def setup(world):
     with db_pool.get_connection() as conn, conn.cursor() as cur:
         for c in made:
             cur.execute("DELETE FROM whatsapp_outbound WHERE connection_id = %s", (c["id"],))
+            cur.execute("DELETE FROM wa_conversations WHERE connection_id = %s", (c["id"],))  # the inbox record
             cur.execute("DELETE FROM whatsapp_connections WHERE id = %s", (c["id"],))
             sid = session_id_for(c["phone_number_id"], TO)
             cur.execute("DELETE FROM chat_info WHERE session_id = %s", (sid,))
@@ -249,6 +250,34 @@ def test_a_send_goes_to_meta_is_recorded_and_gives_the_bot_context(app, setup, g
     with db_pool.get_connection() as conn, conn.cursor() as cur:
         cur.execute("SELECT channel, mobile, domain FROM chat_info WHERE session_id = %s", (session_id,))
         assert cur.fetchone() == ("whatsapp", f"+{TO}", setup["a"]["key"])
+
+
+def test_a_test_panel_send_appears_in_the_inbox_as_a_system_message_and_keeps_the_bot(app, setup, graph):
+    from inbox import repository as inbox_repo
+
+    c = setup["connection"](setup["a"])
+    client, csrf = as_user(app, "a@outreach-test.invalid")
+    out = send(client, csrf, c["id"]).get_json()["result"]
+    conversation = inbox_repo.get_conversation(out["conversation_id"])
+    assert conversation["mode"] == "bot" and conversation["wa_id"] == TO and conversation["connection_id"] == c["id"]
+    (message,) = inbox_repo.thread(conversation["id"], None, 10)
+    assert message["id"] == out["message_id"] and message["sender"] == "system" and message["kind"] == "template"
+    assert message["status"] == "accepted" and message["wa_message_id"] == "wamid.TEST1"
+    assert message["body"] == "Hi Asha\n\nYour order A1 ships on Friday.\n\nThanks"
+    # Meta's delivery status reaches both the outbound log and the thread
+    webhook(app, c, status_payload(c["phone_number_id"], "wamid.TEST1", "delivered"))
+    assert inbox_repo.thread(conversation["id"], None, 10)[0]["status"] == "delivered"
+
+
+def test_a_refused_test_panel_send_is_in_the_inbox_as_failed(app, setup, graph):
+    from inbox import repository as inbox_repo
+
+    c = setup["connection"](setup["a"])
+    graph["send"] = GraphResult(False, None, "HTTP 400: Template does not exist (code 132001)", 132001)
+    client, csrf = as_user(app, "a@outreach-test.invalid")
+    out = send(client, csrf, c["id"]).get_json()["result"]
+    (message,) = inbox_repo.thread(out["conversation_id"], None, 10)
+    assert message["status"] == "failed" and message["error_code"] == 132001
 
 
 def test_a_template_without_placeholders_sends_no_components(app, setup, graph):

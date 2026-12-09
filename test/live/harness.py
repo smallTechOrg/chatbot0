@@ -39,11 +39,26 @@ class _Server:
         self._thread.join(timeout=5)
 
 
+WABA_ID = "1100220033"
+# The one approved template the fake Graph lists (GET /{waba_id}/message_templates).
+FAKE_TEMPLATES = [
+    {
+        "name": "order_update",
+        "language": "en",
+        "status": "APPROVED",
+        "category": "UTILITY",
+        "components": [{"type": "BODY", "text": "Hi {{1}}, your order is ready."}],
+    }
+]
+
+
 class FakeGraph:
     """Meta's Graph API for sending: records each message, answers wamid.fake-<n>, or an error when told to."""
 
     def __init__(self):
-        self.sent: list[dict] = []  # {"phone_number_id", "to", "body", "token"}
+        self.sent: list[dict] = []  # {"phone_number_id", "to", "body", "token"}: text messages
+        self.templates_sent: list[dict] = []  # {"phone_number_id", "to", "name", "language", "components", "wamid"}
+        self.template_list_calls = 0
         self.error: dict | None = None  # {"status": 400, "code": 131047, "message": "..."}: answered to every send
         self._count = 0
         self._lock = threading.Lock()
@@ -58,6 +73,20 @@ class FakeGraph:
                     return jsonify({"error": {"message": err["message"], "code": err["code"]}}), err["status"]
                 self._count += 1
                 wamid = f"wamid.fake-{self._count}"
+                if payload.get("type") == "template":
+                    template = payload.get("template") or {}
+                    self.templates_sent.append(
+                        {
+                            "phone_number_id": phone_number_id,
+                            "to": payload.get("to"),
+                            "name": template.get("name"),
+                            "language": (template.get("language") or {}).get("code"),
+                            "components": template.get("components") or [],
+                            "token": request.headers.get("Authorization", "").removeprefix("Bearer "),
+                            "wamid": wamid,
+                        }
+                    )
+                    return jsonify({"messaging_product": "whatsapp", "messages": [{"id": wamid}]})
                 self.sent.append(
                     {
                         "phone_number_id": phone_number_id,
@@ -68,6 +97,12 @@ class FakeGraph:
                     }
                 )
             return jsonify({"messaging_product": "whatsapp", "messages": [{"id": wamid}]})
+
+        @app.get("/<version>/<waba_id>/message_templates")
+        def message_templates(version, waba_id):
+            with self._lock:
+                self.template_list_calls += 1
+            return jsonify({"data": [dict(t) for t in FAKE_TEMPLATES]})
 
         self.server = _Server(app)
 
@@ -159,8 +194,8 @@ class LiveWorld:
         self.inbox_world.connection_ids.append(self.connection["id"])
         with db_pool.get_connection() as conn:
             conn.execute(
-                "UPDATE whatsapp_connections SET display_number = %s WHERE id = %s",
-                ("+91 91878 78068", self.connection["id"]),
+                "UPDATE whatsapp_connections SET display_number = %s, waba_id = %s WHERE id = %s",
+                ("+91 91878 78068", WABA_ID, self.connection["id"]),
             )
         email = f"live-{uuid.uuid4().hex[:8]}@inbox-test.invalid"
         user = auth_repository.create_user(self.tenant["id"], email, True)

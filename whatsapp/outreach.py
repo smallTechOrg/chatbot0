@@ -19,6 +19,7 @@ from typing import Any
 
 from chat.history import get_session_history
 from core.errors import ServiceError
+from inbox import repository as inbox_repo
 from whatsapp import client, repository
 from whatsapp.service import REQUEST_TYPE, session_id_for
 
@@ -145,24 +146,53 @@ def _clean_params(values: Any, expected: int, what: str) -> list[str]:
     return values
 
 
-def send_template(
+def _record_in_inbox(
+    connection: dict[str, Any],
+    to: str,
+    sender: dict[str, Any] | None,
+    conversation_id: int | None,
+    text: str,
+    template_name: str,
+    language: str,
+    ok: bool,
+    wa_message_id: str | None,
+    error: str | None,
+    error_code: int | None,
+) -> tuple[int | None, int | None]:
+    """Record the send in the inbox thread. Never raises: the template is already with Meta (or refused)."""
+    try:
+        if conversation_id is None:
+            conversation, _ = inbox_repo.get_or_create_conversation(
+                connection, to, "human" if sender else "bot", sender
+            )
+            conversation_id = conversation["id"]
+        message_id = inbox_repo.record_template(
+            conversation_id, sender, text, template_name, language, ok, wa_message_id, error, error_code
+        )
+        return message_id, conversation_id
+    except Exception:
+        logger.exception(f"[WHATSAPP] connection {connection['id']}: template send done but the inbox write failed")
+        return None, conversation_id
+
+
+def normalize_recipient(to_wa_id: str) -> str:
+    """The recipient as digits with country code; OutreachError (400) when it is not 7-15 digits."""
+    to = (to_wa_id or "").strip().replace(" ", "").replace("-", "").lstrip("+")
+    if not RECIPIENT_DIGITS.match(to):
+        raise OutreachError("Enter the recipient with country code, digits only, e.g. 919876543210.", 400)
+    return to
+
+
+def _checked_request(
     connection: dict[str, Any],
     to_wa_id: str,
     template_name: str,
     language: str,
-    body_params: list[str],
-    header_params: list[str] | None = None,
-) -> dict[str, Any]:
-    """
-    Send an approved template from *connection* (with credentials) to *to_wa_id*.
-
-    Raises OutreachError for a request that cannot be sent (bad number, unknown or unapproved template, wrong number
-    of values). Returns {"ok": True, "id", "to", "wa_message_id", "status", "text"} once Meta accepted it, or
-    {"ok": False, "error", "code", "id"} when Meta refused it (the refusal is recorded too).
-    """
-    to = (to_wa_id or "").strip().replace(" ", "").replace("-", "").lstrip("+")
-    if not RECIPIENT_DIGITS.match(to):
-        raise OutreachError("Enter the recipient with country code, digits only, e.g. 919876543210.", 400)
+    body_params: list[str] | None,
+    header_params: list[str] | None,
+) -> tuple[str, dict[str, Any], list[str], list[str]]:
+    """Everything that can be refused before Meta is called. Returns (to, template, body values, header values)."""
+    to = normalize_recipient(to_wa_id)
     template = next(
         (t for t in list_templates(connection) if t["name"] == template_name and t["language"] == language), None
     )
@@ -174,6 +204,47 @@ def send_template(
         raise OutreachError(f"Template {template_name!r} cannot be sent from here. {template['problem']}", 400)
     body_values = _clean_params(body_params, template["body_params"], "body")
     header_values = _clean_params(header_params, template["header_params"], "header")
+    return to, template, body_values, header_values
+
+
+def check_template_request(
+    connection: dict[str, Any],
+    to_wa_id: str,
+    template_name: str,
+    language: str,
+    body_params: list[str] | None,
+    header_params: list[str] | None = None,
+) -> None:
+    """Raise OutreachError when the send would be refused before Meta is called; sends and records nothing."""
+    _checked_request(connection, to_wa_id, template_name, language, body_params, header_params)
+
+
+def send_template(
+    connection: dict[str, Any],
+    to_wa_id: str,
+    template_name: str,
+    language: str,
+    body_params: list[str],
+    header_params: list[str] | None = None,
+    sender: dict[str, Any] | None = None,
+    conversation_id: int | None = None,
+) -> dict[str, Any]:
+    """
+    Send an approved template from *connection* (with credentials) to *to_wa_id*.
+
+    Raises OutreachError for a request that cannot be sent (bad number, unknown or unapproved template, wrong number
+    of values). Returns {"ok": True, "id", "to", "wa_message_id", "status", "text", "message_id",
+    "conversation_id"} once Meta accepted it, or {"ok": False, "error", "code", "id", "message_id",
+    "conversation_id"} when Meta refused it (the refusal is recorded too). `id` is the whatsapp_outbound row;
+    `message_id` / `conversation_id` are the inbox rows (None when the inbox write failed: logged, never raised).
+
+    The send is recorded in the inbox thread: with `sender` (a users row) as a human message, without as `system`
+    (the dashboard test panel). Sending never changes the chat's mode. `conversation_id` names the chat; without it
+    the chat of (connection, recipient) is found or created (human mode with a sender, bot mode without).
+    """
+    to, template, body_values, header_values = _checked_request(
+        connection, to_wa_id, template_name, language, body_params, header_params
+    )
 
     components = []
     if header_values:
@@ -189,12 +260,25 @@ def send_template(
         row_id = repository.record_outbound(
             connection["id"], to, "template", template_name, text, "failed", error=error, error_code=result.code
         )
-        return {"ok": False, "id": row_id, "error": error, "code": result.code}
+        message_id, conv_id = _record_in_inbox(
+            connection, to, sender, conversation_id, text, template_name, language, False, None, error, result.code
+        )
+        return {
+            "ok": False,
+            "id": row_id,
+            "error": error,
+            "code": result.code,
+            "message_id": message_id,
+            "conversation_id": conv_id,
+        }
 
     messages = (result.data or {}).get("messages") or [{}]
     wa_message_id = messages[0].get("id")
     row_id = repository.record_outbound(
         connection["id"], to, "template", template_name, text, "accepted", wa_message_id=wa_message_id
+    )
+    message_id, conv_id = _record_in_inbox(
+        connection, to, sender, conversation_id, text, template_name, language, True, wa_message_id, None, None
     )
     try:
         session_id = session_id_for(connection["phone_number_id"], to)
@@ -210,4 +294,6 @@ def send_template(
         "wa_message_id": wa_message_id,
         "status": "accepted",
         "text": text,
+        "message_id": message_id,
+        "conversation_id": conv_id,
     }

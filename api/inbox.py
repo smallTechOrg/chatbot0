@@ -79,6 +79,21 @@ def send_message(conversation_id: int):
     return jsonify(service.send_text(current_user(), conversation_id, _body().get("text"))), 201
 
 
+@inbox_bp.post("/conversations/<int:conversation_id>/template")
+@guarded
+@login_required
+def send_template(conversation_id: int):
+    return jsonify(service.send_template(current_user(), conversation_id, _body())), 201
+
+
+@inbox_bp.post("/conversations")
+@guarded
+@login_required
+def start_chat():
+    payload, created = service.start_chat(current_user(), _body())
+    return jsonify(payload), 201 if created else 200
+
+
 @inbox_bp.get("/filters")
 @guarded
 @login_required
