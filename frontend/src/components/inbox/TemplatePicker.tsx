@@ -112,13 +112,13 @@ export default function TemplatePicker<R extends { message: InboxMessage }>({
   const setValue = (index: number, value: string) =>
     setValues((current) => current.map((v, i) => (i === index ? value : v)));
 
-  const placeholders = (items: string[]) =>
-    items.map((v, i) => (v.trim() === "" ? `{{${i + 1}}}` : v));
+  const placeholders = (items: string[], names: string[] | undefined) =>
+    items.map((v, i) => (v.trim() === "" ? `{{${names?.[i] ?? i + 1}}}` : v));
   const preview = template
     ? renderTemplate(
         template,
-        placeholders(values.slice(0, headerCount)),
-        placeholders(values.slice(headerCount)),
+        placeholders(values.slice(0, headerCount), template.header_names),
+        placeholders(values.slice(headerCount), template.body_names),
       )
     : "";
 
@@ -157,7 +157,7 @@ export default function TemplatePicker<R extends { message: InboxMessage }>({
   return (
     <form
       onSubmit={send}
-      className={`flex min-h-0 flex-col gap-3 ${className}`}
+      className={`flex min-h-0 min-w-0 flex-col gap-3 ${className}`}
       aria-label="Choose a template"
     >
       <div
@@ -191,7 +191,7 @@ export default function TemplatePicker<R extends { message: InboxMessage }>({
         {templates && templates.length > 0 && (
           <ul
             aria-label="Templates"
-            className="max-h-[30dvh] space-y-1 overflow-y-auto"
+            className={`${template ? "max-h-[16dvh]" : "max-h-[30dvh]"} space-y-1 overflow-y-auto`}
           >
             {templates.map((t) => {
               const selected = keyOf(t) === chosen;
@@ -206,16 +206,14 @@ export default function TemplatePicker<R extends { message: InboxMessage }>({
                       selected ? "border-ink bg-surface" : "border-line"
                     } ${t.sendable ? "hover:bg-surface" : "cursor-not-allowed opacity-60"}`}
                   >
-                    <span className="block font-semibold">
+                    <span className="block break-words font-semibold">
                       {t.name}{" "}
                       <span className="font-normal text-muted">
                         ({t.language}, {t.category})
                       </span>
                     </span>
-                    <span className="block whitespace-pre-line text-xs text-muted">
-                      {[t.header, t.body, t.footer]
-                        .filter(Boolean)
-                        .join("\n\n")}
+                    <span className="block truncate text-xs text-muted">
+                      {t.body || t.header}
                     </span>
                     {!t.sendable && (
                       <span className="mt-1 block text-xs font-medium text-bad">
@@ -241,7 +239,12 @@ export default function TemplatePicker<R extends { message: InboxMessage }>({
             )}
             {values.map((value, i) => {
               const inHeader = i < headerCount;
-              const name = `${inHeader ? "Header" : "Body"} value ${inHeader ? i + 1 : i - headerCount + 1}`;
+              const placeholder = (inHeader ? template.header_names : template.body_names)?.[inHeader ? i : i - headerCount];
+              const name = template.named && placeholder
+                ? inHeader
+                  ? `${placeholder} (header)`
+                  : placeholder
+                : `${inHeader ? "Header" : "Body"} value ${inHeader ? i + 1 : i - headerCount + 1}`;
               return (
                 <div key={name}>
                   <label className={labelClass} htmlFor={`${uid}-${i}`}>
@@ -260,7 +263,7 @@ export default function TemplatePicker<R extends { message: InboxMessage }>({
               <p className={labelClass}>Preview</p>
               <p
                 data-testid="template-preview"
-                className="whitespace-pre-wrap rounded-md border border-line bg-green-100 px-3 py-2 text-sm"
+                className="whitespace-pre-wrap break-words rounded-md border border-line bg-green-100 px-3 py-2 text-sm"
               >
                 {preview}
               </p>

@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 CACHE_SECONDS = 60
 MAX_PARAM_LENGTH = 1024
 RECIPIENT_DIGITS = re.compile(r"^\d{7,15}$")
+_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _PLACEHOLDER = re.compile(r"\{\{\s*([^{}\s]+)\s*\}\}")
 
 _cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
@@ -76,8 +77,14 @@ def normalize_template(raw: dict[str, Any]) -> dict[str, Any]:
                 if "{{" in (button.get("url") or ""):
                     problem = problem or "It has a button with a variable link, which is not supported yet."
     header_names, body_names = _placeholders(header), _placeholders(body)
-    if not (_numbered(header_names) and _numbered(body_names)):
-        problem = problem or "It uses named placeholders, which are not supported yet."
+    every = header_names + body_names
+    named = any(not n.isdigit() for n in every)
+    if named:
+        # Meta's named format: every placeholder is a name, none is a position.
+        if any(n.isdigit() for n in every) or not all(_NAME.match(n) for n in every):
+            problem = problem or "It mixes numbered and named placeholders, which is not supported."
+    elif not (_numbered(header_names) and _numbered(body_names)):
+        problem = problem or "Its numbered placeholders are not in order ({{1}}, {{2}}, ...), which is not supported."
     status = raw.get("status") or "UNKNOWN"
     return {
         "name": raw.get("name") or "",
@@ -87,6 +94,9 @@ def normalize_template(raw: dict[str, Any]) -> dict[str, Any]:
         "header": header,
         "body": body,
         "footer": footer,
+        "named": named,
+        "header_names": header_names,
+        "body_names": body_names,
         "header_params": len(header_names),
         "body_params": len(body_names),
         "sendable": status == "APPROVED" and problem is None,
@@ -120,10 +130,19 @@ def list_templates(connection: dict[str, Any], force: bool = False) -> list[dict
 def render(template: dict[str, Any], header_params: list[str], body_params: list[str]) -> str:
     """The text the person sees: header, body (placeholders filled in) and footer."""
 
-    def fill(text: str, params: list[str]) -> str:
-        return _PLACEHOLDER.sub(lambda m: params[int(m.group(1)) - 1] if m.group(1).isdigit() else m.group(0), text)
+    def fill(text: str, params: list[str], names: list[str]) -> str:
+        def one(match: re.Match) -> str:
+            key = match.group(1)
+            index = int(key) - 1 if key.isdigit() else names.index(key) if key in names else -1
+            return params[index] if 0 <= index < len(params) else match.group(0)
 
-    parts = [fill(template["header"], header_params), fill(template["body"], body_params), template["footer"]]
+        return _PLACEHOLDER.sub(one, text)
+
+    parts = [
+        fill(template["header"], header_params, template.get("header_names") or []),
+        fill(template["body"], body_params, template.get("body_names") or []),
+        template["footer"],
+    ]
     return "\n\n".join(p for p in parts if p)
 
 
@@ -144,6 +163,17 @@ def _clean_params(values: Any, expected: int, what: str) -> list[str]:
                 400,
             )
     return values
+
+
+def _component(kind: str, values: list[str], names: list[str], named: bool) -> dict[str, Any]:
+    """One Graph template component. A named template (parameter_format NAMED) carries each parameter's name."""
+    parameters: list[dict[str, Any]] = []
+    for value, name in zip(values, names, strict=True):
+        if named:
+            parameters.append({"type": "text", "parameter_name": name, "text": value})
+        else:
+            parameters.append({"type": "text", "text": value})
+    return {"type": kind, "parameters": parameters}
 
 
 def _record_in_inbox(
@@ -248,9 +278,9 @@ def send_template(
 
     components = []
     if header_values:
-        components.append({"type": "header", "parameters": [{"type": "text", "text": v} for v in header_values]})
+        components.append(_component("header", header_values, template["header_names"], template["named"]))
     if body_values:
-        components.append({"type": "body", "parameters": [{"type": "text", "text": v} for v in body_values]})
+        components.append(_component("body", body_values, template["body_names"], template["named"]))
     text = render(template, header_values, body_values)
     token = connection["access_token"]
     result = client.send_template(connection["phone_number_id"], token, to, template_name, language, components)

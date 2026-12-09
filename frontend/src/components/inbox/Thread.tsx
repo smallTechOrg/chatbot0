@@ -283,7 +283,7 @@ export default function Thread({
   let lastDay: number | null = null;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-readme">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-readme">
       <header className="border-b border-line">
         <div className="flex items-center gap-3 px-4 py-3">
           <button type="button" onClick={onBack} aria-label="Chats" className="text-sm font-semibold md:hidden">
@@ -306,7 +306,7 @@ export default function Thread({
           Reconnecting...
         </div>
       )}
-      <div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto bg-surface px-4 py-3">
+      <div ref={scroller} onScroll={onScroll} className="min-h-24 flex-1 overflow-y-auto bg-surface px-4 py-3">
         {hasMore && (
           <div className="mb-2 text-center">
             <button type="button" className={btnSecondary} onClick={() => void loadEarlier()} disabled={loadingEarlier}>

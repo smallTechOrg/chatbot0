@@ -91,7 +91,7 @@ export default function Composer({
   };
 
   return (
-    <div className="border-t border-line bg-readme p-3">
+    <div className="flex min-h-0 max-h-[60%] min-w-0 flex-col border-t border-line bg-readme p-3">
       {error && (
         <p role="alert" className="mb-2 text-sm font-medium text-bad">
           {error}
@@ -175,11 +175,12 @@ export default function Composer({
           </div>
         )
       ) : (
-        <div className="rounded-md border border-line bg-surface p-3 text-sm">
-          <p>The 24-hour reply window is closed. WhatsApp only allows an approved template now.</p>
+        <div className="flex min-h-0 flex-col rounded-md border border-line bg-surface p-3 text-sm">
+          <p className="shrink-0">The 24-hour reply window is closed. WhatsApp only allows an approved template now.</p>
           {picking ? (
-            <div className="mt-3">
+            <div className="mt-3 flex min-h-0 flex-1 flex-col">
               <TemplatePicker
+                className="min-h-0 flex-1"
                 connectionId={connectionId}
                 submit={onSendTemplate}
                 onSent={() => setPicking(false)}

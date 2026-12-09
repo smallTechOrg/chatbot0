@@ -83,6 +83,48 @@ describe("TemplatePicker", () => {
     expect(screen.queryByRole("note")).toBeNull();
   });
 
+  it("lists each template as one compact line and keeps the full text for the preview", async () => {
+    mount();
+    const item = await screen.findByRole("button", { name: /order_update/ });
+    expect(item.textContent).not.toContain("Shop Co");
+    expect(item.textContent).toContain("Hi {{1}}, it ships {{2}}.");
+    expect(item.querySelector(".truncate")).toBeTruthy();
+  });
+
+  it("asks for one input per named placeholder, previews the values and sends them in order", async () => {
+    vi.mocked(whatsapp.templates).mockResolvedValue({
+      templates: [
+        tpl({
+          name: "enquiry_followup",
+          header: "",
+          header_params: 0,
+          header_names: [],
+          body: "Hi {{name}}, about your {{enquiry}}. Bye {{name}}.",
+          body_params: 2,
+          body_names: ["name", "enquiry"],
+          named: true,
+          footer: "",
+        }),
+      ],
+    });
+    const result = { message: msg({ status: "accepted" }) };
+    submit.mockResolvedValue(result);
+    mount();
+    fireEvent.click(await screen.findByRole("button", { name: /enquiry_followup/ }));
+    expect(screen.getByTestId("template-preview").textContent).toBe("Hi {{name}}, about your {{enquiry}}. Bye {{name}}.");
+    fireEvent.change(screen.getByLabelText("name"), { target: { value: "Maya" } });
+    fireEvent.change(screen.getByLabelText("enquiry"), { target: { value: "pricing" } });
+    expect(screen.getByTestId("template-preview").textContent).toBe("Hi Maya, about your pricing. Bye Maya.");
+    fireEvent.click(screen.getByRole("button", { name: "Send template" }));
+    await waitFor(() => expect(onSent).toHaveBeenCalledWith(result));
+    expect(submit).toHaveBeenCalledWith({
+      template: "enquiry_followup",
+      language: "en",
+      header_params: [],
+      body_params: ["Maya", "pricing"],
+    });
+  });
+
   it("keeps Send template disabled until every value is filled and the form allows it", async () => {
     const view = mount(false);
     fireEvent.click(await screen.findByRole("button", { name: /promo/ }));

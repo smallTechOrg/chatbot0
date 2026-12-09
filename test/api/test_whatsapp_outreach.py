@@ -33,6 +33,23 @@ META_TEMPLATES = [
     {"name": "welcome", "language": "en", "status": "APPROVED", "components": [{"type": "BODY", "text": "Welcome!"}]},
     {"name": "pending_one", "language": "en", "status": "PENDING", "components": [{"type": "BODY", "text": "Hi"}]},
     {
+        "name": "enquiry_followup",
+        "language": "en",
+        "status": "APPROVED",
+        "category": "UTILITY",
+        "parameter_format": "NAMED",
+        "components": [
+            {"type": "HEADER", "format": "TEXT", "text": "Hello {{name}}"},
+            {"type": "BODY", "text": "About your {{enquiry}}: we will call {{name}} soon."},
+        ],
+    },
+    {
+        "name": "mixed_one",
+        "language": "en",
+        "status": "APPROVED",
+        "components": [{"type": "BODY", "text": "{{1}} {{x}}"}],
+    },
+    {
         "name": "with_image",
         "language": "en",
         "status": "APPROVED",
@@ -391,3 +408,56 @@ def test_outbound_lists_the_latest_twenty(app, setup):
     client, _ = as_user(app, "a@outreach-test.invalid")
     rows = client.get(f"/api/whatsapp/connections/{c['id']}/outbound").get_json()["outbound"]
     assert len(rows) == 20
+
+
+# -- named placeholders (Meta's parameter_format NAMED) -------------------------------------------------------------
+
+
+def test_named_templates_are_sendable_with_their_names_and_mixed_ones_are_not(app, setup):
+    cid = setup["connection"](setup["a"])["id"]
+    client, _ = as_user(app, "a@outreach-test.invalid")
+    out = client.get(f"/api/whatsapp/connections/{cid}/templates").get_json()["templates"]
+    by_name = {t["name"]: t for t in out}
+    named = by_name["enquiry_followup"]
+    assert named["sendable"] and named["named"] and named["problem"] is None
+    assert named["header_names"] == ["name"] and named["body_names"] == ["enquiry", "name"]
+    assert named["header_params"] == 1 and named["body_params"] == 2
+    assert not by_name["order_update"]["named"] and by_name["order_update"]["body_names"] == ["1", "2"]
+    assert not by_name["mixed_one"]["sendable"] and "mixes" in by_name["mixed_one"]["problem"]
+
+
+def test_a_named_send_carries_parameter_name_and_renders_the_values(app, setup, graph):
+    c = setup["connection"](setup["a"])
+    client, csrf = as_user(app, "a@outreach-test.invalid")
+    res = send(
+        client, csrf, c["id"], template="enquiry_followup", header_params=["Asha"], body_params=["quote", "Asha"]
+    )
+    assert res.get_json()["result"]["ok"]
+    assert graph["sent"] == [
+        (
+            c["phone_number_id"],
+            TO,
+            "enquiry_followup",
+            "en",
+            [
+                {"type": "header", "parameters": [{"type": "text", "parameter_name": "name", "text": "Asha"}]},
+                {
+                    "type": "body",
+                    "parameters": [
+                        {"type": "text", "parameter_name": "enquiry", "text": "quote"},
+                        {"type": "text", "parameter_name": "name", "text": "Asha"},
+                    ],
+                },
+            ],
+        )
+    ]
+    history = read_history(session_id_for(c["phone_number_id"], TO))
+    assert history == [{"type": "ai", "content": "Hello Asha\n\nAbout your quote: we will call Asha soon."}]
+
+
+def test_a_named_send_needs_a_value_per_name(app, setup, graph):
+    cid = setup["connection"](setup["a"])["id"]
+    client, csrf = as_user(app, "a@outreach-test.invalid")
+    res = send(client, csrf, cid, template="enquiry_followup", header_params=["Asha"], body_params=["quote"])
+    assert res.status_code == 400
+    assert graph["sent"] == []

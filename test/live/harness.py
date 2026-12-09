@@ -57,7 +57,36 @@ FAKE_TEMPLATES = [
         "status": "APPROVED",
         "category": "UTILITY",
         "components": [{"type": "BODY", "text": "Hi {{1}}, your order is ready."}],
-    }
+    },
+    {
+        "name": "greetingsfromsmalltech",
+        "language": "en",
+        "status": "APPROVED",
+        "category": "MARKETING",
+        "components": [
+            {"type": "HEADER", "format": "TEXT", "text": "Greetings from smallTech!"},
+            {
+                "type": "BODY",
+                "text": "Hello there, I am *Zer0*, the assistant in residence at smallTech. How can I help you today?",
+            },
+            {"type": "FOOTER", "text": "smallTech.in"},
+        ],
+    },
+    {
+        "name": "enquiry_followup",
+        "language": "en",
+        "status": "APPROVED",
+        "category": "UTILITY",
+        "parameter_format": "NAMED",
+        "components": [{"type": "BODY", "text": "Hi {{name}}, thanks for asking about {{enquiry}}."}],
+    },
+    {
+        "name": "3p_direct_integration_test_template",
+        "language": "en",
+        "status": "APPROVED",
+        "category": "UTILITY",
+        "components": [{"type": "BODY", "text": "This is a test message from the direct integration."}],
+    },
 ]
 
 
