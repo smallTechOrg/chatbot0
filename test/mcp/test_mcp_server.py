@@ -168,7 +168,7 @@ def test_list_recent_leads_is_newest_first_bounded_and_filtered(client, world):
         {"domain": tenant["key"], "from": "2026-01-01T09:30:00Z", "to": "2026-01-01T10:30:00"},
     )["structuredContent"]
     assert [lead["name"] for lead in hour["leads"]] == ["Older"]
-    ist = call(client, "list_recent_leads", {"domain": tenant["key"], "to": "2026-02-01T15:00:00+05:30"})
+    ist = call(client, "list_recent_leads", {"domain": tenant["key"], "to": "2026-02-01T16:00:00+05:30"})
     assert [lead["name"] for lead in ist["structuredContent"]["leads"]] == ["Newer", "Older"]
 
 

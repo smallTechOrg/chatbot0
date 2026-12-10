@@ -194,7 +194,7 @@ WHATSAPP_GRAPH_BASE_URL = os.getenv("WHATSAPP_GRAPH_BASE_URL", "https://graph.fa
 # URLs on the admin page (unset: the URL the page was requested on), the Zer0 sign-in redirect URI and the links in
 # MCP results (mcp_server/links.py; unset there: the scheme and host of CHATBOT0_DASHBOARD_URL).
 # Old name, read as a fallback for one release: PUBLIC_BASE_URL.
-CHATBOT0_PUBLIC_URL = _setting("CHATBOT0_PUBLIC_URL", "CHATBOT0_PUBLIC_URL").rstrip("/")
+CHATBOT0_PUBLIC_URL = _setting("CHATBOT0_PUBLIC_URL", "PUBLIC_BASE_URL").rstrip("/")
 
 # Images and files (inbox/media_store.py). MEDIA_BUCKET names a private Cloud Storage bucket (deploy.yml sets it per
 # environment; the bucket comes from the infra repository). Unset: files go to MEDIA_LOCAL_DIR (dev and tests).
