@@ -224,7 +224,7 @@ state-changing call). A tenant owns many websites (`domains.tenant_id`; sub-doma
 
 - **Sign-in is Google through Zer0 only** (below). There is no password login, no self-service sign-up, and no
   invite or reset links. New customers will be onboarded as Zer0 tenants (tracked separately). The old
-  `users.password_hash` column is dropped at startup; the `user_tokens` / `login_attempts` tables stay, unused.
+  `users.password_hash` column and the `user_tokens` / `login_attempts` tables are dropped at startup.
 - **Trial cap:** until a chatbot0 admin enables a tenant (`/admin/`), the widget answers up to
   `trial_conversation_limit` conversations (default 20) and then replies "This assistant isn't active yet."
   with no LLM call (`tenancy.conversation_allowed`, also checked for WhatsApp).

@@ -301,19 +301,9 @@ def ensure_tenancy_tables_exist(sync_connection):
             -- The Zer0 user id (`sub`) of a smallTech staff user who signs in with Zer0; NULL until linked.
             ALTER TABLE users ADD COLUMN IF NOT EXISTS zer0_sub TEXT;
             CREATE UNIQUE INDEX IF NOT EXISTS users_zer0_sub ON users (zer0_sub) WHERE zer0_sub IS NOT NULL;
-            CREATE TABLE IF NOT EXISTS user_tokens (
-                token_hash TEXT PRIMARY KEY,
-                user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                purpose TEXT NOT NULL CHECK (purpose IN ('invite', 'reset')),
-                expires_at TIMESTAMPTZ NOT NULL,
-                used_at TIMESTAMPTZ
-            );
-            CREATE TABLE IF NOT EXISTS login_attempts (
-                id BIGSERIAL PRIMARY KEY,
-                email TEXT NOT NULL,
-                attempted_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            );
-            CREATE INDEX IF NOT EXISTS idx_login_attempts_email_time ON login_attempts (email, attempted_at);
+            -- Leftovers of the password login (invite/reset links, login throttle): gone with it.
+            DROP TABLE IF EXISTS user_tokens;
+            DROP TABLE IF EXISTS login_attempts;
             ALTER TABLE domains ADD COLUMN IF NOT EXISTS tenant_id INT REFERENCES tenants(id);
             -- The tenant's own Slack incoming webhook, encrypted (core/crypto.py); NULL: not set.
             ALTER TABLE tenants ADD COLUMN IF NOT EXISTS slack_webhook_enc TEXT;

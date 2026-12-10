@@ -21,7 +21,6 @@ def clean_auth(app, monkeypatch):
 
     def wipe():
         with db_pool.get_connection() as conn, conn.cursor() as cur:
-            cur.execute("DELETE FROM user_tokens")
             cur.execute("DELETE FROM users")
             cur.execute("DELETE FROM tenants WHERE name <> %s", (SMALLTECH_TENANT,))
 
