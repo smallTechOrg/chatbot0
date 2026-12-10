@@ -17,5 +17,5 @@ def test_smorest_docs_are_unchanged(client):
 
 
 def test_root_is_no_longer_the_swagger_ui(client):
-    res = client.get("/", headers={"Host": "zero-sales-agent-a23rjysfbq-uc.a.run.app"})
+    res = client.get("/", headers={"Host": "chatbot0-a23rjysfbq-uc.a.run.app"})
     assert "swagger" not in res.get_data(as_text=True).lower()

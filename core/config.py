@@ -324,7 +324,7 @@ DB_RETRY_MAX_DELAY = float(os.getenv("DB_RETRY_MAX_DELAY", "4"))
 DB_HEALTH_TIMEOUT = float(os.getenv("DB_HEALTH_TIMEOUT", str(DB_POOL_TIMEOUT)))
 
 # Shows in pg_stat_activity. It identifies this app on the shared server.
-DB_APPLICATION_NAME = os.getenv("DB_APPLICATION_NAME", "zero-sales-agent")
+DB_APPLICATION_NAME = os.getenv("DB_APPLICATION_NAME", "chatbot0")
 
 # Seconds that startup waits for the schema, then the number of retries.
 DB_STARTUP_WAIT = float(os.getenv("DB_STARTUP_WAIT", "5"))

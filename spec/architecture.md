@@ -320,7 +320,7 @@ requirements-e2e.txt   playwright (gate only)
 ## Infrastructure
 
 Phases 1 and 2 need **no** new cloud resource. Phase 3 needs two private buckets and one IAM binding each, added
-in `smallTechOrg/infra` (`gcp/ai-agent-boilerplate0/product_zero_sales_agent.tf`) by an infra PR that is applied
+in `smallTechOrg/infra` (`gcp/ai-agent-boilerplate0/product_chatbot0.tf`) by an infra PR that is applied
 **before** the phase 3 chatbot0 PR merges (the chatbot0 PR links it). Never `gcloud` by hand. This spec does not
 edit the infra repo.
 
@@ -340,13 +340,13 @@ resource "google_storage_bucket" "chatbot0_media" {
   uniform_bucket_level_access = true
   public_access_prevention    = "enforced"
   force_destroy               = false
-  labels = { product = "zero-sales-agent", env = each.key }
+  labels = { product = "chatbot0", env = each.key }
 }
 resource "google_storage_bucket_iam_member" "chatbot0_media_run" {
   for_each = local.chatbot0_media_buckets
   bucket   = google_storage_bucket.chatbot0_media[each.key].name
   role     = "roles/storage.objectAdmin"
-  member   = "serviceAccount:zero-sales-agent-run@ai-agent-boilerplate0.iam.gserviceaccount.com"
+  member   = "serviceAccount:chatbot0-run@ai-agent-boilerplate0.iam.gserviceaccount.com"
 }
 ```
 
@@ -354,7 +354,7 @@ resource "google_storage_bucket_iam_member" "chatbot0_media_run" {
 'ai-agent-boilerplate0-chatbot0-media' || 'ai-agent-boilerplate0-chatbot0-media-staging' }}"` into `env.yaml`.
 
 > **Assumed:** no lifecycle rule (files are kept); staging and production share the runtime service account
-> `zero-sales-agent-run@`, so the separation is by bucket name, not by permission (a per-environment service
+> `chatbot0-run@`, so the separation is by bucket name, not by permission (a per-environment service
 > account is an infra follow-up).
 
 ## Decisions that limit scale (explicit list)

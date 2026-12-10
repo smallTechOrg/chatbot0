@@ -13,7 +13,7 @@ from app import app as flask_app
 from core import config
 
 INVOKER = "zero-scheduler@example.iam.gserviceaccount.com"
-AUDIENCE = "zero-sales-agent-jobs"
+AUDIENCE = "chatbot0-jobs"
 URL = "/jobs/periodic-summary"
 AUTH = {"Authorization": "Bearer good-token"}
 

@@ -16,8 +16,8 @@ set -euo pipefail
 PROJECT_ID="${PROJECT_ID:?set PROJECT_ID}"
 REGION="${REGION:-us-central1}"
 DEPLOY_SA="${DEPLOY_SA:?set DEPLOY_SA to the GitHub deploy service account email}"
-AR_REPOSITORY="zero-sales-agent"
-RUNTIME_SA="zero-sales-agent-run@${PROJECT_ID}.iam.gserviceaccount.com"
+AR_REPOSITORY="chatbot0"
+RUNTIME_SA="chatbot0-run@${PROJECT_ID}.iam.gserviceaccount.com"
 SCHEDULER_SA="zero-scheduler@${PROJECT_ID}.iam.gserviceaccount.com"
 # CHATBOT0_SECRET_KEY encrypts stored WhatsApp tokens and signs the session
 # cookie. CHATBOT0_ZER0_CLIENT_SECRET is chatbot0's OIDC client secret at Zer0 (the only sign-in): every deploy
