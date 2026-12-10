@@ -1,6 +1,6 @@
 name: Deploy to Cloud Run
 
-# staging branch -> zero-sales-agent-staging, main -> zero-sales-agent.
+# staging branch -> chatbot0-staging, main -> chatbot0.
 # One-time GCP setup: scripts/gcp_setup.sh. Details: DEPLOYMENT.md.
 
 on:
@@ -21,8 +21,8 @@ permissions:
 env:
   PROJECT_ID: ${{ vars.GCP_PROJECT }}
   REGION: ${{ vars.GCP_REGION || 'us-central1' }}
-  AR_REPOSITORY: zero-sales-agent
-  IMAGE_NAME: zero-sales-agent
+  AR_REPOSITORY: chatbot0
+  IMAGE_NAME: chatbot0
 
 jobs:
   test:
@@ -43,7 +43,7 @@ jobs:
     environment: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
     env:
       APP_ENV: ${{ vars.APP_ENV }}
-      SERVICE: ${{ github.ref_name == 'main' && 'zero-sales-agent' || 'zero-sales-agent-staging' }}
+      SERVICE: ${{ github.ref_name == 'main' && 'chatbot0' || 'chatbot0-staging' }}
       # Instances kept warm, from the environment's CLOUD_RUN_MIN_INSTANCES.
       # 0 scales to zero: the first request after a quiet spell waits for a
       # cold start.
@@ -99,14 +99,14 @@ jobs:
         with:
           project_id: ${{ vars.GCP_PROJECT }}
           workload_identity_provider: projects/870371939888/locations/global/workloadIdentityPools/github/providers/chatbot0-github
-          service_account: github-deployer@ai-agent-boilerplate0.iam.gserviceaccount.com
+          service_account: zer0-deployer@ai-agent-boilerplate0.iam.gserviceaccount.com
 
       - uses: google-github-actions/setup-gcloud@v2
 
       - name: Resolve names
         run: |
           echo "IMAGE=${REGION}-docker.pkg.dev/${PROJECT_ID}/${AR_REPOSITORY}/${IMAGE_NAME}:${GITHUB_SHA}" >> "$GITHUB_ENV"
-          echo "RUNTIME_SA=zero-sales-agent-run@${PROJECT_ID}.iam.gserviceaccount.com" >> "$GITHUB_ENV"
+          echo "RUNTIME_SA=chatbot0-run@${PROJECT_ID}.iam.gserviceaccount.com" >> "$GITHUB_ENV"
           echo "SCHEDULER_SA=zero-scheduler@${PROJECT_ID}.iam.gserviceaccount.com" >> "$GITHUB_ENV"
           # Audience of the OIDC token Cloud Scheduler sends. A fixed string
           # per service, so it is known before the service URL exists.
@@ -193,7 +193,7 @@ jobs:
             --max-instances "$MAX_INSTANCES"
             --env-vars-file "$RUNNER_TEMP/env.yaml"
             --set-secrets "$secrets"
-            --update-labels "product=zero-sales-agent,app=zero-sales-agent,env=${APP_ENV},commit=${GITHUB_SHA::12}"
+            --update-labels "product=chatbot0,app=chatbot0,env=${APP_ENV},commit=${GITHUB_SHA::12}"
             --quiet
           )
           # Reach the database's private IP through Direct VPC egress. Only
