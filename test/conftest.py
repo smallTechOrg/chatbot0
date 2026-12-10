@@ -97,10 +97,6 @@ class TenantWorld:
         with db_pool.get_connection() as conn, conn.cursor() as cur:
             cur.execute("DELETE FROM chat_info WHERE session_id = ANY(%s)", (self.sessions,))
             cur.execute("DELETE FROM chat_table WHERE session_id = ANY(%s::uuid[])", (self.sessions,))
-            cur.execute(
-                "DELETE FROM user_tokens WHERE user_id IN (SELECT id FROM users WHERE tenant_id = ANY(%s))",
-                (self.tenants,),
-            )
             cur.execute("DELETE FROM users WHERE tenant_id = ANY(%s)", (self.tenants,))
             cur.execute("DELETE FROM domains WHERE key = ANY(%s)", (self.domain_keys,))
             cur.execute("DELETE FROM tenants WHERE id = ANY(%s)", (self.tenants,))
