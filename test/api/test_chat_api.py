@@ -19,7 +19,7 @@ import psycopg
 import pytest
 from psycopg.rows import dict_row
 
-from core import db_pool
+from core import config, db_pool
 
 ORIGIN = {"Origin": "http://example.com"}
 
@@ -138,7 +138,8 @@ class TestHealthReportsThePool:
         response = client.get("/health")
         assert response.status_code == 200
         body = response.get_json()
-        assert body["database"] == "connected"
+        assert body["status"] == "ok" and body["database"] == "connected"
+        assert body["version"] == config.CHATBOT0_VERSION
         assert "pool" not in body  # public endpoint: no pool internals
 
     def test_an_unreachable_database_is_a_503(self, client):
@@ -147,7 +148,7 @@ class TestHealthReportsThePool:
             response = client.get("/health")
         assert response.status_code == 503
         body = response.get_json()
-        assert body["database"] == "disconnected"
+        assert body["status"] == "error" and body["database"] == "disconnected"
         assert "database_error" not in body  # public endpoint: the error goes to the log only
         assert "connection refused" not in response.get_data(as_text=True)
 

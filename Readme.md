@@ -223,8 +223,8 @@ state-changing call). A tenant owns many websites (`domains.tenant_id`; sub-doma
 `domains.parent`). All domains that existed before accounts belong to one enabled `smallTech` tenant.
 
 - **Sign-in is Google through Zer0 only** (below). There is no password login, no self-service sign-up, and no
-  invite or reset links. New customers will be onboarded as Zer0 tenants (tracked separately). The `users`
-  table keeps its old `password_hash` column and the `user_tokens` / `login_attempts` tables stay, unused.
+  invite or reset links. New customers will be onboarded as Zer0 tenants (tracked separately). The old
+  `users.password_hash` column is dropped at startup; the `user_tokens` / `login_attempts` tables stay, unused.
 - **Trial cap:** until a chatbot0 admin enables a tenant (`/admin/`), the widget answers up to
   `trial_conversation_limit` conversations (default 20) and then replies "This assistant isn't active yet."
   with no LLM call (`tenancy.conversation_allowed`, also checked for WhatsApp).
@@ -260,8 +260,8 @@ The role is set again on every sign-in; a change of admin ends the user's other 
 Zer0, not on chatbot0's `/admin/` page; they appear there after their first sign-in. A Zer0 sign-in never takes
 over an account of another tenant with the same email (refused), nor an account linked to another Zer0 user.
 Logout ends chatbot0's session only (Zer0's own `/logout` signs out everywhere). Register the redirect URI
-`<PUBLIC_BASE_URL>/auth/zer0/callback` in Zer0 (base: `PUBLIC_BASE_URL`, else the scheme and host of
-`DASHBOARD_URL`), e.g. `https://chatbot0.smalltech.in/auth/zer0/callback`.
+`<CHATBOT0_PUBLIC_URL>/auth/zer0/callback` in Zer0 (base: `CHATBOT0_PUBLIC_URL`, else the scheme and host of
+`CHATBOT0_DASHBOARD_URL`), e.g. `https://chatbot0.smalltech.in/auth/zer0/callback`.
 
 ## MCP server (for Zer0)
 
@@ -274,11 +274,11 @@ session and `LOCK_LEGACY_API`, and never skips the bearer check.
 
 | Tool | Purpose |
 |---|---|
-| `list_recent_leads` | Newest leads first (max 50), by `domain`, `status`, `since`, `until`. Personal data: bounded list only. |
+| `list_recent_leads` | Newest leads first (`limit`, default 20, max 50), by `domain`, `status`, `from`, `to`; `total` and `truncated`. Personal data: bounded list only. |
 | `count_leads` | Total and per domain, status and day, same filters. No personal data. |
 | `get_lead_conversation` | One lead's stored transcript by `session_id`: lead details, stored summary, message count, messages oldest first (as the dashboard shows them), cut at `max_chars` (default 6000, max 30000) and 200 messages. Personal data. |
-| `get_chat_activity` | Per domain and in total, for conversations started in `since`..`until`: conversations, messages, visitor messages, leads with a stored email or phone, conversion rate. At most 50 domains. No personal data. |
-| `list_prompt_domains` | Domain keys that have prompts, with counts. |
+| `get_chat_activity` | Per domain and in total (`totals`), for conversations started in [`from`, `to`): conversations, messages, visitor messages, leads with a stored email or phone, conversion rate. Busiest domains first (`limit`, default 20, max 50); `total` (domains) and `truncated`. No personal data. |
+| `list_prompt_domains` | Domain keys that have prompts, with counts (`limit`, default 20, max 50; `total`, `truncated`). |
 | `get_domain_prompts` | The prompts (agent type, type, text) of one domain key. |
 | `prepare_sales0_handover` | One lead as a sales0 prospect payload (`handover`: name, email, phone, company (always null: not captured), country, summary as notes, `source` with session_id, domain and admin link). Sends nothing: chatbot0 has no connection to sales0, so Zer0 passes the payload to sales0 itself. Read-only. Personal data. |
 | `preview_prompt_change` | Step 1 of a prompt change: `domain`, `prompt` (`company` or `intro-message`), `text`. Returns the unified diff before -> after, sizes, whether the text is now inherited from a parent, `base_hash` and `you_can_apply`. Changes nothing. |
@@ -303,13 +303,18 @@ site's account on the admin page). Every write attempt logs one `[MCP-AUDIT]` li
 `asker_slack_id`, the ids it touched (session_id and status, or domain and prompt) and the outcome (`changed`,
 `unchanged`, `refused`, `failed`); never the token, the note or prompt text, or contact details.
 
+**Conventions** (smallTech's agent standard, `zer0/spec/agent-standard.md`). Date filters are `from` and `to`: an
+ISO 8601 date (midnight UTC) or date-time (UTC without an offset); `from` is inclusive, `to` exclusive. List tools
+take `limit` (default 20, max 50) and return `total` (all matches) and `truncated`. An argument a tool does not
+declare (e.g. the old `since`/`until`) is refused, not ignored.
+
 Tools never call an LLM; API keys and secrets are not exposed. Errors in a tool are `isError`
 results. Try it: `curl -s -X POST $URL/mcp -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json'
 -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'`. Spec: `tools0/spec/mcp.md`.
 
 **Admin links.** Every lead carries `url` (`<base>/dashboard/?lead=<session_id>`, the leads dashboard) and
 `domain_url`; every domain carries a link to the account that owns its key (`<base>/admin/#tenant-<id>`, as `url`,
-or in `domain_urls` for `count_leads`). `<base>` is `PUBLIC_BASE_URL`, else the scheme and host of `DASHBOARD_URL`
+or in `domain_urls` for `count_leads`). `<base>` is `CHATBOT0_PUBLIC_URL`, else the scheme and host of `CHATBOT0_DASHBOARD_URL`
 (its path and query are dropped: an old value carries a secret in `?h=`). A link is left out when neither gives a
 base URL, and a domain link also when no account owns the key. The dashboard does not read `?lead=` yet: the link
 opens the lead list, and the lead's row opens the conversation. `/admin/` is for admins.
@@ -478,6 +483,13 @@ Using ruff (example inside ``)
 ```
 ruff check app.py --fix
 ```
+
+## Health
+
+`GET /health` is public (no login) and cheap, for Cloud Run, the deploy's smoke test and Zer0:
+`{"status": "ok", "version": "<short sha>", "database": "connected"}`, or HTTP 503 with `"status": "error"` and
+`"database": "disconnected"` when the database does not answer. `version` is `CHATBOT0_VERSION` (the deploy sets
+the commit's short SHA; `dev` when unset).
 
 ## Deployment
 

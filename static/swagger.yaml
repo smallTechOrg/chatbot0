@@ -13,6 +13,18 @@ servers:
 
 components:
   schemas:
+    Health:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [ok, error]
+        version:
+          type: string
+          description: The deployed commit (short SHA) from CHATBOT0_VERSION; "dev" when unset.
+        database:
+          type: string
+          enum: [connected, disconnected]
     Domain:
       type: object
       properties:
@@ -60,18 +72,22 @@ paths:
   /health:
     get:
       summary: Health check endpoint
-      description: Returns a hello world message to verify the service is up.
+      description: Public. The app's status, the deployed version and whether the database answers.
       responses:
         "200":
-          description: Successful health check
+          description: The app and its database are up
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  message:
-                    type: string
-                    example: Hello World
+                $ref: "#/components/schemas/Health"
+              example: {"status": "ok", "version": "3f2c1a9", "database": "connected"}
+        "503":
+          description: The database does not answer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+              example: {"status": "error", "version": "3f2c1a9", "database": "disconnected"}
 
   /chat:
     post:

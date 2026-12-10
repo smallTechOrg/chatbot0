@@ -6,8 +6,8 @@ from core import config
 
 
 def public_base() -> str:
-    """PUBLIC_BASE_URL if set, else the URL this request came in on."""
-    if config.PUBLIC_BASE_URL:
-        return config.PUBLIC_BASE_URL
+    """CHATBOT0_PUBLIC_URL if set, else the URL this request came in on."""
+    if config.CHATBOT0_PUBLIC_URL:
+        return config.CHATBOT0_PUBLIC_URL
     proto = request.headers.get("X-Forwarded-Proto", request.scheme).split(",")[0].strip()
     return f"{proto}://{request.host}"

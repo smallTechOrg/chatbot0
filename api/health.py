@@ -1,4 +1,4 @@
-"""GET /health: the app and the database, for Cloud Run and the deploy smoke test."""
+"""GET /health: the app and the database, for Cloud Run, the deploy smoke test and Zer0 (agent standard)."""
 
 import logging
 
@@ -18,11 +18,15 @@ def health():
     same pool as every other endpoint, so a green check means the API can
     reach the database. One attempt and a short timeout keep it fast.
 
+    {"status": "ok", "version": <deployed short SHA>, "database": "connected"}, or status "error" with HTTP 503
+    when the database does not answer. Public: no login.
+
     Schema state is not reported here. Creating and migrating tables is the
     deployment's job, not something a liveness probe should discover.
     """
     status = {
-        "message": "Hello World",
+        "status": "error",
+        "version": config.CHATBOT0_VERSION,
         "database": "disconnected",
     }
 
@@ -30,6 +34,7 @@ def health():
         with get_connection(attempts=1, timeout=config.DB_HEALTH_TIMEOUT) as conn, conn.cursor() as cur:
             cur.execute("SELECT 1")
             cur.fetchone()
+        status["status"] = "ok"
         status["database"] = "connected"
         code = 200
     except Exception as e:

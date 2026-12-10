@@ -36,7 +36,7 @@ PENDING_LIFETIME = 600  # seconds from the redirect to Zer0 until the callback
 
 
 def redirect_uri() -> str:
-    """The exact redirect URI registered in Zer0: PUBLIC_BASE_URL (else DASHBOARD_URL's host) + the callback."""
+    """The exact redirect URI registered in Zer0: CHATBOT0_PUBLIC_URL (else the dashboard URL's host) + the callback."""
     base = links.base_url() or request.host_url.rstrip("/")
     return base + CALLBACK_PATH
 

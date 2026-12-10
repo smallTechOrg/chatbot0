@@ -21,14 +21,14 @@ _zer0 = {}
 def _settings(monkeypatch, fake_zer0):
     _zer0["issuer"] = fake_zer0  # every tool call needs an X-Zer0-Identity (test_mcp_identity.py tests that)
     monkeypatch.setattr(config, "CHATBOT0_MCP_TOKEN", TOKEN)
-    monkeypatch.setattr(config, "PUBLIC_BASE_URL", "")
+    monkeypatch.setattr(config, "CHATBOT0_PUBLIC_URL", "")
     # An old-style value: its path and its secret query string must never show in a link.
-    monkeypatch.setattr(config, "DASHBOARD_URL", f"{BASE}/dashboard?h=dashboard-secret")
+    monkeypatch.setattr(config, "CHATBOT0_DASHBOARD_URL", f"{BASE}/dashboard?h=dashboard-secret")
 
 
 def no_base_url(monkeypatch):
-    monkeypatch.setattr(config, "PUBLIC_BASE_URL", "")
-    monkeypatch.setattr(config, "DASHBOARD_URL", "not-a-url")
+    monkeypatch.setattr(config, "CHATBOT0_PUBLIC_URL", "")
+    monkeypatch.setattr(config, "CHATBOT0_DASHBOARD_URL", "not-a-url")
 
 
 def sql(query, params=()):
@@ -144,12 +144,32 @@ def test_list_recent_leads_is_newest_first_bounded_and_filtered(client, world):
     assert result["isError"] is False
     assert [lead["name"] for lead in result["structuredContent"]["leads"]] == ["Newer", "Older"]
     assert json.loads(result["content"][0]["text"]) == result["structuredContent"]
-    one = call(client, "list_recent_leads", {"domain": tenant["key"], "limit": 1})
-    assert [lead["name"] for lead in one["structuredContent"]["leads"]] == ["Newer"]
-    ranged = call(client, "list_recent_leads", {"domain": tenant["key"], "since": "2026-01-15"})
+    assert (result["structuredContent"]["total"], result["structuredContent"]["truncated"]) == (2, False)
+    assert result["structuredContent"]["limit"] == 20
+    one = call(client, "list_recent_leads", {"domain": tenant["key"], "limit": 1})["structuredContent"]
+    assert [lead["name"] for lead in one["leads"]] == ["Newer"]
+    assert (one["total"], one["truncated"]) == (2, True)
+    ranged = call(client, "list_recent_leads", {"domain": tenant["key"], "from": "2026-01-15"})
     assert [lead["name"] for lead in ranged["structuredContent"]["leads"]] == ["Newer"]
-    jan = call(client, "list_recent_leads", {"domain": tenant["key"], "until": "2026-01-01"})
+    # `to` is exclusive: a date is midnight UTC, so Older (10:00 on 1 January) is not before 2026-01-01.
+    assert call(client, "list_recent_leads", {"domain": tenant["key"], "to": "2026-01-01"})["structuredContent"] == {
+        "total": 0,
+        "truncated": False,
+        "limit": 20,
+        "newest_first": True,
+        "leads": [],
+    }
+    jan = call(client, "list_recent_leads", {"domain": tenant["key"], "to": "2026-01-02"})
     assert [lead["name"] for lead in jan["structuredContent"]["leads"]] == ["Older"]
+    # date-times, with an offset or without one (UTC)
+    hour = call(
+        client,
+        "list_recent_leads",
+        {"domain": tenant["key"], "from": "2026-01-01T09:30:00Z", "to": "2026-01-01T10:30:00"},
+    )["structuredContent"]
+    assert [lead["name"] for lead in hour["leads"]] == ["Older"]
+    ist = call(client, "list_recent_leads", {"domain": tenant["key"], "to": "2026-02-01T15:00:00+05:30"})
+    assert [lead["name"] for lead in ist["structuredContent"]["leads"]] == ["Newer", "Older"]
 
 
 def test_count_leads(client, world):
@@ -168,8 +188,11 @@ def test_count_leads(client, world):
     [
         ("list_recent_leads", {"limit": 0}),
         ("list_recent_leads", {"limit": 51}),
-        ("list_recent_leads", {"since": "yesterday"}),
-        ("count_leads", {"until": "2026-13-01"}),
+        ("list_recent_leads", {"from": "yesterday"}),
+        ("list_recent_leads", {"since": "2026-01-01"}),  # the old names are gone
+        ("count_leads", {"to": "2026-13-01"}),
+        ("count_leads", {"from": "2026-02-01", "to": "2026-02-01"}),
+        ("list_prompt_domains", {"limit": 51}),
         ("get_domain_prompts", {}),
         ("get_domain_prompts", {"domain": "NO_SUCH_DOMAIN_KEY"}),
         ("list_recent_leads", {"status": "MAYBE"}),
@@ -179,7 +202,8 @@ def test_count_leads(client, world):
         ("get_lead_conversation", {"session_id": "00000000-0000-4000-8000-000000000000"}),
         ("get_lead_conversation", {"session_id": "00000000-0000-4000-8000-000000000000", "max_chars": 199}),
         ("get_lead_conversation", {"session_id": "00000000-0000-4000-8000-000000000000", "max_chars": 30001}),
-        ("get_chat_activity", {"since": "last week"}),
+        ("get_chat_activity", {"from": "last week"}),
+        ("get_chat_activity", {"limit": 0}),
         ("get_chat_activity", {"domain": 7}),
         ("no_such_tool", {}),
     ],
@@ -194,7 +218,9 @@ def test_prompt_tools(client):
     domain = "MCP_TEST_DOMAIN"
     try:
         upsert_prompt(domain, "sales", "company", "We sell widgets.")
-        domains = call(client, "list_prompt_domains")["structuredContent"]["domains"]
+        listed = call(client, "list_prompt_domains", {"limit": 50})["structuredContent"]
+        assert listed["total"] >= 1 and listed["truncated"] is (listed["total"] > 50)
+        domains = listed["domains"]
         assert {"domain": domain, "prompt_count": 1} == {
             k: v for k, v in next(d for d in domains if d["domain"] == domain).items() if k != "last_updated"
         }
@@ -251,7 +277,7 @@ def test_leads_and_domains_carry_absolute_admin_links_without_the_dashboard_secr
 
 
 def test_public_base_url_wins_over_the_dashboard_url(client, world, monkeypatch):
-    monkeypatch.setattr(config, "PUBLIC_BASE_URL", "https://own.example:8443")
+    monkeypatch.setattr(config, "CHATBOT0_PUBLIC_URL", "https://own.example:8443")
     tenant = world.tenant("McpBase")
     session_id = world.lead(tenant["key"], "Based")
     lead = call(client, "list_recent_leads", {"domain": tenant["key"]})["structuredContent"]["leads"][0]
@@ -276,7 +302,8 @@ def test_prompt_domain_links(client, world):
     try:
         upsert_prompt(tenant["key"], "sales", "company", "Owned.")
         upsert_prompt(orphan, "sales", "company", "No account owns this key.")
-        domains = {d["domain"]: d for d in call(client, "list_prompt_domains")["structuredContent"]["domains"]}
+        listed = call(client, "list_prompt_domains", {"limit": 50})["structuredContent"]["domains"]
+        domains = {d["domain"]: d for d in listed}
         admin = f"{BASE}/admin/#tenant-{tenant['id']}"
         assert domains[tenant["key"]]["url"] == admin
         assert "url" not in domains[orphan]
@@ -361,7 +388,7 @@ def test_chat_activity_counts_conversations_messages_and_contacts(client, world)
     sql("UPDATE chat_info SET email = 'a@example.com' WHERE session_id = %s", (first,))
     sql("UPDATE chat_info SET mobile = '+15550100' WHERE session_id = %s", (second,))
     get_session_history(first).add_ai_message("Thanks!")
-    args = {"domain": tenant["key"], "since": "2026-04-01", "until": "2026-04-30"}
+    args = {"domain": tenant["key"], "from": "2026-04-01", "to": "2026-05-01"}
     result = call(client, "get_chat_activity", args)
     data = result["structuredContent"]
     numbers = {
@@ -371,11 +398,10 @@ def test_chat_activity_counts_conversations_messages_and_contacts(client, world)
         "visitor_messages": 3,
         "conversion_rate": 0.6667,
     }
-    assert data["total"] == numbers
-    assert data["domain_count"] == 1
-    assert data["domains_truncated"] is False
+    assert data["totals"] == numbers
+    assert (data["total"], data["truncated"], data["limit"]) == (1, False, 20)
     assert {k: v for k, v in data["domains"][0].items() if k != "url"} == {"domain": tenant["key"], **numbers}
-    assert (data["since"], data["until"]) == ("2026-04-01", "2026-04-30")
+    assert (data["from"], data["to"]) == ("2026-04-01", "2026-05-01")
     # Counts only: no name, email or phone number.
     for personal in ("With email", "a@example.com", "+15550100"):
         assert personal not in result["content"][0]["text"]
@@ -384,7 +410,7 @@ def test_chat_activity_counts_conversations_messages_and_contacts(client, world)
 def test_chat_activity_without_conversations(client, world):
     tenant = world.tenant("McpQuiet")
     data = call(client, "get_chat_activity", {"domain": tenant["key"]})["structuredContent"]
-    assert data["total"] == {
+    assert data["totals"] == {
         "conversations": 0,
         "leads_with_contact": 0,
         "messages": 0,
@@ -392,4 +418,5 @@ def test_chat_activity_without_conversations(client, world):
         "conversion_rate": None,
     }
     assert data["domains"] == []
-    assert (data["since"], data["until"]) == (None, None)
+    assert (data["from"], data["to"]) == (None, None)
+    assert (data["total"], data["truncated"]) == (0, False)

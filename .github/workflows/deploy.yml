@@ -38,11 +38,14 @@ jobs:
       id-token: write # keyless Google Cloud sign-in (Workload Identity Federation)
     runs-on: ubuntu-24.04   # ubuntu-latest (26.04) has no Python 3.12.10 build
     # main deploys with the production GitHub environment, staging with
-    # staging. Each holds the variables GCP_PROJECT, APP_ENV and DB_NAME, and the secret DASHBOARD_URL. Google Cloud
-    # access is keyless (no GCP_SA_KEY any more).
+    # staging. Each holds the variables GCP_PROJECT, APP_ENV, DB_NAME and PUBLIC_BASE_URL (the public URL; the
+    # variable CHATBOT0_PUBLIC_URL wins when set), and the secret DASHBOARD_URL. The app gets them under the agent
+    # standard's names (CHATBOT0_PUBLIC_URL, CHATBOT0_DASHBOARD_URL). Google Cloud access is keyless (no GCP_SA_KEY).
     environment: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
     env:
       APP_ENV: ${{ vars.APP_ENV }}
+      # The service's public base URL (production: https://chatbot0.smalltech.in). Empty: the Cloud Run URL.
+      PUBLIC_URL: ${{ vars.CHATBOT0_PUBLIC_URL || vars.PUBLIC_BASE_URL }}
       SERVICE: ${{ github.ref_name == 'main' && 'zero-sales-agent' || 'zero-sales-agent-staging' }}
       # Instances kept warm, from the environment's CLOUD_RUN_MIN_INSTANCES.
       # 0 scales to zero: the first request after a quiet spell waits for a
@@ -75,7 +78,7 @@ jobs:
             "GCP_PROJECT=${{ vars.GCP_PROJECT != '' }}" \
             "APP_ENV=${{ vars.APP_ENV != '' }}" \
             "DB_NAME=${{ vars.DB_NAME != '' }}" \
-            "DASHBOARD_URL=${{ secrets.DASHBOARD_URL != '' }}" \
+            "DASHBOARD_URL(or_PUBLIC_BASE_URL)=${{ secrets.DASHBOARD_URL != '' || vars.CHATBOT0_PUBLIC_URL != '' || vars.PUBLIC_BASE_URL != '' }}" \
             "CHATBOT0_ZER0_ISSUER=${{ vars.CHATBOT0_ZER0_ISSUER != '' }}" \
             "CLOUD_RUN_MIN_INSTANCES=${{ vars.CLOUD_RUN_MIN_INSTANCES != '' }}"; do
             [ "${setting#*=}" = "true" ] || missing="$missing ${setting%%=*}"
@@ -127,8 +130,11 @@ jobs:
           cat > "$RUNNER_TEMP/env.yaml" <<EOF
           APP_ENV: "${APP_ENV}"
           DB_NAME: "${DB_NAME}"
-          DASHBOARD_URL: "${DASHBOARD_URL}"
-          PUBLIC_BASE_URL: "${{ vars.PUBLIC_BASE_URL }}"
+          # Empty: the app uses CHATBOT0_PUBLIC_URL + /dashboard/.
+          CHATBOT0_DASHBOARD_URL: "${DASHBOARD_URL}"
+          CHATBOT0_PUBLIC_URL: "${PUBLIC_URL}"
+          # The deployed commit, reported by GET /health.
+          CHATBOT0_VERSION: "${GITHUB_SHA::7}"
           SCHEDULER_ENABLED: "false"
           LOCK_LEGACY_API: "${{ vars.LOCK_LEGACY_API || 'false' }}"
           # Zer0 (auth/zer0.py): the only sign-in, and every MCP tool call needs a Zer0 identity. The app refuses
@@ -224,10 +230,11 @@ jobs:
           for i in $(seq 1 20); do
             CODE=$(curl -s -o /tmp/health.json -w '%{http_code}' --max-time 15 "$URL/health" || true)
             echo "attempt $i: HTTP $CODE $(cat /tmp/health.json 2>/dev/null)"
-            if [ "$CODE" = "200" ]; then exit 0; fi
+            # 200 and this commit's version: the candidate is the new revision and its database answers.
+            if [ "$CODE" = "200" ] && [ "$(jq -r .version /tmp/health.json 2>/dev/null)" = "${GITHUB_SHA::7}" ]; then exit 0; fi
             sleep 6
           done
-          echo "::error::New revision did not report a healthy database. Traffic was not moved."
+          echo "::error::New revision did not report a healthy database (or not version ${GITHUB_SHA::7}). Traffic was not moved."
           exit 1
 
       - name: Send traffic to the new revision
@@ -235,11 +242,9 @@ jobs:
         run: gcloud run services update-traffic "$SERVICE" --region "$REGION" --to-latest --quiet
 
       - name: Create or update the Cloud Scheduler job
-        env:
-          PUBLIC_BASE_URL: "${{ vars.PUBLIC_BASE_URL }}"
         run: |
           # The public domain when the environment has one (production: chatbot0.smalltech.in), else the service URL.
-          URL="${PUBLIC_BASE_URL:-$(gcloud run services describe "$SERVICE" --region "$REGION" --format='value(status.url)')}"
+          URL="${PUBLIC_URL:-$(gcloud run services describe "$SERVICE" --region "$REGION" --format='value(status.url)')}"
           JOB="${SERVICE}-periodic-summary"
           args=(
             --location "$REGION"
@@ -285,14 +290,13 @@ jobs:
           echo "SCHEDULER_STATE=$state" >> "$GITHUB_ENV"
 
       - name: Summary
-        env:
-          PUBLIC_BASE_URL: "${{ vars.PUBLIC_BASE_URL }}"
         run: |
-          URL="${PUBLIC_BASE_URL:-$(gcloud run services describe "$SERVICE" --region "$REGION" --format='value(status.url)')}"
+          URL="${PUBLIC_URL:-$(gcloud run services describe "$SERVICE" --region "$REGION" --format='value(status.url)')}"
           {
             echo "### Deployed ${SERVICE}"
             echo "- URL: ${URL}"
             echo "- Image: \`${IMAGE}\`"
+            echo "- Version: ${GITHUB_SHA::7}"
             echo "- Environment: ${APP_ENV}"
             echo "- Summary job: ${SCHEDULER_STATE:-unknown}"
           } >> "$GITHUB_STEP_SUMMARY"

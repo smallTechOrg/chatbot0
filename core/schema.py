@@ -289,14 +289,16 @@ def ensure_tenancy_tables_exist(sync_connection):
                 id SERIAL PRIMARY KEY,
                 tenant_id INT NOT NULL REFERENCES tenants(id),
                 email TEXT NOT NULL,
-                password_hash TEXT,
                 is_admin BOOLEAN NOT NULL DEFAULT FALSE,
                 session_version INT NOT NULL DEFAULT 1,
                 created_at TIMESTAMPTZ DEFAULT NOW(),
                 last_login_at TIMESTAMPTZ
             );
             CREATE UNIQUE INDEX IF NOT EXISTS users_email_lower ON users (lower(email));
-            -- The Zer0 user id (`sub`) of a smallTech staff user who signs in with Zer0; NULL for password-only users.
+            -- Zer0 is the only sign-in (zer0 spec/agent-standard.md): no password column. A customer account
+            -- that only ever had a password keeps its row and still cannot sign in, as before.
+            ALTER TABLE users DROP COLUMN IF EXISTS password_hash;
+            -- The Zer0 user id (`sub`) of a smallTech staff user who signs in with Zer0; NULL until linked.
             ALTER TABLE users ADD COLUMN IF NOT EXISTS zer0_sub TEXT;
             CREATE UNIQUE INDEX IF NOT EXISTS users_zer0_sub ON users (zer0_sub) WHERE zer0_sub IS NOT NULL;
             CREATE TABLE IF NOT EXISTS user_tokens (

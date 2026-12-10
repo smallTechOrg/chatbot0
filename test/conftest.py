@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 # load_dotenv() does not override these.
 os.environ["APP_ENV"] = "local"
 os.environ["DB_NAME"] = "chatdb"
-os.environ["DASHBOARD_URL"] = "http://localhost:3001/dashboard"
+os.environ["CHATBOT0_DASHBOARD_URL"] = "http://localhost:3001/dashboard"
 
 # Now that the path is set, we can import the app
 from app import app as flask_app

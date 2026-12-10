@@ -1,7 +1,7 @@
 """Absolute links into the chatbot0 dashboard for MCP results. None when no base URL is configured.
 
-The base is PUBLIC_BASE_URL (this service's own public URL) or, without it, the scheme and host of
-DASHBOARD_URL. Only scheme, host and port are used: an old DASHBOARD_URL carries a secret in its query string
+The base is CHATBOT0_PUBLIC_URL (this service's own public URL) or, without it, the scheme and host of
+CHATBOT0_DASHBOARD_URL. Only scheme, host and port are used: an old dashboard URL carries a secret in its query string
 (`?h=...`), which must never reach a tool result. The paths are the real frontend routes (frontend/src/app).
 """
 
@@ -13,7 +13,7 @@ from core import config
 
 
 def base_url() -> str | None:
-    for raw in (config.PUBLIC_BASE_URL, config.DASHBOARD_URL):
+    for raw in (config.CHATBOT0_PUBLIC_URL, config.CHATBOT0_DASHBOARD_URL):
         try:
             parts = urlsplit((raw or "").strip())
             port = parts.port

@@ -140,13 +140,13 @@ def test_a_tenants_own_dashboard_link_is_in_its_header_only(world, posts, monkey
     _with_hook(a, HOOK_A)
     _with_hook(b, HOOK_B)
     _set_prefs(a, url="https://crm.acme.test/leads")
-    monkeypatch.setattr(slack.config, "DASHBOARD_URL", "https://global.example/dash")
+    monkeypatch.setattr(slack.config, "CHATBOT0_DASHBOARD_URL", "https://global.example/dash")
     tenant_slack.send_tenant_summaries(_result(_session(a["key"], "Alice"), _session(b["key"], "Bob")))
     text = dict(posts)
     assert text[HOOK_A].startswith("<https://crm.acme.test/leads|")
     assert text[HOOK_B].startswith("<https://chatbot0.smalltech.in/dashboard/|")
     assert "global.example" not in text[HOOK_A] + text[HOOK_B]
-    # The global channel keeps DASHBOARD_URL.
+    # The global channel keeps CHATBOT0_DASHBOARD_URL.
     [global_message] = slack.build_messages(_result(_session(a["key"], "Alice")))
     assert global_message["text"].startswith("<https://global.example/dash|")
 

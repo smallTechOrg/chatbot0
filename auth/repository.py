@@ -1,4 +1,4 @@
-"""SQL for users. (The old password columns and tables stay in the schema, unused.)"""
+"""SQL for users. Zer0 is the only sign-in: users have no password column."""
 
 from typing import Any
 

@@ -21,7 +21,7 @@ ENVIRONMENT_LABEL = slack.config.environment_label
 @pytest.fixture(autouse=True)
 def fixed_config(monkeypatch):
     monkeypatch.setattr(slack.config, "PERIODIC_SUMMARY_TIMEZONE", "Asia/Kolkata")
-    monkeypatch.setattr(slack.config, "DASHBOARD_URL", DASHBOARD)
+    monkeypatch.setattr(slack.config, "CHATBOT0_DASHBOARD_URL", DASHBOARD)
     monkeypatch.setattr(slack.config, "environment_label", lambda: None)
 
 
