@@ -153,9 +153,9 @@ could not be matched is created later by `record_inbound`; the next instance sta
 
 ### 6. Alerts (`inbox/alerts.py`)
 
-Posted inline (never raises, 10 s timeout as `SLACK_TIMEOUT`) to the tenant's own webhook when set and on
+Posted inline (never raises, 10 s timeout as `CHATBOT0_SLACK_TIMEOUT`) to the tenant's own webhook when set and on
 (`tenancy.repository.slack_routes([domain_key])` + `tenancy.slack_settings.webhook_for`) **and** to the global
-`SLACK_WEBHOOK_URL` (which already receives every tenant's summaries). Text (environment label as in
+`CHATBOT0_SLACK_WEBHOOK_URL` (which already receives every tenant's summaries). Text (environment label as in
 `summary/slack.py`):
 
 `*[Staging]* *Customer asked for a person* - SMALLTECH (WhatsApp, Asha, ...7890): "can I talk to someone?" - <URL|Open the chat>`
@@ -244,7 +244,7 @@ all infrastructure through `smallTechOrg/infra`. No new framework.
 | Polling with opaque `since` cursors | Intake: "a few seconds, by polling, replaceable later"; works through Cloud Run with no sticky sessions. |
 | Row lock + `mode_version` | The only race-free "never talk over a human" guarantee across instances without a broker. |
 | `pg_trgm` when available | Contains-search on name/number without a search service; same query without it. > **Assumed:** Cloud SQL allows `CREATE EXTENSION pg_trgm` for the app user; if not, search still works, unindexed. |
-| Separate classifier call via router0 (`HANDOFF_MODEL`, default `LLM_MODEL`) | Detecting the request must not depend on each tenant's editable sales prompt. agent.md. |
+| Separate classifier call via router0 (`CHATBOT0_HANDOFF_MODEL`, default `CHATBOT0_LLM_MODEL`) | Detecting the request must not depend on each tenant's editable sales prompt. agent.md. |
 | Cloud Storage via `google-cloud-storage` (phase 3), local folder backend for dev/tests | Intake: our own private copy per environment. > **Assumed:** pin the newest 3.x release `==` at build time. |
 | Media served through an authenticated Flask endpoint (phase 3) | No signing permission (`iam.serviceAccountTokenCreator`) needed; tenant check stays in one place. |
 | Playwright (Python) for the browser smoke, in `requirements-e2e.txt` | The inbox is JS-driven; the gate needs a real browser (desktop and phone viewport). Not installed in the image or CI. > **Assumed:** `playwright>=1.49,<2`. |
@@ -254,13 +254,13 @@ New settings (`core/config.py`, `.env.example`):
 
 | Name | Default | Phase |
 |---|---|---|
-| `HANDOFF_MODEL` | `LLM_MODEL` | 1 |
-| `HANDOFF_TIMEOUT_SECONDS` | `15` | 1 |
-| `WHATSAPP_GRAPH_BASE_URL` | `https://graph.facebook.com` | 1 (tests point it at a fake) |
-| `MEDIA_BUCKET` | unset: local folder | 3 |
-| `MEDIA_LOCAL_DIR` | `.media` (gitignored) | 3 |
-| `MEDIA_MAX_BYTES` | `104857600` (100 MiB, Meta's document limit) | 3 |
-| `MEDIA_UPLOAD_MAX_BYTES` | `16777216` (16 MiB, under Cloud Run's 32 MiB request limit) | 3 |
+| `CHATBOT0_HANDOFF_MODEL` | `CHATBOT0_LLM_MODEL` | 1 |
+| `CHATBOT0_HANDOFF_TIMEOUT_SECONDS` | `15` | 1 |
+| `CHATBOT0_WHATSAPP_GRAPH_BASE_URL` | `https://graph.facebook.com` | 1 (tests point it at a fake) |
+| `CHATBOT0_MEDIA_BUCKET` | unset: local folder | 3 |
+| `CHATBOT0_MEDIA_LOCAL_DIR` | `.media` (gitignored) | 3 |
+| `CHATBOT0_MEDIA_MAX_BYTES` | `104857600` (100 MiB, Meta's document limit) | 3 |
+| `CHATBOT0_MEDIA_UPLOAD_MAX_BYTES` | `16777216` (16 MiB, under Cloud Run's 32 MiB request limit) | 3 |
 
 ## Layout (additions only)
 
@@ -307,10 +307,10 @@ requirements-e2e.txt   playwright (gate only)
   conversation=<id> tenant=<id> user=<id|-> outcome=<...> latency_ms=<n>`; classifier: `[HANDOFF] conversation=<id>
   wants_human=<bool> latency_ms=<n> model=<name> error=<type|->`. Never log message text, names, numbers, tokens.
   Poll GETs are not logged at INFO.
-- Tests: pytest against the local Postgres (`DATABASE_URL`, db `chatdb`, as `test/conftest.py`), `TenantWorld` and
+- Tests: pytest against the local Postgres (`CHATBOT0_DATABASE_URL`, db `chatdb`, as `test/conftest.py`), `TenantWorld` and
   `sign_in` fixtures; Graph, Slack and the LLM stubbed with `monkeypatch` in `test/inbox` and `test/whatsapp`.
   `test/live/*` use the real router0 key from `.env` and fake Graph/Slack servers; they skip when
-  `ROUTER0_API_KEY` is empty unless `REQUIRE_LIVE=1`, which turns a skip into a failure. **No test or agent ever
+  `CHATBOT0_ROUTER0_API_KEY` is empty unless `REQUIRE_LIVE=1`, which turns a skip into a failure. **No test or agent ever
   calls the real Graph API or sends a real WhatsApp message.**
 - Frontend: TypeScript strict, Tailwind classes from `components/app/classes.ts`, every HTTP call in
   `src/lib/api.ts`, pure logic in `src/lib/*.ts` with vitest tests, components tested with Testing Library.
@@ -350,7 +350,7 @@ resource "google_storage_bucket_iam_member" "chatbot0_media_run" {
 }
 ```
 
-`.github/workflows/deploy.yml` (this repo) writes `MEDIA_BUCKET: "${{ github.ref_name == 'main' &&
+`.github/workflows/deploy.yml` (this repo) writes `CHATBOT0_MEDIA_BUCKET: "${{ github.ref_name == 'main' &&
 'ai-agent-boilerplate0-chatbot0-media' || 'ai-agent-boilerplate0-chatbot0-media-staging' }}"` into `env.yaml`.
 
 > **Assumed:** no lifecycle rule (files are kept); staging and production share the runtime service account

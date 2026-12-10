@@ -29,9 +29,10 @@ environment and have no default: the deploy stops before building if one is
 unset, and the app does not start without them. The deploy hands the URLs to the app under the agent standard's
 names: `PUBLIC_BASE_URL` (or the variable `CHATBOT0_PUBLIC_URL`, which wins) becomes `CHATBOT0_PUBLIC_URL`, the
 secret `DASHBOARD_URL` becomes `CHATBOT0_DASHBOARD_URL` (empty: `CHATBOT0_PUBLIC_URL` + `/dashboard/`), and
-`CHATBOT0_VERSION` is the commit's short SHA. The app still reads the old names `PUBLIC_BASE_URL` and
-`DASHBOARD_URL` for one release. Locally they go in
-`.env` (`APP_ENV=local`, `DB_NAME=chatdb`). Slack messages from staging
+`CHATBOT0_VERSION` is the commit's short SHA. Every setting the app reads is named `CHATBOT0_<NAME>`; the GitHub
+variable and secret names in this page keep their short names (`APP_ENV` becomes `CHATBOT0_APP_ENV`, `DB_NAME`
+becomes `CHATBOT0_DB_NAME`, and so on). Locally they go in
+`.env` (`CHATBOT0_APP_ENV=local`, `CHATBOT0_DB_NAME=chatdb`). Slack messages from staging
 and local runs start with `[Staging]` / `[Local]`; production has no marker.
 
 **Flow** (`.github/workflows/deploy.yml`), on every push to `staging` or `main`:
@@ -59,9 +60,9 @@ You can re-run a deploy by hand: Actions → *Deploy to Cloud Run* → *Run work
 
   | Env var | Secret Manager secret |
   |---|---|
-  | `ROUTER0_API_KEY` | `chatbot0-router0-api-key` (production) / `chatbot0-staging-router0-api-key` (staging); mounted only once the secret has a version |
-  | `DATABASE_URL` | `POSTGRES_URL` |
-  | `SLACK_WEBHOOK_URL` | `SLACK_WEBHOOK_URL` |
+  | `CHATBOT0_ROUTER0_API_KEY` | `chatbot0-router0-api-key` (production) / `chatbot0-staging-router0-api-key` (staging); mounted only once the secret has a version |
+  | `CHATBOT0_DATABASE_URL` | `POSTGRES_URL` |
+  | `CHATBOT0_SLACK_WEBHOOK_URL` | `CHATBOT0_SLACK_WEBHOOK_URL` |
   | `CHATBOT0_SECRET_KEY` | `CHATBOT0_SECRET_KEY` |
   | `CHATBOT0_MCP_TOKEN` | `CHATBOT0_MCP_TOKEN` |
   | `CHATBOT0_ZER0_CLIENT_SECRET` | `CHATBOT0_ZER0_CLIENT_SECRET` (required: Zer0 is the only sign-in) |
@@ -82,9 +83,9 @@ You can re-run a deploy by hand: Actions → *Deploy to Cloud Run* → *Run work
   `CHATBOT0_DASHBOARD_URL` (path and query are dropped).
 
   A new secret version is picked up by the next deploy (or new instance).
-- **Plain settings** (`APP_ENV`, `DB_NAME`, `CHATBOT0_PUBLIC_URL`, `CHATBOT0_DASHBOARD_URL`, `CHATBOT0_VERSION`,
-  `SCHEDULER_ENABLED=false`, the job auth
-  settings, `ROUTER0_BASE_URL`, `LLM_MODEL`, ...) are written by the *Write service
+- **Plain settings** (`CHATBOT0_APP_ENV`, `CHATBOT0_DB_NAME`, `CHATBOT0_PUBLIC_URL`, `CHATBOT0_DASHBOARD_URL`, `CHATBOT0_VERSION`,
+  `CHATBOT0_SCHEDULER_ENABLED=false`, the job auth
+  settings, `CHATBOT0_ROUTER0_BASE_URL`, `CHATBOT0_LLM_MODEL`, ...) are written by the *Write service
   environment* step of the workflow. Every setting and its default is
   declared in `core/config.py`; `.env.example` lists them.
 - **Sizing**: 1 vCPU, 1 GiB, 8 concurrent requests per instance (= gunicorn's
@@ -92,7 +93,7 @@ You can re-run a deploy by hand: Actions → *Deploy to Cloud Run* → *Run work
   environment's `CLOUD_RUN_MIN_INSTANCES`; both are `0`, so the first request
   after a quiet spell waits for a cold start.
   `max-instances` is 3 (`CLOUD_RUN_MAX_INSTANCES` to change it): every
-  instance opens up to `DB_POOL_MAX_SIZE` (3) connections, so the shared
+  instance opens up to `CHATBOT0_DB_POOL_MAX_SIZE` (3) connections, so the shared
   database sees at most 9 from each service.
 
 **GitHub settings used by the workflow**
@@ -123,8 +124,8 @@ its names).
 Agents never create or delete these.
 
 **LLM: router0 only.** Every LLM call (chat reply, lead capture, summaries) goes through router0, smallTech's
-OpenAI-compatible LLM gateway (`ROUTER0_BASE_URL`, default `https://api.router0.smalltech.in/v1`), with the
-deployment's router0 token (`ROUTER0_API_KEY`) and the models `LLM_MODEL` / `LLM_BACKUP_MODEL` (router0 names).
+OpenAI-compatible LLM gateway (`CHATBOT0_ROUTER0_BASE_URL`, default `https://api.router0.smalltech.in/v1`), with the
+deployment's router0 token (`CHATBOT0_ROUTER0_API_KEY`) and the models `CHATBOT0_LLM_MODEL` / `CHATBOT0_LLM_BACKUP_MODEL` (router0 names).
 router0 picks the upstream provider and keeps the cost ledger. There is no other provider (Groq, OpenAI, Gemini and
 OpenRouter were removed, SMA-120) and no per-app provider setting (the old /admin/ "AI provider" form is gone; the
 `ai_provider_settings` table, if present, is no longer read).
@@ -182,7 +183,7 @@ it at any time, so an in-process timer is not reliable there. Instead:
 Cloud Scheduler ──(hourly, OIDC token)──▶ POST /jobs/periodic-summary ──▶ periodic_summary()
 ```
 
-- `SCHEDULER_ENABLED=false` on Cloud Run turns the in-process timer off.
+- `CHATBOT0_SCHEDULER_ENABLED=false` on Cloud Run turns the in-process timer off.
   Locally it is still on by default, so `python app.py` behaves as before.
 - The job is `chatbot0[-staging]-periodic-summary`, in the same
   region, cron `0 * * * *` in Asia/Kolkata. The workflow creates or updates it
@@ -193,8 +194,8 @@ Cloud Scheduler ──(hourly, OIDC token)──▶ POST /jobs/periodic-summary 
   is undone by the next deploy.
 - **Auth**: the service is public (the chat widget calls it from browsers), so
   the endpoint checks the token itself (`api/jobs.py`): a Google-signed
-  OIDC token, audience `JOBS_OIDC_AUDIENCE` (`<service>-jobs`), email in
-  `JOBS_ALLOWED_INVOKERS` (`zero-scheduler@`). Anything else gets 401.
+  OIDC token, audience `CHATBOT0_JOBS_OIDC_AUDIENCE` (`<service>-jobs`), email in
+  `CHATBOT0_JOBS_ALLOWED_INVOKERS` (`zero-scheduler@`). Anything else gets 401.
   With either setting unset, every call is refused.
 - **One run at a time**: the run holds a PostgreSQL advisory lock on a
   dedicated connection, so a manual run or a second instance cannot overlap
@@ -357,15 +358,15 @@ gcloud run services logs read chatbot0-staging --region us-central1 --limit 100
 ```bash
 docker build -t zero .
 docker run --rm -p 8080:8080 \
-  -e APP_ENV=local -e DB_NAME=chatdb -e SCHEDULER_ENABLED=false \
+  -e CHATBOT0_APP_ENV=local -e CHATBOT0_DB_NAME=chatdb -e CHATBOT0_SCHEDULER_ENABLED=false \
   -e CHATBOT0_PUBLIC_URL=http://localhost:8080 \
-  -e DATABASE_URL=postgresql://postgres:postgres@host.docker.internal:5432/ \
-  -e ROUTER0_API_KEY=... zero
+  -e CHATBOT0_DATABASE_URL=postgresql://postgres:postgres@host.docker.internal:5432/ \
+  -e CHATBOT0_ROUTER0_API_KEY=... zero
 curl localhost:8080/health
 ```
 
 **Summary job returns 401** - the scheduler job's audience or service account
-does not match the service's `JOBS_OIDC_AUDIENCE` / `JOBS_ALLOWED_INVOKERS`.
+does not match the service's `CHATBOT0_JOBS_OIDC_AUDIENCE` / `CHATBOT0_JOBS_ALLOWED_INVOKERS`.
 Re-running the deploy sets both sides again. The log line `[JOBS] periodic
 summary refused: ...` says which check failed.
 
@@ -383,7 +384,7 @@ other request. A background thread also calls the pool's `check()` every
 300s it costs about 576 empty statements a day.
 
 **The app also starts when the database is down.** Startup waits
-`DB_STARTUP_WAIT` seconds for the schema, then serves regardless, so `/health`
+`CHATBOT0_DB_STARTUP_WAIT` seconds for the schema, then serves regardless, so `/health`
 answers 503 within seconds rather than the process hanging. A background thread
 keeps retrying and creates the schema as soon as the database appears - watch
 for `Database schema ready` in the logs.
@@ -411,25 +412,25 @@ declared in `core/config.py` with its default; `.env` carries values only. See
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `DB_POOL_MIN_SIZE` | 2 | Connections kept open |
-| `DB_POOL_MAX_SIZE` | 3 | Ceiling on concurrent connections |
-| `DB_POOL_TIMEOUT` | 5 | Seconds one attempt waits for a working connection |
-| `DB_RETRY_ATTEMPTS` | 3 | Attempts before a request gives up |
-| `DB_RECONNECT_TIMEOUT` | 10 | Caps the pool's background reconnect backoff |
-| `DB_POOL_MAX_IDLE` | 300 | Recycle connections idle this long |
-| `DB_POOL_MAX_LIFETIME` | 3600 | Recycle connections older than this |
-| `DB_HEALTH_TIMEOUT` | 5 | Budget for the `/health` probe |
+| `CHATBOT0_DB_POOL_MIN_SIZE` | 2 | Connections kept open |
+| `CHATBOT0_DB_POOL_MAX_SIZE` | 3 | Ceiling on concurrent connections |
+| `CHATBOT0_DB_POOL_TIMEOUT` | 5 | Seconds one attempt waits for a working connection |
+| `CHATBOT0_DB_RETRY_ATTEMPTS` | 3 | Attempts before a request gives up |
+| `CHATBOT0_DB_RECONNECT_TIMEOUT` | 10 | Caps the pool's background reconnect backoff |
+| `CHATBOT0_DB_POOL_MAX_IDLE` | 300 | Recycle connections idle this long |
+| `CHATBOT0_DB_POOL_MAX_LIFETIME` | 3600 | Recycle connections older than this |
+| `CHATBOT0_DB_HEALTH_TIMEOUT` | 5 | Budget for the `/health` probe |
 | `DB_CHECK_INTERVAL` | 300 | Seconds between pool checks; 0 disables them |
-| `DB_STARTUP_WAIT` | 5 | Seconds startup waits for the schema before serving anyway |
-| `DB_STATEMENT_TIMEOUT_MS` | 10000 | Ceiling on one query, so an overloaded DB cannot park a request |
-| `DB_LOCK_TIMEOUT_MS` | 3000 | Fail fast when another process holds a lock |
-| `DB_IDLE_TX_TIMEOUT_MS` | 30000 | Backstop against a transaction pinning a connection |
-| `DB_TCP_USER_TIMEOUT_MS` | 20000 | Detects a server that went silent (Linux only) |
+| `CHATBOT0_DB_STARTUP_WAIT` | 5 | Seconds startup waits for the schema before serving anyway |
+| `CHATBOT0_DB_STATEMENT_TIMEOUT_MS` | 10000 | Ceiling on one query, so an overloaded DB cannot park a request |
+| `CHATBOT0_DB_LOCK_TIMEOUT_MS` | 3000 | Fail fast when another process holds a lock |
+| `CHATBOT0_DB_IDLE_TX_TIMEOUT_MS` | 30000 | Backstop against a transaction pinning a connection |
+| `CHATBOT0_DB_TCP_USER_TIMEOUT_MS` | 20000 | Detects a server that went silent (Linux only) |
 
 Worst case a request waits during a full outage is roughly
-`DB_RETRY_ATTEMPTS x DB_POOL_TIMEOUT` plus backoff (about 16s by default).
+`CHATBOT0_DB_RETRY_ATTEMPTS x CHATBOT0_DB_POOL_TIMEOUT` plus backoff (about 16s by default).
 
-`DB_POOL_MAX_SIZE` is 3 on purpose: the database is a shared cloud instance, so
+`CHATBOT0_DB_POOL_MAX_SIZE` is 3 on purpose: the database is a shared cloud instance, so
 the app stays a light tenant rather than sizing for its own peak. Three is
 enough because no request holds a connection across the LLM or a Graph call.
 An open inbox polls the list and the thread at once; with 2 connections a send
@@ -445,7 +446,7 @@ Graph call), and reads / single-statement writes use
 
 **If another process holds a lock** (a migration, a manual `ALTER TABLE`, or
 another app), the app's own queries block on it. With only two pooled
-connections, two blocked queries take the whole app out. `DB_LOCK_TIMEOUT_MS`
+connections, two blocked queries take the whole app out. `CHATBOT0_DB_LOCK_TIMEOUT_MS`
 caps that at 3s rather than letting it consume the full 10s statement budget.
 
 A lock timeout raises `LockNotAvailable` (SQLSTATE 55P03), which is excluded
@@ -456,7 +457,7 @@ after 3.1s on one attempt, and the pool recovers as soon as the lock is
 released.
 
 **If the database is reachable but not answering** (an overloaded shared
-instance: connections succeed, queries do not return), `DB_STATEMENT_TIMEOUT_MS`
+instance: connections succeed, queries do not return), `CHATBOT0_DB_STATEMENT_TIMEOUT_MS`
 caps each query at 10s and the request fails rather than parking forever. A
 statement that hits that ceiling is deliberately **not** retried - re-running a
 query against a database that is already struggling is how a slow database
@@ -501,7 +502,7 @@ conversations) until enabled.
 
 Zer0 is **required** in every deployed environment: it is the only web sign-in, and every MCP `tools/call` needs
 a valid `X-Zer0-Identity`. The deploy stops early when `CHATBOT0_ZER0_ISSUER` is unset on the GitHub environment,
-it always mounts `CHATBOT0_ZER0_CLIENT_SECRET`, and the app refuses to start (`APP_ENV` production or staging)
+it always mounts `CHATBOT0_ZER0_CLIENT_SECRET`, and the app refuses to start (`CHATBOT0_APP_ENV` production or staging)
 without the issuer, tenant, client id and client secret. Setting up a new environment:
 
 1. In Zer0, register the OIDC client `chatbot0` with the redirect URI `<CHATBOT0_PUBLIC_URL>/auth/zer0/callback`
@@ -540,14 +541,14 @@ file staff send (`inbox/media_store.py`). Files are stored under
 endpoint `GET /api/inbox/media/<message id>`, with the same tenant rule as the chat. There are no public or signed
 URLs.
 
-- `MEDIA_BUCKET` selects Cloud Storage. `deploy.yml` writes it into `env.yaml`:
+- `CHATBOT0_MEDIA_BUCKET` selects Cloud Storage. `deploy.yml` writes it into `env.yaml`:
   `ai-agent-boilerplate0-chatbot0-media` for `main`, `ai-agent-boilerplate0-chatbot0-media-staging` for every other
   deployed branch. The buckets and the `roles/storage.objectAdmin` binding for the runtime service account come from
   the infra repository (`smallTechOrg/infra`); this repository never creates them. Staging and production share the
   runtime service account, so the separation is by bucket name.
-- `MEDIA_BUCKET` unset: files go to `MEDIA_LOCAL_DIR` (default `.media`, git-ignored). That is for development and
+- `CHATBOT0_MEDIA_BUCKET` unset: files go to `CHATBOT0_MEDIA_LOCAL_DIR` (default `.media`, git-ignored). That is for development and
   tests only: on Cloud Run the folder is memory and disappears with the instance.
-- `MEDIA_MAX_BYTES` (default 100 MiB) is the largest customer file kept; `MEDIA_UPLOAD_MAX_BYTES` (default 16 MiB,
+- `CHATBOT0_MEDIA_MAX_BYTES` (default 100 MiB) is the largest customer file kept; `CHATBOT0_MEDIA_UPLOAD_MAX_BYTES` (default 16 MiB,
   under Cloud Run's 32 MiB request limit) is the largest file staff can send.
 - If the bucket is missing or Cloud Storage fails, text chat keeps working: an inbound file is shown as "Couldn't save
   this file" and is fetched from Meta again the next time someone opens it (Meta keeps media ids for a limited time);

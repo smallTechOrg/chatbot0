@@ -112,7 +112,7 @@ alert is throttled to once per chat per 30 minutes. The bot keeps answering late
 
 ## Evaluation (gate)
 
-`test/live/test_handoff_eval.py`, real router0 key, `HANDOFF_MODEL` as configured. 16 labelled cases; the gate
+`test/live/test_handoff_eval.py`, real router0 key, `CHATBOT0_HANDOFF_MODEL` as configured. 16 labelled cases; the gate
 needs **at least 15 correct** and **every "true" case correct except at most one**:
 
 | Message | Context | Expected |

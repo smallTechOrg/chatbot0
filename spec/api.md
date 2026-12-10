@@ -88,7 +88,7 @@ are `whatsapp.outreach.OutreachError` messages and statuses (400/404/409/502). A
 
 `GET /media/<message_id>` also answers a single `Range: bytes=a-b` request with 206 (and 416 when outside the file), and sends `Accept-Ranges: bytes` and `Content-Security-Policy: sandbox; default-src 'none'`; inline display is limited to JPEG, PNG, GIF, WebP, audio and video (SVG and everything else are downloads). `open_stream(key, offset=0, length=None)` takes the byte range.
 
-Upload rules: max `MEDIA_UPLOAD_MAX_BYTES`; images `image/jpeg`, `image/png` (max 5 MiB, Meta's limit) are sent
+Upload rules: max `CHATBOT0_MEDIA_UPLOAD_MAX_BYTES`; images `image/jpeg`, `image/png` (max 5 MiB, Meta's limit) are sent
 as `image`; `application/pdf`, `text/plain`, `application/msword`, `application/vnd.openxmlformats-officedocument.*`,
 `application/vnd.ms-excel`, `application/vnd.ms-powerpoint` are sent as `document`; anything else 400 `"This file
 type can't be sent on WhatsApp."`. The 24-hour window rule applies (409 `window_closed`).

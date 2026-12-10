@@ -40,7 +40,7 @@ jobs:
     # main deploys with the production GitHub environment, staging with
     # staging. Each holds the variables GCP_PROJECT, APP_ENV, DB_NAME and PUBLIC_BASE_URL (the public URL; the
     # variable CHATBOT0_PUBLIC_URL wins when set), and the secret DASHBOARD_URL. The app gets them under the agent
-    # standard's names (CHATBOT0_PUBLIC_URL, CHATBOT0_DASHBOARD_URL). Google Cloud access is keyless (no GCP_SA_KEY).
+    # standard's names (CHATBOT0_<NAME>: CHATBOT0_APP_ENV, CHATBOT0_DB_NAME, CHATBOT0_PUBLIC_URL, CHATBOT0_DASHBOARD_URL, ...). Google Cloud access is keyless (no GCP_SA_KEY).
     environment: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
     env:
       APP_ENV: ${{ vars.APP_ENV }}
@@ -128,39 +128,39 @@ jobs:
           DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
         run: |
           cat > "$RUNNER_TEMP/env.yaml" <<EOF
-          APP_ENV: "${APP_ENV}"
-          DB_NAME: "${DB_NAME}"
+          CHATBOT0_APP_ENV: "${APP_ENV}"
+          CHATBOT0_DB_NAME: "${DB_NAME}"
           # Empty: the app uses CHATBOT0_PUBLIC_URL + /dashboard/.
           CHATBOT0_DASHBOARD_URL: "${DASHBOARD_URL}"
           CHATBOT0_PUBLIC_URL: "${PUBLIC_URL}"
           # The deployed commit, reported by GET /health.
           CHATBOT0_VERSION: "${GITHUB_SHA::7}"
-          SCHEDULER_ENABLED: "false"
-          LOCK_LEGACY_API: "${{ vars.LOCK_LEGACY_API || 'false' }}"
+          CHATBOT0_SCHEDULER_ENABLED: "false"
+          CHATBOT0_LOCK_LEGACY_API: "${{ vars.LOCK_LEGACY_API || 'false' }}"
           # Zer0 (auth/zer0.py): the only sign-in, and every MCP tool call needs a Zer0 identity. The app refuses
           # to start without the issuer and the client secret (mounted below).
           CHATBOT0_ZER0_ISSUER: "${{ vars.CHATBOT0_ZER0_ISSUER }}"
           CHATBOT0_ZER0_TENANT: "${{ vars.CHATBOT0_ZER0_TENANT || 'smalltech' }}"
           CHATBOT0_ZER0_CLIENT_ID: "${{ vars.CHATBOT0_ZER0_CLIENT_ID || 'chatbot0' }}"
-          JOBS_OIDC_AUDIENCE: "${JOBS_AUDIENCE}"
-          JOBS_ALLOWED_INVOKERS: "${SCHEDULER_SA}"
+          CHATBOT0_JOBS_OIDC_AUDIENCE: "${JOBS_AUDIENCE}"
+          CHATBOT0_JOBS_ALLOWED_INVOKERS: "${SCHEDULER_SA}"
           # Every LLM call goes through router0 (core/llm.py). Model names are router0's; the token is the
           # ROUTER0_API_KEY secret mounted below.
-          ROUTER0_BASE_URL: "${{ vars.ROUTER0_BASE_URL || 'https://api.router0.smalltech.in/v1' }}"
-          LLM_MODEL: "${{ vars.LLM_MODEL || 'claude-haiku-5-5' }}"
-          LLM_BACKUP_MODEL: "${{ vars.LLM_BACKUP_MODEL || '' }}"
-          SLACK_TIMEOUT: "10"
-          PERIODIC_SUMMARY_TIMEZONE: "Asia/Kolkata"
-          DB_APPLICATION_NAME: "${SERVICE}"
+          CHATBOT0_ROUTER0_BASE_URL: "${{ vars.ROUTER0_BASE_URL || 'https://api.router0.smalltech.in/v1' }}"
+          CHATBOT0_LLM_MODEL: "${{ vars.LLM_MODEL || 'claude-haiku-5-5' }}"
+          CHATBOT0_LLM_BACKUP_MODEL: "${{ vars.LLM_BACKUP_MODEL || '' }}"
+          CHATBOT0_SLACK_TIMEOUT: "10"
+          CHATBOT0_PERIODIC_SUMMARY_TIMEZONE: "Asia/Kolkata"
+          CHATBOT0_DB_APPLICATION_NAME: "${SERVICE}"
           # Private bucket for inbox images and files (inbox/media_store.py); created by the infra repository.
-          MEDIA_BUCKET: "${{ github.ref_name == 'main' && 'ai-agent-boilerplate0-chatbot0-media' || 'ai-agent-boilerplate0-chatbot0-media-staging' }}"
+          CHATBOT0_MEDIA_BUCKET: "${{ github.ref_name == 'main' && 'ai-agent-boilerplate0-chatbot0-media' || 'ai-agent-boilerplate0-chatbot0-media-staging' }}"
           EOF
           # Names only: values may carry secrets and this repository's logs are public.
           sed 's/:.*//' "$RUNNER_TEMP/env.yaml"
 
       - name: Deploy to Cloud Run (no traffic yet)
         run: |
-          secrets="DATABASE_URL=POSTGRES_URL:latest,SLACK_WEBHOOK_URL=SLACK_WEBHOOK_URL:latest,CHATBOT0_SECRET_KEY=CHATBOT0_SECRET_KEY:latest,CHATBOT0_MCP_TOKEN=CHATBOT0_MCP_TOKEN:latest,CHATBOT0_ZER0_CLIENT_SECRET=CHATBOT0_ZER0_CLIENT_SECRET:latest"
+          secrets="CHATBOT0_DATABASE_URL=POSTGRES_URL:latest,CHATBOT0_SLACK_WEBHOOK_URL=SLACK_WEBHOOK_URL:latest,CHATBOT0_SECRET_KEY=CHATBOT0_SECRET_KEY:latest,CHATBOT0_MCP_TOKEN=CHATBOT0_MCP_TOKEN:latest,CHATBOT0_ZER0_CLIENT_SECRET=CHATBOT0_ZER0_CLIENT_SECRET:latest"
           # The old CHATBOT0_SECRET_KEY, only while a key rotation is under way (DEPLOYMENT.md, "Rotating
           # CHATBOT0_SECRET_KEY"): mounted when the secret CHATBOT0_SECRET_KEY_PREVIOUS exists. --set-secrets replaces
           # the whole list, so once the secret is deleted the next deploy drops it. Only metadata is read here.
@@ -178,10 +178,10 @@ jobs:
           # outage (busy reply, one Slack alert an hour). Only metadata is read here.
           ROUTER0_SECRET=$([ "$APP_ENV" = "production" ] && echo chatbot0-router0-api-key || echo chatbot0-staging-router0-api-key)
           if version=$(gcloud secrets versions list "$ROUTER0_SECRET" --filter='state=ENABLED' --limit=1 --format='value(name)' 2>/dev/null) && [ -n "$version" ]; then
-            secrets="$secrets,ROUTER0_API_KEY=${ROUTER0_SECRET}:latest"
-            echo "Mounting ROUTER0_API_KEY from $ROUTER0_SECRET."
+            secrets="$secrets,CHATBOT0_ROUTER0_API_KEY=${ROUTER0_SECRET}:latest"
+            echo "Mounting CHATBOT0_ROUTER0_API_KEY from $ROUTER0_SECRET."
           else
-            echo "::warning::$ROUTER0_SECRET has no enabled version (or could not be read): ROUTER0_API_KEY is not mounted, so every LLM call fails until a router0 token is added to it."
+            echo "::warning::$ROUTER0_SECRET has no enabled version (or could not be read): CHATBOT0_ROUTER0_API_KEY is not mounted, so every LLM call fails until a router0 token is added to it."
           fi
           args=(
             --image "$IMAGE"
