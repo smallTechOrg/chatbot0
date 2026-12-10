@@ -157,7 +157,7 @@ def test_built_assets_are_cached_forever(client):
 
 
 def test_root_on_the_run_app_host_is_the_landing_page_not_swagger(client):
-    html = page(client, "/", headers={"Host": "zero-sales-agent-a23rjysfbq-uc.a.run.app"})
+    html = page(client, "/", headers={"Host": "chatbot0-a23rjysfbq-uc.a.run.app"})
     assert "chatbot0, the AI chat agent" in html
     assert "swagger" not in html.lower()
 

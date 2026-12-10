@@ -20,8 +20,8 @@ talking to the shared PostgreSQL. GitHub Actions builds and deploys it.
 
 | Branch | Cloud Run service | GitHub environment | `APP_ENV` | `DB_NAME` | `DASHBOARD_URL` |
 |---|---|---|---|---|---|
-| `staging` | `zero-sales-agent-staging` | `staging` | `staging` | `staging_chat_db` | `https://zero-staging.smalltech.in/dashboard?h=...` |
-| `main` | `zero-sales-agent` | `production` | `production` | `prod_chat_db` | `https://zer0.smalltech.in/dashboard?h=...` |
+| `staging` | `chatbot0-staging` | `staging` | `staging` | `staging_chat_db` | `https://zero-staging.smalltech.in/dashboard?h=...` |
+| `main` | `chatbot0` | `production` | `production` | `prod_chat_db` | `https://chatbot0.smalltech.in/dashboard/` |
 
 `APP_ENV`, `DB_NAME` and `DASHBOARD_URL` are variables of the GitHub
 environment and have no default: the deploy stops before building if one is
@@ -33,7 +33,7 @@ and local runs start with `[Staging]` / `[Local]`; production has no marker.
 
 1. **test** - runs `pytest` against a throwaway PostgreSQL. A red test stops the deploy.
 2. **build** - `docker build` from the root `Dockerfile`, pushed to Artifact
-   Registry as `<region>-docker.pkg.dev/<project>/zero-sales-agent/zero-sales-agent:<commit sha>`.
+   Registry as `<region>-docker.pkg.dev/<project>/chatbot0/chatbot0:<commit sha>`.
 3. **deploy** - `gcloud run deploy` of a new revision **with no traffic**, tagged `candidate`.
 4. **smoke test** - `GET /health` on the candidate URL must return 200
    (app up *and* database reachable). If not, the job fails and users stay on
@@ -147,10 +147,10 @@ DEPLOY_SA=github-deployer@ai-agent-boilerplate0.iam.gserviceaccount.com \
 (Done for `ai-agent-boilerplate0` on 4 Nov 2026.)
 
 It enables the Cloud Run, Artifact Registry, Cloud Scheduler and Secret
-Manager APIs, creates the `zero-sales-agent` image repository, and creates two
+Manager APIs, creates the `chatbot0` image repository, and creates two
 service accounts:
 
-- `zero-sales-agent-run@` - what the service runs as. Can read the app secrets, nothing else.
+- `chatbot0-run@` - what the service runs as. Can read the app secrets, nothing else.
 - `zero-scheduler@` - what Cloud Scheduler signs its calls as. Has no roles at all;
   the app trusts it by email.
 
@@ -183,7 +183,7 @@ Cloud Scheduler ──(hourly, OIDC token)──▶ POST /jobs/periodic-summary 
 
 - `SCHEDULER_ENABLED=false` on Cloud Run turns the in-process timer off.
   Locally it is still on by default, so `python app.py` behaves as before.
-- The job is `zero-sales-agent[-staging]-periodic-summary`, in the same
+- The job is `chatbot0[-staging]-periodic-summary`, in the same
   region, cron `0 * * * *` in Asia/Kolkata. The workflow creates or updates it
   on every deploy, so the schedule lives in the repo, not in the console.
 - **Paused by default**: the job runs only if the repository variable
@@ -205,7 +205,7 @@ Cloud Scheduler ──(hourly, OIDC token)──▶ POST /jobs/periodic-summary 
 Run it now, without waiting for the hour:
 
 ```bash
-gcloud scheduler jobs run zero-sales-agent-staging-periodic-summary --location us-central1
+gcloud scheduler jobs run chatbot0-staging-periodic-summary --location us-central1
 ```
 
 ## Load Balancer
@@ -213,8 +213,8 @@ gcloud scheduler jobs run zero-sales-agent-staging-periodic-summary --location u
 The browser calls the API on `api.smalltech.in` / `api-staging.smalltech.in`
 (also under `/zero/`). The shared HTTPS load balancer `staging-lb` (url map
 `https-staging`) routes them to the Cloud Run services through the serverless
-NEGs `zero-sales-agent-neg` / `zero-sales-agent-staging-neg` and the backend
-services `zero-sales-agent-bes` / `zero-sales-agent-staging-bes`. The load
+NEGs `chatbot0-neg` / `chatbot0-staging-neg` and the backend
+services `chatbot0-bes` / `chatbot0-staging-bes`. The load
 balancer also serves other apps (webscraper, hashtaglocal, ir-agent): change
 only the Zer0 backend services. `zer0.smalltech.in` /
 `zero-staging.smalltech.in` are the dashboards (GitHub Pages / Vercel).
@@ -241,8 +241,8 @@ during a database outage - the app stays up and reconnects by itself.
 
 **Logs** (everything the app prints goes to Cloud Logging):
 ```bash
-gcloud run services logs tail zero-sales-agent --region us-central1        # live
-gcloud run services logs read zero-sales-agent --region us-central1 --limit 200
+gcloud run services logs tail chatbot0 --region us-central1        # live
+gcloud run services logs read chatbot0 --region us-central1 --limit 200
 ```
 Or Cloud Console → Cloud Run → service → *Logs*. Metrics (requests, latency,
 instances, memory) are on the *Metrics* tab.
@@ -256,8 +256,8 @@ HTTP status; the details are in the service logs under `[JOBS]` and
 Every deploy is a revision, and the previous ones stay available:
 
 ```bash
-gcloud run revisions list --service zero-sales-agent --region us-central1
-gcloud run services update-traffic zero-sales-agent --region us-central1 \
+gcloud run revisions list --service chatbot0 --region us-central1
+gcloud run services update-traffic chatbot0 --region us-central1 \
   --to-revisions <revision-name>=100
 ```
 
@@ -272,13 +272,13 @@ Or revert the commit and let the workflow deploy the revert.
 |---|---|
 | test | A real test failure - run `pytest` locally |
 | Build and push image | Artifact Registry repo missing (run `gcp_setup.sh`) or `artifactregistry.writer` missing |
-| Deploy to Cloud Run | `run.admin` / *act as* on `zero-sales-agent-run@` missing; a secret missing or not readable by the runtime account |
+| Deploy to Cloud Run | `run.admin` / *act as* on `chatbot0-run@` missing; a secret missing or not readable by the runtime account |
 | Smoke test | The revision starts but `/health` is not 200: almost always the database is not reachable from Cloud Run (see *Database access*). The step prints the `/health` body |
 | Cloud Scheduler | `cloudscheduler.admin` or *act as* on `zero-scheduler@` missing |
 
 **App not starting** - the revision's logs show the traceback:
 ```bash
-gcloud run services logs read zero-sales-agent-staging --region us-central1 --limit 100
+gcloud run services logs read chatbot0-staging --region us-central1 --limit 100
 ```
 
 **Run the production image locally**
@@ -328,7 +328,7 @@ Measured behaviour during a full outage:
 # What the app itself thinks:
 curl -s https://<service-url>/health | python3 -m json.tool
 gcloud logging read 'resource.type="cloud_run_revision"
-  AND resource.labels.service_name="zero-sales-agent"
+  AND resource.labels.service_name="chatbot0"
   AND textPayload=~"Database unreachable|lost connection|reconnect"' \
   --limit 50 --freshness 1h
 ```
