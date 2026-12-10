@@ -24,9 +24,13 @@ talking to the shared PostgreSQL. GitHub Actions builds and deploys it.
 | `staging` | `zero-sales-agent-staging` | `staging` | `staging` | `staging_chat_db` | `https://zero-staging.smalltech.in/dashboard?h=...` |
 | `main` | `zero-sales-agent` | `production` | `production` | `prod_chat_db` | `https://zer0.smalltech.in/dashboard?h=...` |
 
-`APP_ENV`, `DB_NAME` and `DASHBOARD_URL` are variables of the GitHub
+`APP_ENV`, `DB_NAME` and `DASHBOARD_URL` (or `PUBLIC_BASE_URL`) are settings of the GitHub
 environment and have no default: the deploy stops before building if one is
-unset, and the app does not start without them. Locally they go in
+unset, and the app does not start without them. The deploy hands the URLs to the app under the agent standard's
+names: `PUBLIC_BASE_URL` (or the variable `CHATBOT0_PUBLIC_URL`, which wins) becomes `CHATBOT0_PUBLIC_URL`, the
+secret `DASHBOARD_URL` becomes `CHATBOT0_DASHBOARD_URL` (empty: `CHATBOT0_PUBLIC_URL` + `/dashboard/`), and
+`CHATBOT0_VERSION` is the commit's short SHA. The app still reads the old names `PUBLIC_BASE_URL` and
+`DASHBOARD_URL` for one release. Locally they go in
 `.env` (`APP_ENV=local`, `DB_NAME=chatdb`). Slack messages from staging
 and local runs start with `[Staging]` / `[Local]`; production has no marker.
 
@@ -36,7 +40,7 @@ and local runs start with `[Staging]` / `[Local]`; production has no marker.
 2. **build** - `docker build` from the root `Dockerfile`, pushed to Artifact
    Registry as `<region>-docker.pkg.dev/<project>/zero-sales-agent/zero-sales-agent:<commit sha>`.
 3. **deploy** - `gcloud run deploy` of a new revision **with no traffic**, tagged `candidate`.
-4. **smoke test** - `GET /health` on the candidate URL must return 200
+4. **smoke test** - `GET /health` on the candidate URL must return 200 with this commit's `version`
    (app up *and* database reachable). If not, the job fails and users stay on
    the previous revision.
 5. **promote** - all traffic moves to the new revision.
@@ -73,13 +77,13 @@ You can re-run a deploy by hand: Actions → *Deploy to Cloud Run* → *Run work
   CHATBOT0_MCP_TOKEN --data-file=-`), and grant the runtime service account `secretAccessor`
   (`scripts/gcp_setup.sh` grants it, once the secret exists). With an empty value the endpoint is off and answers 401.
 
-  The admin links in MCP results use the scheme and host of `DASHBOARD_URL` (path and query are dropped) with the
-  routes `/dashboard/` and `/admin/`, so they are right only when `DASHBOARD_URL` points at the chatbot0 host
-  (`https://chatbot0.smalltech.in/dashboard/`, see "Slack links" below). While it still points at the zer0 host,
-  set `PUBLIC_BASE_URL` (the deploy does not set it today), which wins.
+  The admin links in MCP results use `CHATBOT0_PUBLIC_URL` (from the `PUBLIC_BASE_URL` variable; production:
+  `https://chatbot0.smalltech.in`) with the routes `/dashboard/` and `/admin/`; without it, the scheme and host of
+  `CHATBOT0_DASHBOARD_URL` (path and query are dropped).
 
   A new secret version is picked up by the next deploy (or new instance).
-- **Plain settings** (`APP_ENV`, `DB_NAME`, `DASHBOARD_URL`, `SCHEDULER_ENABLED=false`, the job auth
+- **Plain settings** (`APP_ENV`, `DB_NAME`, `CHATBOT0_PUBLIC_URL`, `CHATBOT0_DASHBOARD_URL`, `CHATBOT0_VERSION`,
+  `SCHEDULER_ENABLED=false`, the job auth
   settings, `ROUTER0_BASE_URL`, `LLM_MODEL`, ...) are written by the *Write service
   environment* step of the workflow. Every setting and its default is
   declared in `core/config.py`; `.env.example` lists them.
@@ -98,7 +102,8 @@ You can re-run a deploy by hand: Actions → *Deploy to Cloud Run* → *Run work
 | Variable in the `staging` and `production` environments | `GCP_PROJECT` | `ai-agent-boilerplate0` |
 | Variable in the `staging` and `production` environments | `APP_ENV` | `staging` / `production` |
 | Variable in the `staging` and `production` environments | `DB_NAME` | `staging_chat_db` / `prod_chat_db` |
-| Secret in the `staging` and `production` environments | `DASHBOARD_URL` | the dashboard the Slack summary links to (a secret: it carries an access query string) |
+| Variable in the `staging` and `production` environments | `PUBLIC_BASE_URL` | the public base URL (production `https://chatbot0.smalltech.in`); the app gets it as `CHATBOT0_PUBLIC_URL`. A `CHATBOT0_PUBLIC_URL` variable wins when set |
+| Secret in the `staging` and `production` environments | `DASHBOARD_URL` | the dashboard the Slack summary links to (a secret: it carries an access query string); the app gets it as `CHATBOT0_DASHBOARD_URL`. Optional when the public URL is set |
 | Repository variable (optional) | `GCP_REGION` | default `us-central1` |
 | Variable in the `staging` and `production` environments | `CLOUD_RUN_MIN_INSTANCES` | `0` on both: scale to zero when idle |
 | Repository variable (optional) | `CLOUD_RUN_MAX_INSTANCES` | default `3` |
@@ -227,7 +232,7 @@ curl https://<service-url>/health
 curl -s https://<service-url>/pricing/ | grep -o '<title>[^<]*'
 curl -s -o /dev/null -w '%{http_code}\n' https://<service-url>/embed.js
 # 200 when the database is reachable, 503 when it is not:
-# {"message":"Hello World","database":"connected","pool":{...}}
+# {"status":"ok","version":"<short sha>","database":"connected"}  (503: "status":"error")
 ```
 
 The probe runs through the same connection pool the chat and prompt endpoints
@@ -353,7 +358,7 @@ gcloud run services logs read zero-sales-agent-staging --region us-central1 --li
 docker build -t zero .
 docker run --rm -p 8080:8080 \
   -e APP_ENV=local -e DB_NAME=chatdb -e SCHEDULER_ENABLED=false \
-  -e DASHBOARD_URL=http://localhost:3001/dashboard \
+  -e CHATBOT0_PUBLIC_URL=http://localhost:8080 \
   -e DATABASE_URL=postgresql://postgres:postgres@host.docker.internal:5432/ \
   -e ROUTER0_API_KEY=... zero
 curl localhost:8080/health
@@ -478,7 +483,7 @@ chatbot0 admin on their next "Sign in with Google"; `editor` gets the dashboard.
 in Zer0. On `/admin/`, enable the accounts that should be live; a tenant stays on its trial (default 20
 conversations) until enabled.
 
-**Slack links:** the summary's header links to `DASHBOARD_URL`. Set it to
+**Slack links:** the summary's header links to `CHATBOT0_DASHBOARD_URL` (the `DASHBOARD_URL` secret). Set it to
 `https://chatbot0.smalltech.in/dashboard/` (staging: `<staging URL>/dashboard/`):
 `gh variable set DASHBOARD_URL --env production --body https://chatbot0.smalltech.in/dashboard/`.
 
@@ -499,7 +504,7 @@ a valid `X-Zer0-Identity`. The deploy stops early when `CHATBOT0_ZER0_ISSUER` is
 it always mounts `CHATBOT0_ZER0_CLIENT_SECRET`, and the app refuses to start (`APP_ENV` production or staging)
 without the issuer, tenant, client id and client secret. Setting up a new environment:
 
-1. In Zer0, register the OIDC client `chatbot0` with the redirect URI `<PUBLIC_BASE_URL>/auth/zer0/callback`
+1. In Zer0, register the OIDC client `chatbot0` with the redirect URI `<CHATBOT0_PUBLIC_URL>/auth/zer0/callback`
    (production: `https://chatbot0.smalltech.in/auth/zer0/callback`; staging: `<staging URL>/auth/zer0/callback`)
    and give smallTech staff their chatbot0 roles (admin, editor; viewer has no web access).
 2. Store the client secret before the first deploy:
@@ -508,7 +513,8 @@ without the issuer, tenant, client id and client secret. Setting up a new enviro
 3. Set the GitHub environment variable and deploy:
    `gh variable set CHATBOT0_ZER0_ISSUER --env staging --body https://zer0.smalltech.in`
    (no trailing slash). Optional: `CHATBOT0_ZER0_TENANT` (default `smalltech`), `CHATBOT0_ZER0_CLIENT_ID`
-   (default `chatbot0`). Set `PUBLIC_BASE_URL` so the redirect URI matches what Zer0 has registered.
+   (default `chatbot0`). Set `PUBLIC_BASE_URL` (the app's `CHATBOT0_PUBLIC_URL`) so the redirect URI matches what
+   Zer0 has registered.
 4. Check: `/login/` shows only "Sign in with Google"; a sign-in lands on `/admin/` (Zer0 admin) or `/dashboard/`
    (editor). Zer0's MCP calls carry `X-Zer0-Identity`; a call without it is refused.
 

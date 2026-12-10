@@ -23,7 +23,7 @@ _zer0 = {}
 def _settings(monkeypatch, fake_zer0):
     _zer0["issuer"] = fake_zer0
     monkeypatch.setattr(config, "CHATBOT0_MCP_TOKEN", TOKEN)
-    monkeypatch.setattr(config, "PUBLIC_BASE_URL", BASE)
+    monkeypatch.setattr(config, "CHATBOT0_PUBLIC_URL", BASE)
 
 
 @pytest.fixture

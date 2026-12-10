@@ -239,18 +239,25 @@ def _lead_params(domain=None, since=None, until=None, status=None) -> dict[str, 
 
 
 @with_connection
-def recent_leads(conn, domain: str | None, since, until, limit: int, status: str | None = None) -> list[dict[str, Any]]:
-    """The newest `limit` leads (optionally of one domain key or status, created in [since, until)), newest first."""
+def recent_leads(
+    conn, domain: str | None, since, until, limit: int, status: str | None = None
+) -> tuple[int, list[dict[str, Any]]]:
+    """(all matching leads, the newest `limit` of them newest first): leads optionally of one domain key or status,
+    created in [since, until)."""
     query = sql.SQL(
         "SELECT "
         + _LEAD_COLUMNS
-        + " FROM chat_info WHERE "
+        + ", COUNT(*) OVER () AS total_matches FROM chat_info WHERE "
         + _LEAD_FILTER
         + " ORDER BY created_at DESC LIMIT %(limit)s"
     ).format(table=sql.Identifier(config.table_name))
     with conn.cursor(row_factory=dict_row) as cur:
         cur.execute(query, {**_lead_params(domain, since, until, status), "limit": limit})
-        return cur.fetchall()
+        rows = cur.fetchall()
+    total = rows[0]["total_matches"] if rows else 0
+    for row in rows:
+        del row["total_matches"]
+    return total, rows
 
 
 @with_connection

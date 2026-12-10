@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import difflib
 import hashlib
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from typing import Any
 from uuid import UUID
 
@@ -23,14 +23,14 @@ from mcp_server import links
 from tenancy import sites
 from tenancy.repository import domain_key_tenants
 
-MAX_LEADS = 50
-DEFAULT_LEADS = 20
+# List tools (agent standard): `limit` defaults to 20, at most 50; the result has `total` and `truncated`.
+MAX_LIMIT = 50
+DEFAULT_LIMIT = 20
 SUMMARY_CHARS = 600
 DEFAULT_PROMPT_CHARS = 20000
 DEFAULT_TRANSCRIPT_CHARS = 6000
 MAX_TRANSCRIPT_CHARS = 30000
 MAX_TRANSCRIPT_MESSAGES = 200
-MAX_ACTIVITY_DOMAINS = 50
 STATUSES = tuple(s.value for s in status_type)
 ROLES = {"human": "visitor", "ai": "assistant"}
 EDITABLE_PROMPTS = ("company", "intro-message")  # of tenancy.sites.PROMPT_TYPES: company info and intro message
@@ -56,16 +56,19 @@ def _text(args: dict[str, Any], name: str, required: bool = False) -> str | None
     return value.strip()
 
 
-def _day(args: dict[str, Any], name: str, end: bool = False) -> datetime | None:
+def _moment(args: dict[str, Any], name: str) -> datetime | None:
+    """An ISO 8601 date (midnight UTC) or date-time (UTC when it has no offset)."""
     value = _text(args, name)
     if value is None:
         return None
     try:
-        day = date.fromisoformat(value)
+        if len(value) <= 10:
+            day = date.fromisoformat(value)
+            return datetime(day.year, day.month, day.day, tzinfo=UTC)
+        moment = datetime.fromisoformat(value)
     except ValueError:
-        raise ToolError(f"'{name}' must be a date like 2026-12-31.") from None
-    start = datetime(day.year, day.month, day.day, tzinfo=UTC)
-    return start + timedelta(days=1) if end else start  # `until` is inclusive of its day
+        raise ToolError(f"'{name}' must be an ISO date (2026-12-01) or date-time (2026-12-01T09:00:00Z).") from None
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
 def _int(args: dict[str, Any], name: str, default: int, low: int, high: int) -> int:
@@ -76,7 +79,15 @@ def _int(args: dict[str, Any], name: str, default: int, low: int, high: int) -> 
 
 
 def _filters(args: dict[str, Any]):
-    return _text(args, "domain"), _day(args, "since"), _day(args, "until", end=True)
+    """(domain, from, to): `from` inclusive, `to` exclusive (agent standard)."""
+    start, end = _moment(args, "from"), _moment(args, "to")
+    if start and end and end <= start:
+        raise ToolError("'to' must be later than 'from' ('to' is exclusive).")
+    return _text(args, "domain"), start, end
+
+
+def _limit(args: dict[str, Any]) -> int:
+    return _int(args, "limit", DEFAULT_LIMIT, 1, MAX_LIMIT)
 
 
 def _status(args: dict[str, Any]) -> str | None:
@@ -116,18 +127,18 @@ def _lead(row: dict[str, Any], domain_urls: dict[str, str], summary_chars: int) 
 
 
 def list_recent_leads(args: dict[str, Any]) -> dict[str, Any]:
-    domain, since, until = _filters(args)
+    domain, start, end = _filters(args)
     status = _status(args)
-    limit = _int(args, "limit", DEFAULT_LEADS, 1, MAX_LEADS)
-    rows = repository.recent_leads(domain, since, until, limit, status)
+    limit = _limit(args)
+    total, rows = repository.recent_leads(domain, start, end, limit, status)
     domain_urls = _domain_urls(row["domain"] for row in rows)
     leads = [_lead(row, domain_urls, SUMMARY_CHARS) for row in rows]
-    return {"count": len(leads), "limit": limit, "newest_first": True, "leads": leads}
+    return {"total": total, "truncated": total > len(leads), "limit": limit, "newest_first": True, "leads": leads}
 
 
 def count_leads(args: dict[str, Any]) -> dict[str, Any]:
-    domain, since, until = _filters(args)
-    counts = repository.lead_counts(domain, since, until, _status(args))
+    domain, start, end = _filters(args)
+    counts = repository.lead_counts(domain, start, end, _status(args))
     return {**counts, "domain_urls": _domain_urls(counts["by_domain"])}
 
 
@@ -181,40 +192,44 @@ def get_lead_conversation(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def get_chat_activity(args: dict[str, Any]) -> dict[str, Any]:
-    domain, since, until = _filters(args)
-    rows = repository.chat_activity(domain, since, until)
-    domain_urls = _domain_urls(row["domain"] for row in rows)
+    domain, start, end = _filters(args)
+    limit = _limit(args)
+    rows = repository.chat_activity(domain, start, end)
+    domain_urls = _domain_urls(row["domain"] for row in rows[:limit])
 
     def rate(part: int, whole: int) -> float | None:
         return round(part / whole, 4) if whole else None
 
     fields = ("conversations", "leads_with_contact", "messages", "visitor_messages")
-    total = {name: sum(row[name] for row in rows) for name in fields}
-    total["conversion_rate"] = rate(total["leads_with_contact"], total["conversations"])
+    totals = {name: sum(row[name] for row in rows) for name in fields}
+    totals["conversion_rate"] = rate(totals["leads_with_contact"], totals["conversations"])
     domains = [
         _linked(
             {**row, "conversion_rate": rate(row["leads_with_contact"], row["conversations"])},
             url=domain_urls.get(row["domain"]),
         )
-        for row in rows[:MAX_ACTIVITY_DOMAINS]
+        for row in rows[:limit]
     ]
     return {
-        "since": args.get("since") or None,
-        "until": args.get("until") or None,
-        "total": total,
-        "domain_count": len(rows),
-        "domains_truncated": len(rows) > MAX_ACTIVITY_DOMAINS,
+        "from": args.get("from") or None,
+        "to": args.get("to") or None,
+        "totals": totals,
+        "total": len(rows),
+        "truncated": len(rows) > limit,
+        "limit": limit,
         "domains": domains,
     }
 
 
 def list_prompt_domains(args: dict[str, Any]) -> dict[str, Any]:
+    limit = _limit(args)
     rows = prompt_domains()
-    domain_urls = _domain_urls(row["domain"] for row in rows)
+    shown = rows[:limit]
+    domain_urls = _domain_urls(row["domain"] for row in shown)
     domains = [
-        _linked({**row, "last_updated": _iso(row["last_updated"])}, url=domain_urls.get(row["domain"])) for row in rows
+        _linked({**row, "last_updated": _iso(row["last_updated"])}, url=domain_urls.get(row["domain"])) for row in shown
     ]
-    return {"domains": domains}
+    return {"total": len(rows), "truncated": len(rows) > limit, "limit": limit, "domains": domains}
 
 
 def get_domain_prompts(args: dict[str, Any]) -> dict[str, Any]:
@@ -397,8 +412,26 @@ def zer0_has_role(identity: dict[str, Any], needed: str) -> bool:
 
 _FILTER_PROPS = {
     "domain": {"type": "string", "description": "Domain key of the website (see list_prompt_domains), e.g. COMMON."},
-    "since": {"type": "string", "description": "Only leads created on or after this date (YYYY-MM-DD, UTC)."},
-    "until": {"type": "string", "description": "Only leads created on or before this date (YYYY-MM-DD, UTC)."},
+    "from": {
+        "type": "string",
+        "description": "Only leads created at or after this moment: an ISO 8601 date (2026-12-01, midnight UTC) or "
+        "date-time (2026-12-01T09:00:00Z; UTC when it has no offset).",
+    },
+    "to": {
+        "type": "string",
+        "description": "Only leads created before this moment (exclusive): an ISO 8601 date or date-time, as `from`. "
+        "For all of 31 December, pass 2027-01-01.",
+    },
+}
+_LIMIT_PROP = {
+    "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": MAX_LIMIT,
+        "default": DEFAULT_LIMIT,
+        "description": "How many to return. `total` is the number that matched; `truncated` is true when that is "
+        "more than were returned.",
+    }
 }
 _STATUS_PROP = {
     "status": {
@@ -426,14 +459,15 @@ TOOLS: dict[str, dict[str, Any]] = {
         "date range. Each lead has session_id, name, email, phone, country, status, a conversation summary, "
         "domain, channel and time. Use it to see who wrote in; pass a lead's session_id to "
         "get_lead_conversation for the transcript. "
-        f"Leads are personal data: only a bounded list (max {MAX_LEADS}, most recent first) is ever returned; "
+        "`total` is the number of matching leads and `truncated` is true when more matched than were returned. "
+        f"Leads are personal data: only a bounded list (max {MAX_LIMIT}, most recent first) is ever returned; "
         "share it only with people who need it, and prefer count_leads or get_chat_activity for numbers." + _LINKS,
         "inputSchema": {
             "type": "object",
             "properties": {
                 **_FILTER_PROPS,
                 **_STATUS_PROP,
-                "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LEADS, "default": DEFAULT_LEADS},
+                **_LIMIT_PROP,
             },
             "additionalProperties": False,
         },
@@ -488,23 +522,28 @@ TOOLS: dict[str, dict[str, Any]] = {
         "(chats where the visitor wrote at least once; the same thing count_leads counts), `messages` and "
         "`visitor_messages` stored in those conversations, `leads_with_contact` (conversations with a stored "
         "email or phone number) and `conversion_rate` (leads_with_contact / conversations, 0 to 1; null without "
-        "conversations), plus the same numbers in `total`. Use it for 'how is the chatbot doing on site X this "
-        "week' questions. Busiest domains first, at most "
-        f"{MAX_ACTIVITY_DOMAINS}. Counts only, no personal data. WhatsApp conversations always have a phone "
-        "number, so they always count as leads_with_contact. Not stored, so not available: widget opens without "
-        "a message, page views, the page a chat started on, and top questions. Each domain has `url`, an admin "
-        "link to its account on the chatbot0 admin page (left out when none is available).",
-        "inputSchema": {"type": "object", "properties": dict(_FILTER_PROPS), "additionalProperties": False},
+        "conversations), plus the same numbers over all domains in `totals`. Use it for 'how is the chatbot doing "
+        "on site X this week' questions. Busiest domains first, up to `limit`; `total` is the number of domains "
+        "and `truncated` says more were left out. Counts only, no personal data. WhatsApp conversations always "
+        "have a phone number, so they always count as leads_with_contact. Not stored, so not available: widget "
+        "opens without a message, page views, the page a chat started on, and top questions. Each domain has "
+        "`url`, an admin link to its account on the chatbot0 admin page (left out when none is available).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {**_FILTER_PROPS, **_LIMIT_PROP},
+            "additionalProperties": False,
+        },
         "handler": get_chat_activity,
         "min_role": "viewer",
     },
     "list_prompt_domains": {
         "description": _WHEN
         + "List the domain keys (websites) that have chatbot prompt configuration, with the number of prompts "
-        "and when the newest changed. Use it to find the key for get_domain_prompts or the domain filters. "
+        "and when the newest changed, by key, up to `limit` (`total` and `truncated` say whether there are more). "
+        "Use it to find the key for get_domain_prompts or the domain filters. "
         "Each domain has `url`, an admin link to its account on the chatbot0 admin page (left out when the key "
         "has no account).",
-        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "inputSchema": {"type": "object", "properties": dict(_LIMIT_PROP), "additionalProperties": False},
         "handler": list_prompt_domains,
         "min_role": "viewer",
     },
@@ -700,6 +739,12 @@ def why(name: str) -> str:
 
 def run(name: str, arguments: dict[str, Any], identity: dict[str, Any]) -> dict[str, Any]:
     tool = TOOLS[name]
+    # The schemas allow no other arguments. Refuse one instead of ignoring it, so a filter a caller still sends
+    # under an old name (`since`, `until`) is an error rather than an unfiltered result.
+    unknown = sorted(set(arguments) - set(tool["inputSchema"]["properties"]))
+    if unknown:
+        allowed = ", ".join(tool["inputSchema"]["properties"]) or "none"
+        raise ToolError(f"Unknown argument(s): {', '.join(unknown)}. This tool takes: {allowed}.")
     return tool["handler"](arguments, identity) if tool.get("identity") else tool["handler"](arguments)
 
 

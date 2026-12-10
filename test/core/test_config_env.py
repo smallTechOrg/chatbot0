@@ -26,11 +26,59 @@ def _load_config(code, **settings):
     )
 
 
-@pytest.mark.parametrize("name", ["APP_ENV", "DB_NAME", "DASHBOARD_URL", "DATABASE_URL"])
+@pytest.mark.parametrize("name", ["APP_ENV", "DB_NAME", "DATABASE_URL"])
 def test_startup_stops_when_a_setting_is_missing(name):
     result = _load_config("", **{name: " "})
     assert result.returncode != 0
     assert f"{name} is not set" in result.stderr
+
+
+NO_URLS = {"CHATBOT0_DASHBOARD_URL": " ", "DASHBOARD_URL": " ", "CHATBOT0_PUBLIC_URL": " ", "PUBLIC_BASE_URL": " "}
+
+
+def test_startup_stops_without_a_dashboard_url():
+    result = _load_config("", **NO_URLS)
+    assert result.returncode != 0
+    assert "CHATBOT0_DASHBOARD_URL is not set" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "settings, expected",
+    [
+        # the agent standard's names
+        (
+            {"CHATBOT0_PUBLIC_URL": "https://bot.example/", "CHATBOT0_DASHBOARD_URL": "https://d.example/x"},
+            "https://bot.example https://d.example/x",
+        ),
+        # the old names, read for one release
+        (
+            {"PUBLIC_BASE_URL": "https://old.example", "DASHBOARD_URL": "https://old.example/dash"},
+            "https://old.example https://old.example/dash",
+        ),
+        # the new name wins over the old one
+        (
+            {
+                "CHATBOT0_PUBLIC_URL": "https://new.example",
+                "PUBLIC_BASE_URL": "https://old.example",
+                "DASHBOARD_URL": "https://old.example/dash",
+            },
+            "https://new.example https://old.example/dash",
+        ),
+        # no dashboard URL: the public URL's /dashboard/
+        ({"CHATBOT0_PUBLIC_URL": "https://bot.example"}, "https://bot.example https://bot.example/dashboard/"),
+    ],
+)
+def test_public_and_dashboard_urls(settings, expected):
+    result = _load_config("print(config.CHATBOT0_PUBLIC_URL, config.CHATBOT0_DASHBOARD_URL)", **{**NO_URLS, **settings})
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[-1] == expected
+
+
+@pytest.mark.parametrize("value, expected", [(" ", "dev"), ("3f2c1a9", "3f2c1a9")])
+def test_version(value, expected):
+    result = _load_config("print(config.CHATBOT0_VERSION)", CHATBOT0_VERSION=value)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[-1] == expected
 
 
 def test_startup_stops_on_an_unknown_app_env():
@@ -60,10 +108,10 @@ def test_a_local_chatbot0_starts_without_zer0():
 
 def test_settings_reach_config():
     result = _load_config(
-        "print(config.APP_ENV, config.DATABASE_URL.rsplit('/', 1)[1], config.DASHBOARD_URL)",
+        "print(config.APP_ENV, config.DATABASE_URL.rsplit('/', 1)[1], config.CHATBOT0_DASHBOARD_URL)",
         APP_ENV="Staging",
         DB_NAME="staging_chat_db",
-        DASHBOARD_URL="https://example.com/dashboard?h=x",
+        CHATBOT0_DASHBOARD_URL="https://example.com/dashboard?h=x",
         **ZER0,
     )
     assert result.returncode == 0, result.stderr

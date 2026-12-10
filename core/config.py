@@ -28,6 +28,18 @@ def _required(name: str) -> str:
     return value
 
 
+def _setting(name: str, old: str | None = None) -> str:
+    """
+    The setting `name` (CHATBOT0_<NAME>, the agent standard's naming), else the
+    old unprefixed name it replaces. The old name is read for one release while
+    deploys move over; then the fallback goes.
+    """
+    value = os.getenv(name, "").strip()
+    if not value and old:
+        value = os.getenv(old, "").strip()
+    return value
+
+
 # ---------------------------------------------------------------------------
 # Environment
 # ---------------------------------------------------------------------------
@@ -44,6 +56,9 @@ def environment_label():
     """
     return None if APP_ENV == "production" else APP_ENV.capitalize()
 
+
+# The deployed commit (short SHA), set by the deploy; reported by GET /health. "dev" when unset.
+CHATBOT0_VERSION = _setting("CHATBOT0_VERSION") or "dev"
 
 # ---------------------------------------------------------------------------
 # Flask
@@ -116,7 +131,7 @@ DEFAULT_DOMAIN = os.getenv("DEFAULT_DOMAIN", "COMMON")
 # new dashboard is live and the zer0 dashboard has been retired.
 LOCK_LEGACY_API = os.getenv("LOCK_LEGACY_API", "false").lower() == "true"
 
-# Bearer token(s) for the read-only MCP endpoint POST /mcp (Zer0 reads leads, transcripts, chat activity and
+# Bearer token(s) for the MCP endpoint POST /mcp (Zer0 reads leads, transcripts, chat activity and
 # prompts through it).
 # Comma-separated to allow rotation. Unset or empty: the endpoint is disabled and answers 401 to everyone.
 CHATBOT0_MCP_TOKEN = os.getenv("CHATBOT0_MCP_TOKEN", "").strip()
@@ -175,11 +190,11 @@ WHATSAPP_GRAPH_VERSION = os.getenv("WHATSAPP_GRAPH_VERSION", "v25.0").strip()
 WHATSAPP_TIMEOUT = float(os.getenv("WHATSAPP_TIMEOUT", "10"))
 # Base URL of the Graph API (no trailing slash). Only tests and local runs against a fake Graph server change it.
 WHATSAPP_GRAPH_BASE_URL = os.getenv("WHATSAPP_GRAPH_BASE_URL", "https://graph.facebook.com").strip().rstrip("/")
-# Public base URL shown for webhook URLs on the admin page. Unset: the URL the
-# page was requested on.
-# Also the base of the admin links in MCP results (mcp_server/links.py); unset
-# there: the scheme and host of DASHBOARD_URL.
-PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/")
+# This service's public base URL (e.g. https://chatbot0.smalltech.in), used for every link it gives out: webhook
+# URLs on the admin page (unset: the URL the page was requested on), the Zer0 sign-in redirect URI and the links in
+# MCP results (mcp_server/links.py; unset there: the scheme and host of CHATBOT0_DASHBOARD_URL).
+# Old name, read as a fallback for one release: PUBLIC_BASE_URL.
+CHATBOT0_PUBLIC_URL = _setting("CHATBOT0_PUBLIC_URL", "PUBLIC_BASE_URL").rstrip("/")
 
 # Images and files (inbox/media_store.py). MEDIA_BUCKET names a private Cloud Storage bucket (deploy.yml sets it per
 # environment; the bucket comes from the infra repository). Unset: files go to MEDIA_LOCAL_DIR (dev and tests).
@@ -198,8 +213,13 @@ MEDIA_UPLOAD_MAX_BYTES = int(os.getenv("MEDIA_UPLOAD_MAX_BYTES", str(16 * 1024 *
 SLACK_WEBHOOK_URL = os.getenv("SLACK_WEBHOOK_URL")
 # Seconds to wait for one webhook POST.
 SLACK_TIMEOUT = float(os.getenv("SLACK_TIMEOUT", "10"))
-# The dashboard the Slack message header links to.
-DASHBOARD_URL = _required("DASHBOARD_URL")
+# The dashboard the Slack message header links to. Unset: CHATBOT0_PUBLIC_URL + /dashboard/; with neither set,
+# startup stops. Old name, read as a fallback for one release: DASHBOARD_URL.
+CHATBOT0_DASHBOARD_URL = _setting("CHATBOT0_DASHBOARD_URL", "DASHBOARD_URL") or (
+    f"{CHATBOT0_PUBLIC_URL}/dashboard/" if CHATBOT0_PUBLIC_URL else ""
+)
+if not CHATBOT0_DASHBOARD_URL:
+    raise RuntimeError("CHATBOT0_DASHBOARD_URL is not set (see .env.example)")
 # How many days back the summary job looks for sessions without a summary.
 # Only a cap on retries: a session is summarised once and then left alone, so
 # the first run after a long outage does not go through the whole history.

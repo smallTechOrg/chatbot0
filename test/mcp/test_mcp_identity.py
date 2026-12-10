@@ -15,7 +15,7 @@ EDITOR_TOOLS = ("list_recent_leads", "get_lead_conversation")
 @pytest.fixture(autouse=True)
 def _settings(monkeypatch, fake_zer0):
     monkeypatch.setattr(config, "CHATBOT0_MCP_TOKEN", TOKEN)
-    monkeypatch.setattr(config, "PUBLIC_BASE_URL", "")
+    monkeypatch.setattr(config, "CHATBOT0_PUBLIC_URL", "")
 
 
 def call(client, name, identity=None, arguments=None):

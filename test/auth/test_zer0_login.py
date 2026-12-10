@@ -21,7 +21,7 @@ DOMAIN = "zer0-test.invalid"
 @pytest.fixture(autouse=True)
 def _setup(app, monkeypatch, fake_zer0):
     monkeypatch.setattr(app, "secret_key", "test-secret")
-    monkeypatch.setattr(config, "PUBLIC_BASE_URL", "https://chatbot0.example")
+    monkeypatch.setattr(config, "CHATBOT0_PUBLIC_URL", "https://chatbot0.example")
 
     def wipe():
         with db_pool.get_connection() as conn, conn.cursor() as cur:
@@ -109,8 +109,10 @@ def test_a_zer0_admin_becomes_a_chatbot0_admin_with_its_own_session(client, fake
     assert body["user"]["is_admin"] is True and body["user"]["email"] == f"root@{DOMAIN}"
     assert body["user"]["tenant_id"] == smalltech["id"]
     with db_pool.get_connection() as conn, conn.cursor() as cur:
-        cur.execute("SELECT password_hash FROM users WHERE zer0_sub = 'u_root'")
-        assert cur.fetchone()[0] is None  # no password: Zer0 is the only way in
+        cur.execute(
+            "SELECT 1 FROM information_schema.columns WHERE table_name = 'users' AND column_name = 'password_hash'"
+        )
+        assert cur.fetchone() is None  # no password column: Zer0 is the only way in
     assert client.get("/api/admin/tenants").status_code == 200
     # CSRF is intact: a state-changing call needs the session's token
     assert client.post("/api/auth/logout", json={}).status_code == 403
@@ -148,7 +150,7 @@ def test_the_role_follows_zer0_on_every_sign_in_and_a_change_ends_other_sessions
     assert me(other) is not None  # no change, no sign-out
 
 
-def test_an_existing_smalltech_password_user_is_linked_by_email(client, fake_zer0, smalltech):
+def test_an_existing_smalltech_user_is_linked_by_email(client, fake_zer0, smalltech):
     old = repository.create_user(smalltech["id"], f"old@{DOMAIN}", True)
     sign_in(client, fake_zer0, roles=["admin"], email=f"OLD@{DOMAIN}", sub="u_old")
     assert me(client)["user"]["id"] == old["id"]
