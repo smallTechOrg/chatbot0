@@ -10,8 +10,8 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 # Tests always run as a local deployment on chatdb, whatever .env says, so they
 # never touch the staging or production database. Set before config is loaded:
 # load_dotenv() does not override these.
-os.environ["APP_ENV"] = "local"
-os.environ["DB_NAME"] = "chatdb"
+os.environ["CHATBOT0_APP_ENV"] = "local"
+os.environ["CHATBOT0_DB_NAME"] = "chatdb"
 os.environ["CHATBOT0_DASHBOARD_URL"] = "http://localhost:3001/dashboard"
 
 # Now that the path is set, we can import the app

@@ -2,8 +2,8 @@
 Re-encrypt every stored credential with the current CHATBOT0_SECRET_KEY (see core/key_rotation.py).
 
 The app does this at startup while CHATBOT0_SECRET_KEY_PREVIOUS is set; this runs the same pass by hand, with the
-same environment the app has (APP_ENV, DB_NAME, DATABASE_URL, CHATBOT0_DASHBOARD_URL, CHATBOT0_SECRET_KEY and
-CHATBOT0_SECRET_KEY_PREVIOUS):
+same environment the app has (CHATBOT0_APP_ENV, CHATBOT0_DB_NAME, CHATBOT0_DATABASE_URL, CHATBOT0_DASHBOARD_URL,
+CHATBOT0_SECRET_KEY and CHATBOT0_SECRET_KEY_PREVIOUS):
 
     python scripts/reencrypt_secrets.py
 

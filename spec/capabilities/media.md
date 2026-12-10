@@ -13,7 +13,7 @@ thread, and lets staff send images and documents.
 ## Outputs
 | Output | Type | Destination |
 |---|---|---|
-| Stored file | object `media/<tenant_id or 0>/<conversation_id>/<message_id>/<safe filename>` | private bucket (per environment) or `MEDIA_LOCAL_DIR` |
+| Stored file | object `media/<tenant_id or 0>/<conversation_id>/<message_id>/<safe filename>` | private bucket (per environment) or `CHATBOT0_MEDIA_LOCAL_DIR` |
 | Media columns on the message (data.md, phase 3) | row | Postgres |
 | Image/document message | WhatsApp message | customer |
 
@@ -26,7 +26,7 @@ thread, and lets staff send images and documents.
 
 ## Business Rules
 - Download happens in the webhook request right after the message is recorded (`media_status = pending`), streamed
-  to storage in 1 MiB chunks, `WHATSAPP_TIMEOUT` per Graph call; larger than `MEDIA_MAX_BYTES` -> `too_large`
+  to storage in 1 MiB chunks, `CHATBOT0_WHATSAPP_TIMEOUT` per Graph call; larger than `CHATBOT0_MEDIA_MAX_BYTES` -> `too_large`
   (not stored, shown as "File too large to keep").
 - `GET /api/inbox/media/<id>` streams from storage; when the file is not stored yet it tries Meta once more (media
   ids stay retrievable for a limited time) and stores it.
@@ -34,7 +34,7 @@ thread, and lets staff send images and documents.
 - Outbound: stored first, then uploaded to Meta, then sent; takes over like any human send; 24-hour window applies.
 - File names are sanitized (`[^A-Za-z0-9._-]` -> `_`, max 100 chars); the bucket is private; files are only reachable
   through the authenticated endpoint, with the same tenant rule as the thread.
-- `MEDIA_BUCKET` unset: the local folder backend (dev/tests). Deployed environments get `MEDIA_BUCKET` from
+- `CHATBOT0_MEDIA_BUCKET` unset: the local folder backend (dev/tests). Deployed environments get `CHATBOT0_MEDIA_BUCKET` from
   `deploy.yml`; the buckets come from the infra PR (architecture.md, "Infrastructure").
 
 ## Success Criteria
@@ -46,7 +46,7 @@ thread, and lets staff send images and documents.
 - [ ] A 20 MiB upload is refused with 413/400 before any Graph call; a `.exe` is refused with 400.
 - [ ] Uploading a PDF sends a `document` message whose fake Graph payload carries the uploaded media id and the
       file name; the thread shows the document chip and status.
-- [ ] With `MEDIA_BUCKET` set to a test bucket name and the storage client stubbed, objects are written under
+- [ ] With `CHATBOT0_MEDIA_BUCKET` set to a test bucket name and the storage client stubbed, objects are written under
       `media/<tenant>/<conversation>/<message>/`.
 - [ ] Browser smoke: an inbound image renders as an `<img>` whose request returns 200; attaching a PDF and sending
       shows "Accepted by WhatsApp, not delivered yet".

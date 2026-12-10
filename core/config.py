@@ -1,5 +1,7 @@
 """
-Every setting this app reads from the environment is declared here.
+Every setting this app reads from the environment is declared here. Each is named CHATBOT0_<NAME> (the agent
+standard); the Python name is the part after the prefix. PORT and WERKZEUG_RUN_MAIN, set by Cloud Run and Flask,
+keep their names.
 
 Nothing else calls ``os.getenv``. Modules import the name they need from this
 module, so there is one place to see what is configurable, what its default is,
@@ -28,25 +30,18 @@ def _required(name: str) -> str:
     return value
 
 
-def _setting(name: str, old: str | None = None) -> str:
-    """
-    The setting `name` (CHATBOT0_<NAME>, the agent standard's naming), else the
-    old unprefixed name it replaces. The old name is read for one release while
-    deploys move over; then the fallback goes.
-    """
-    value = os.getenv(name, "").strip()
-    if not value and old:
-        value = os.getenv(old, "").strip()
-    return value
+def _setting(name: str) -> str:
+    """The setting `name` (CHATBOT0_<NAME>, the agent standard's naming), trimmed; "" when unset."""
+    return os.getenv(name, "").strip()
 
 
 # ---------------------------------------------------------------------------
 # Environment
 # ---------------------------------------------------------------------------
 # Which deployment this is: production, staging or local.
-APP_ENV = _required("APP_ENV").lower()
+APP_ENV = _required("CHATBOT0_APP_ENV").lower()
 if APP_ENV not in ("production", "staging", "local"):
-    raise RuntimeError(f"APP_ENV={APP_ENV!r} is not one of production, staging, local")
+    raise RuntimeError(f"CHATBOT0_APP_ENV={APP_ENV!r} is not one of production, staging, local")
 
 
 def environment_label():
@@ -63,7 +58,7 @@ CHATBOT0_VERSION = _setting("CHATBOT0_VERSION") or "dev"
 # ---------------------------------------------------------------------------
 # Flask
 # ---------------------------------------------------------------------------
-DEBUG = os.getenv("DEBUG", "False").lower() == "true"
+DEBUG = os.getenv("CHATBOT0_DEBUG", "False").lower() == "true"
 
 # Only used by `python app.py`. Cloud Run runs gunicorn on $PORT (see the
 # Dockerfile).
@@ -85,7 +80,7 @@ def _frontend_dir() -> Path:
     start at the repo root). Otherwise frontend_out, which the Docker image
     fills, then frontend/out, which `npm run build` writes for local runs.
     """
-    configured = os.getenv("FRONTEND_DIR", "").strip()
+    configured = os.getenv("CHATBOT0_FRONTEND_DIR", "").strip()
     if configured:
         path = Path(configured)
         return path if path.is_absolute() else _ROOT / path
@@ -101,26 +96,26 @@ FRONTEND_DIR = _frontend_dir()
 # LLM (router0, see core/llm.py)
 # ---------------------------------------------------------------------------
 # Every LLM call goes through router0, smallTech's OpenAI-compatible LLM gateway. No other provider is supported.
-ROUTER0_BASE_URL = os.getenv("ROUTER0_BASE_URL", "https://api.router0.smalltech.in/v1").strip().rstrip("/")
+ROUTER0_BASE_URL = os.getenv("CHATBOT0_ROUTER0_BASE_URL", "https://api.router0.smalltech.in/v1").strip().rstrip("/")
 # This deployment's router0 token (Secret Manager chatbot0-router0-api-key / chatbot0-staging-router0-api-key).
 # Unset: every LLM call fails as an outage (the visitor gets the busy reply, Slack gets one alert an hour).
-ROUTER0_API_KEY = os.getenv("ROUTER0_API_KEY", "").strip()
+ROUTER0_API_KEY = os.getenv("CHATBOT0_ROUTER0_API_KEY", "").strip()
 # Model names as router0 knows them. The backup (optional) answers when the primary fails.
-LLM_MODEL = os.getenv("LLM_MODEL", "").strip() or "claude-haiku-5-5"
-LLM_BACKUP_MODEL = os.getenv("LLM_BACKUP_MODEL", "").strip() or None
+LLM_MODEL = os.getenv("CHATBOT0_LLM_MODEL", "").strip() or "claude-haiku-5-5"
+LLM_BACKUP_MODEL = os.getenv("CHATBOT0_LLM_BACKUP_MODEL", "").strip() or None
 # Seconds to wait for one LLM call.
-LLM_TIMEOUT_SECONDS = float(os.getenv("LLM_TIMEOUT_SECONDS", "60"))
+LLM_TIMEOUT_SECONDS = float(os.getenv("CHATBOT0_LLM_TIMEOUT_SECONDS", "60"))
 
 # Person-request detection (inbox/handoff.py): the model that decides "does this customer want a person", and the
 # seconds one call may take. A slow call counts as "no", so the customer's reply is never held up for long.
-HANDOFF_MODEL = os.getenv("HANDOFF_MODEL", "").strip() or LLM_MODEL
-HANDOFF_TIMEOUT_SECONDS = float(os.getenv("HANDOFF_TIMEOUT_SECONDS", "15"))
+HANDOFF_MODEL = os.getenv("CHATBOT0_HANDOFF_MODEL", "").strip() or LLM_MODEL
+HANDOFF_TIMEOUT_SECONDS = float(os.getenv("CHATBOT0_HANDOFF_TIMEOUT_SECONDS", "15"))
 
 # ---------------------------------------------------------------------------
 # Chat
 # ---------------------------------------------------------------------------
-max_input_length = int(os.getenv("MAX_INPUT_LENGTH", "10000"))
-DEFAULT_DOMAIN = os.getenv("DEFAULT_DOMAIN", "COMMON")
+max_input_length = int(os.getenv("CHATBOT0_MAX_INPUT_LENGTH", "10000"))
+DEFAULT_DOMAIN = os.getenv("CHATBOT0_DEFAULT_DOMAIN", "COMMON")
 
 # ---------------------------------------------------------------------------
 # Legacy public endpoints (cutover to accounts)
@@ -129,7 +124,7 @@ DEFAULT_DOMAIN = os.getenv("DEFAULT_DOMAIN", "COMMON")
 # POST /prompt, GET/POST /domains/, GET /domains/<id>) need an admin session (401 without one, 403 for a
 # non-admin). /chat, /history, the webhooks and /jobs/* are never affected. Default false: turn it on once the
 # new dashboard is live and the zer0 dashboard has been retired.
-LOCK_LEGACY_API = os.getenv("LOCK_LEGACY_API", "false").lower() == "true"
+LOCK_LEGACY_API = os.getenv("CHATBOT0_LOCK_LEGACY_API", "false").lower() == "true"
 
 # Bearer token(s) for the MCP endpoint POST /mcp (Zer0 reads leads, transcripts, chat activity and
 # prompts through it).
@@ -185,37 +180,38 @@ CHATBOT0_SECRET_KEY_PREVIOUS = os.getenv("CHATBOT0_SECRET_KEY_PREVIOUS", "").str
 # ---------------------------------------------------------------------------
 # Numbers, tokens and app secrets are per connection, in the database (added on
 # the admin page), not here.
-WHATSAPP_GRAPH_VERSION = os.getenv("WHATSAPP_GRAPH_VERSION", "v25.0").strip()
+WHATSAPP_GRAPH_VERSION = os.getenv("CHATBOT0_WHATSAPP_GRAPH_VERSION", "v25.0").strip()
 # Seconds to wait for one Graph API call.
-WHATSAPP_TIMEOUT = float(os.getenv("WHATSAPP_TIMEOUT", "10"))
+WHATSAPP_TIMEOUT = float(os.getenv("CHATBOT0_WHATSAPP_TIMEOUT", "10"))
 # Base URL of the Graph API (no trailing slash). Only tests and local runs against a fake Graph server change it.
-WHATSAPP_GRAPH_BASE_URL = os.getenv("WHATSAPP_GRAPH_BASE_URL", "https://graph.facebook.com").strip().rstrip("/")
+WHATSAPP_GRAPH_BASE_URL = (
+    os.getenv("CHATBOT0_WHATSAPP_GRAPH_BASE_URL", "https://graph.facebook.com").strip().rstrip("/")
+)
 # This service's public base URL (e.g. https://chatbot0.smalltech.in), used for every link it gives out: webhook
 # URLs on the admin page (unset: the URL the page was requested on), the Zer0 sign-in redirect URI and the links in
 # MCP results (mcp_server/links.py; unset there: the scheme and host of CHATBOT0_DASHBOARD_URL).
-# Old name, read as a fallback for one release: PUBLIC_BASE_URL.
-CHATBOT0_PUBLIC_URL = _setting("CHATBOT0_PUBLIC_URL", "PUBLIC_BASE_URL").rstrip("/")
+CHATBOT0_PUBLIC_URL = _setting("CHATBOT0_PUBLIC_URL").rstrip("/")
 
 # Images and files (inbox/media_store.py). MEDIA_BUCKET names a private Cloud Storage bucket (deploy.yml sets it per
 # environment; the bucket comes from the infra repository). Unset: files go to MEDIA_LOCAL_DIR (dev and tests).
-MEDIA_BUCKET = os.getenv("MEDIA_BUCKET", "").strip()
-MEDIA_LOCAL_DIR = os.getenv("MEDIA_LOCAL_DIR", ".media").strip() or ".media"
+MEDIA_BUCKET = os.getenv("CHATBOT0_MEDIA_BUCKET", "").strip()
+MEDIA_LOCAL_DIR = os.getenv("CHATBOT0_MEDIA_LOCAL_DIR", ".media").strip() or ".media"
 # Largest file kept from a customer (Meta's document limit, 100 MiB) and largest upload from staff (16 MiB, under
 # Cloud Run's 32 MiB request limit).
-MEDIA_MAX_BYTES = int(os.getenv("MEDIA_MAX_BYTES", str(100 * 1024 * 1024)))
-MEDIA_UPLOAD_MAX_BYTES = int(os.getenv("MEDIA_UPLOAD_MAX_BYTES", str(16 * 1024 * 1024)))
+MEDIA_MAX_BYTES = int(os.getenv("CHATBOT0_MEDIA_MAX_BYTES", str(100 * 1024 * 1024)))
+MEDIA_UPLOAD_MAX_BYTES = int(os.getenv("CHATBOT0_MEDIA_UPLOAD_MAX_BYTES", str(16 * 1024 * 1024)))
 
 # ---------------------------------------------------------------------------
 # Slack (periodic summary)
 # ---------------------------------------------------------------------------
 # Incoming webhook for the channel that receives the periodic chat summary.
 # Unset: the summary job runs and saves to the database, and skips Slack.
-SLACK_WEBHOOK_URL = os.getenv("SLACK_WEBHOOK_URL")
+SLACK_WEBHOOK_URL = os.getenv("CHATBOT0_SLACK_WEBHOOK_URL")
 # Seconds to wait for one webhook POST.
-SLACK_TIMEOUT = float(os.getenv("SLACK_TIMEOUT", "10"))
+SLACK_TIMEOUT = float(os.getenv("CHATBOT0_SLACK_TIMEOUT", "10"))
 # The dashboard the Slack message header links to. Unset: CHATBOT0_PUBLIC_URL + /dashboard/; with neither set,
-# startup stops. Old name, read as a fallback for one release: DASHBOARD_URL.
-CHATBOT0_DASHBOARD_URL = _setting("CHATBOT0_DASHBOARD_URL", "DASHBOARD_URL") or (
+# startup stops.
+CHATBOT0_DASHBOARD_URL = _setting("CHATBOT0_DASHBOARD_URL") or (
     f"{CHATBOT0_PUBLIC_URL}/dashboard/" if CHATBOT0_PUBLIC_URL else ""
 )
 if not CHATBOT0_DASHBOARD_URL:
@@ -223,22 +219,22 @@ if not CHATBOT0_DASHBOARD_URL:
 # How many days back the summary job looks for sessions without a summary.
 # Only a cap on retries: a session is summarised once and then left alone, so
 # the first run after a long outage does not go through the whole history.
-SUMMARY_WINDOW_DAYS = int(os.getenv("SUMMARY_WINDOW_DAYS", "7"))
+SUMMARY_WINDOW_DAYS = int(os.getenv("CHATBOT0_SUMMARY_WINDOW_DAYS", "7"))
 
 # ---------------------------------------------------------------------------
 # Scheduler (see summary/scheduler.py)
 # ---------------------------------------------------------------------------
 # When the periodic summary job runs, as a five-field cron pattern
 # (minute hour day month weekday). Default: at the start of every hour.
-PERIODIC_SUMMARY_CRON = os.getenv("PERIODIC_SUMMARY_CRON", "0 * * * *")
+PERIODIC_SUMMARY_CRON = os.getenv("CHATBOT0_PERIODIC_SUMMARY_CRON", "0 * * * *")
 # Timezone the pattern is read in. Without this a server running in UTC
 # would fire at the wrong local time.
-PERIODIC_SUMMARY_TIMEZONE = os.getenv("PERIODIC_SUMMARY_TIMEZONE", "Asia/Kolkata")
+PERIODIC_SUMMARY_TIMEZONE = os.getenv("CHATBOT0_PERIODIC_SUMMARY_TIMEZONE", "Asia/Kolkata")
 # Run the job on the in-process scheduler. Keep it on for local runs. Turn it
 # off on Cloud Run: an instance gets CPU only while it serves a
 # request and can be stopped at any time, so a background timer there is not
 # reliable. Cloud Scheduler calls POST /jobs/periodic-summary instead.
-SCHEDULER_ENABLED = os.getenv("SCHEDULER_ENABLED", "true").lower() == "true"
+SCHEDULER_ENABLED = os.getenv("CHATBOT0_SCHEDULER_ENABLED", "true").lower() == "true"
 
 # ---------------------------------------------------------------------------
 # Job endpoints (see api/jobs.py)
@@ -246,18 +242,18 @@ SCHEDULER_ENABLED = os.getenv("SCHEDULER_ENABLED", "true").lower() == "true"
 # A job call must carry a Google-signed OIDC token with this audience, issued
 # to one of the service accounts in JOBS_ALLOWED_INVOKERS (comma-separated).
 # Leave either unset and every job call is refused.
-JOBS_OIDC_AUDIENCE = os.getenv("JOBS_OIDC_AUDIENCE", "").strip()
+JOBS_OIDC_AUDIENCE = os.getenv("CHATBOT0_JOBS_OIDC_AUDIENCE", "").strip()
 JOBS_ALLOWED_INVOKERS = frozenset(
-    e.strip().lower() for e in os.getenv("JOBS_ALLOWED_INVOKERS", "").split(",") if e.strip()
+    e.strip().lower() for e in os.getenv("CHATBOT0_JOBS_ALLOWED_INVOKERS", "").split(",") if e.strip()
 )
 
 # ---------------------------------------------------------------------------
 # Database
 # ---------------------------------------------------------------------------
 # The database on the server in DATABASE_URL, which must end with a slash.
-db_name = _required("DB_NAME")
-table_name = os.getenv("DB_TABLE_NAME", "chat_table")
-DATABASE_URL = _required("DATABASE_URL") + db_name
+db_name = _required("CHATBOT0_DB_NAME")
+table_name = os.getenv("CHATBOT0_DB_TABLE_NAME", "chat_table")
+DATABASE_URL = _required("CHATBOT0_DATABASE_URL") + db_name
 
 
 def _redact_password(url: str) -> str:
@@ -277,58 +273,58 @@ print("Connecting to:", _redact_password(DATABASE_URL))
 # webhook queued behind the polls whenever the database was slow. Two stay
 # open: a new backend on the busy shared instance is the slowest thing of all.
 # 3 instances x 3 = 9 of the instance's connections at most.
-DB_POOL_MIN_SIZE = int(os.getenv("DB_POOL_MIN_SIZE", "2"))
-DB_POOL_MAX_SIZE = int(os.getenv("DB_POOL_MAX_SIZE", "3"))
+DB_POOL_MIN_SIZE = int(os.getenv("CHATBOT0_DB_POOL_MIN_SIZE", "2"))
+DB_POOL_MAX_SIZE = int(os.getenv("CHATBOT0_DB_POOL_MAX_SIZE", "3"))
 
 # Seconds that one attempt waits for a connection. The pool retries the connect
 # in this time, so a request can wait for a database restart.
-DB_POOL_TIMEOUT = float(os.getenv("DB_POOL_TIMEOUT", "5"))
+DB_POOL_TIMEOUT = float(os.getenv("CHATBOT0_DB_POOL_TIMEOUT", "5"))
 
 # Replace old connections. A firewall or the server can close one without
 # telling the client.
-DB_POOL_MAX_IDLE = float(os.getenv("DB_POOL_MAX_IDLE", "300"))
-DB_POOL_MAX_LIFETIME = float(os.getenv("DB_POOL_MAX_LIFETIME", "3600"))
+DB_POOL_MAX_IDLE = float(os.getenv("CHATBOT0_DB_POOL_MAX_IDLE", "300"))
+DB_POOL_MAX_LIFETIME = float(os.getenv("CHATBOT0_DB_POOL_MAX_LIFETIME", "3600"))
 
-DB_CONNECT_TIMEOUT = int(os.getenv("DB_CONNECT_TIMEOUT", "10"))
+DB_CONNECT_TIMEOUT = int(os.getenv("CHATBOT0_DB_CONNECT_TIMEOUT", "10"))
 
 # Maximum time for one query. A busy database can accept a connection and then
 # not answer. Without this limit the request waits forever.
-DB_STATEMENT_TIMEOUT_MS = int(os.getenv("DB_STATEMENT_TIMEOUT_MS", "10000"))
+DB_STATEMENT_TIMEOUT_MS = int(os.getenv("CHATBOT0_DB_STATEMENT_TIMEOUT_MS", "10000"))
 
 # Maximum time to wait for a lock. Another process can hold a lock during a
 # migration. Fail before the statement timeout.
-DB_LOCK_TIMEOUT_MS = int(os.getenv("DB_LOCK_TIMEOUT_MS", "3000"))
+DB_LOCK_TIMEOUT_MS = int(os.getenv("CHATBOT0_DB_LOCK_TIMEOUT_MS", "3000"))
 
 # Close a transaction that stays open. get_connection usually does this.
-DB_IDLE_TX_TIMEOUT_MS = int(os.getenv("DB_IDLE_TX_TIMEOUT_MS", "30000"))
+DB_IDLE_TX_TIMEOUT_MS = int(os.getenv("CHATBOT0_DB_IDLE_TX_TIMEOUT_MS", "30000"))
 
 # Find a server that stopped to answer. The server applies the statement
 # timeout, so it cannot help here. Linux applies tcp_user_timeout. Windows
 # ignores it.
-DB_TCP_USER_TIMEOUT_MS = int(os.getenv("DB_TCP_USER_TIMEOUT_MS", "20000"))
-DB_KEEPALIVES_IDLE = int(os.getenv("DB_KEEPALIVES_IDLE", "10"))
-DB_KEEPALIVES_INTERVAL = int(os.getenv("DB_KEEPALIVES_INTERVAL", "5"))
-DB_KEEPALIVES_COUNT = int(os.getenv("DB_KEEPALIVES_COUNT", "3"))
+DB_TCP_USER_TIMEOUT_MS = int(os.getenv("CHATBOT0_DB_TCP_USER_TIMEOUT_MS", "20000"))
+DB_KEEPALIVES_IDLE = int(os.getenv("CHATBOT0_DB_KEEPALIVES_IDLE", "10"))
+DB_KEEPALIVES_INTERVAL = int(os.getenv("CHATBOT0_DB_KEEPALIVES_INTERVAL", "5"))
+DB_KEEPALIVES_COUNT = int(os.getenv("CHATBOT0_DB_KEEPALIVES_COUNT", "3"))
 
 # Maximum time the pool waits between reconnect attempts. The psycopg default
 # is 300s, which keeps the app down after the database comes back.
-DB_RECONNECT_TIMEOUT = float(os.getenv("DB_RECONNECT_TIMEOUT", "10"))
+DB_RECONNECT_TIMEOUT = float(os.getenv("CHATBOT0_DB_RECONNECT_TIMEOUT", "10"))
 
 # Retries for connection failures. The longest wait is approximately
 # DB_RETRY_ATTEMPTS x DB_POOL_TIMEOUT plus the delays.
-DB_RETRY_ATTEMPTS = int(os.getenv("DB_RETRY_ATTEMPTS", "3"))
-DB_RETRY_BASE_DELAY = float(os.getenv("DB_RETRY_BASE_DELAY", "0.5"))
-DB_RETRY_MAX_DELAY = float(os.getenv("DB_RETRY_MAX_DELAY", "4"))
+DB_RETRY_ATTEMPTS = int(os.getenv("CHATBOT0_DB_RETRY_ATTEMPTS", "3"))
+DB_RETRY_BASE_DELAY = float(os.getenv("CHATBOT0_DB_RETRY_BASE_DELAY", "0.5"))
+DB_RETRY_MAX_DELAY = float(os.getenv("CHATBOT0_DB_RETRY_MAX_DELAY", "4"))
 
 # Budget for the /health probe. One attempt.
-DB_HEALTH_TIMEOUT = float(os.getenv("DB_HEALTH_TIMEOUT", str(DB_POOL_TIMEOUT)))
+DB_HEALTH_TIMEOUT = float(os.getenv("CHATBOT0_DB_HEALTH_TIMEOUT", str(DB_POOL_TIMEOUT)))
 
 # Shows in pg_stat_activity. It identifies this app on the shared server.
-DB_APPLICATION_NAME = os.getenv("DB_APPLICATION_NAME", "chatbot0")
+DB_APPLICATION_NAME = os.getenv("CHATBOT0_DB_APPLICATION_NAME", "chatbot0")
 
 # Seconds that startup waits for the schema, then the number of retries.
-DB_STARTUP_WAIT = float(os.getenv("DB_STARTUP_WAIT", "5"))
-DB_BOOTSTRAP_ATTEMPTS = int(os.getenv("DB_BOOTSTRAP_ATTEMPTS", "600"))
+DB_STARTUP_WAIT = float(os.getenv("CHATBOT0_DB_STARTUP_WAIT", "5"))
+DB_BOOTSTRAP_ATTEMPTS = int(os.getenv("CHATBOT0_DB_BOOTSTRAP_ATTEMPTS", "600"))
 
 
 class agent_type(str, Enum):

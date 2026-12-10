@@ -59,7 +59,7 @@ python3 --version
 
 
 - Every LLM call goes through router0 (`https://api.router0.smalltech.in/v1`, OpenAI-compatible). No other provider is supported.
-- Create a token on the [router0 dashboard](https://router0.smalltech.in) (Keys) and put it in `.env` as `ROUTER0_API_KEY`
+- Create a token on the [router0 dashboard](https://router0.smalltech.in) (Keys) and put it in `.env` as `CHATBOT0_ROUTER0_API_KEY`
 
 ---
 ### Setup PostgreSQL
@@ -126,8 +126,8 @@ cp .env.example .env
 
 Replace the values (get it from team members?)
 ```
-ROUTER0_API_KEY=randomstring
-DATABASE_URL=postgresql://username:password@localhost:5432/
+CHATBOT0_ROUTER0_API_KEY=randomstring
+CHATBOT0_DATABASE_URL=postgresql://username:password@localhost:5432/
 ```
 
 
@@ -191,7 +191,7 @@ to `/<page>`.
 cd frontend
 npm ci
 npm run dev        # http://localhost:3001, API calls forwarded to Flask on :5001
-npm run build      # writes frontend/out, which Flask serves (FRONTEND_DIR overrides)
+npm run build      # writes frontend/out, which Flask serves (CHATBOT0_FRONTEND_DIR overrides)
 npm test           # vitest;  npx tsc --noEmit  and  npm run lint  are CI checks too
 ```
 
@@ -234,7 +234,7 @@ state-changing call). A tenant owns many websites (`domains.tenant_id`; sub-doma
   `/api/admin/*` (see `/api/docs` for the older, documented ones). Code: `auth/`, `tenancy/`, `leads/`,
   `api/`. The public chat widget and visitor endpoints (`/chat`, `/history`, `/embed/`) need no sign-in.
 - **Legacy endpoints** (`/chat-info*`, `/prompts`, `/prompt`, `/domains*`) stay public until the cutover; set
-  `LOCK_LEGACY_API=true` to make them admin-only (see DEPLOYMENT.md).
+  `CHATBOT0_LOCK_LEGACY_API=true` to make them admin-only (see DEPLOYMENT.md).
 
 ### Sign in with Google through Zer0 (the only sign-in)
 
@@ -270,7 +270,7 @@ master agent can ask about leads, chat activity and prompt configuration, and ma
 status and notes, a site's company info and intro message). Code: `mcp_server/`.
 It needs `Authorization: Bearer <token>`, compared in constant time with `CHATBOT0_MCP_TOKEN` (comma-separated
 for rotation). Unset or empty: the endpoint is disabled and answers 401 to everyone. It ignores the login
-session and `LOCK_LEGACY_API`, and never skips the bearer check.
+session and `CHATBOT0_LOCK_LEGACY_API`, and never skips the bearer check.
 
 | Tool | Purpose |
 |---|---|
@@ -392,9 +392,9 @@ search by name or the last digits of a number; filter by WhatsApp number and sit
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `HANDOFF_MODEL` | `LLM_MODEL` | the small, fast router0 model that decides whether a customer asks for a person |
-| `HANDOFF_TIMEOUT_SECONDS` | `15` | how long that check may take; on a timeout or a bad answer the check says "no" and the chat goes on |
-| `WHATSAPP_GRAPH_BASE_URL` | `https://graph.facebook.com` | where WhatsApp sends go; tests point it at a fake |
+| `CHATBOT0_HANDOFF_MODEL` | `CHATBOT0_LLM_MODEL` | the small, fast router0 model that decides whether a customer asks for a person |
+| `CHATBOT0_HANDOFF_TIMEOUT_SECONDS` | `15` | how long that check may take; on a timeout or a bad answer the check says "no" and the chat goes on |
+| `CHATBOT0_WHATSAPP_GRAPH_BASE_URL` | `https://graph.facebook.com` | where WhatsApp sends go; tests point it at a fake |
 
 **How it works**
 
@@ -408,7 +408,7 @@ search by name or the last digits of a number; filter by WhatsApp number and sit
 - **Person requests.** For each customer message the classifier (`inbox/handoff.py`) runs next to the bot's draft.
   When the customer asks for a person, the draft is replaced by a fixed reply (`prompts/handoff_reply.txt`: someone
   from the team will reply), the chat shows **Asked for a person** and **Needs reply**, and Slack gets an alert with
-  a link to `/dashboard/inbox/?c=<id>` (to the tenant's Slack webhook if set, and to `SLACK_WEBHOOK_URL`; at most
+  a link to `/dashboard/inbox/?c=<id>` (to the tenant's Slack webhook if set, and to `CHATBOT0_SLACK_WEBHOOK_URL`; at most
   once per 30 minutes per chat). The chat stays in bot mode until a person takes over.
 - **Delivery status.** Each message from the bot or a person shows its status in words: Sending, Accepted by
   WhatsApp, Sent, Delivered, Read, or Not delivered with Meta's reason and code. Statuses come from Meta's webhook.
@@ -437,10 +437,10 @@ JPEG/PNG/GIF/WebP, everything else as a download; no public or signed URLs).
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `MEDIA_BUCKET` | unset | private Cloud Storage bucket (`deploy.yml` sets it per environment; the infra repository creates it). Unset: the local folder |
-| `MEDIA_LOCAL_DIR` | `.media` | local folder for development and tests (git-ignored) |
-| `MEDIA_MAX_BYTES` | 100 MiB | largest customer file kept; larger shows "File too large to keep" |
-| `MEDIA_UPLOAD_MAX_BYTES` | 16 MiB | largest file staff can send (images: 5 MiB, Meta's limit) |
+| `CHATBOT0_MEDIA_BUCKET` | unset | private Cloud Storage bucket (`deploy.yml` sets it per environment; the infra repository creates it). Unset: the local folder |
+| `CHATBOT0_MEDIA_LOCAL_DIR` | `.media` | local folder for development and tests (git-ignored) |
+| `CHATBOT0_MEDIA_MAX_BYTES` | 100 MiB | largest customer file kept; larger shows "File too large to keep" |
+| `CHATBOT0_MEDIA_UPLOAD_MAX_BYTES` | 16 MiB | largest file staff can send (images: 5 MiB, Meta's limit) |
 
 - **Sendable files:** `.jpg`/`.jpeg`/`.png` as images; `.pdf`, `.txt`, `.doc`/`.docx`, `.xls`/`.xlsx`, `.ppt`/`.pptx` as
   documents. The type comes from the file name and is checked against the file's own first bytes; anything else is
@@ -450,7 +450,7 @@ JPEG/PNG/GIF/WebP, everything else as a download; no public or signed URLs).
   502 and nothing goes to the customer.
 - **Memory.** Files move in 1 MiB chunks; an upload (max 16 MiB) is spooled by the web framework and streamed to
   storage; the call to Meta (`requests`) builds its body in memory, about two copies (at most about 32 MiB per send). A download or view occupies one gunicorn thread meanwhile.
-- **Local dev:** with `MEDIA_BUCKET` unset, files are written to `.media/`. Live test: `test/live/test_media_journey.py`.
+- **Local dev:** with `CHATBOT0_MEDIA_BUCKET` unset, files are written to `.media/`. Live test: `test/live/test_media_journey.py`.
 
 Code: `inbox/` (schema, repository, service, handoff, alerts, backfill, media_store, media, media_rules), `api/inbox.py`, and the page in
 `frontend/src/components/inbox/`.
@@ -459,7 +459,7 @@ Code: `inbox/` (schema, repository, service, handoff, alerts, backfill, media_st
 
 `test/live/test_inbox_journey.py` (HTTP) and `test/live/test_inbox_browser.py` (Playwright, at 1280x800 and 390x844)
 run the real app on a local socket with the **real router0**, a fake Graph API (records every send) and a fake Slack
-(`test/live/harness.py`), so no WhatsApp message is sent. They skip without `ROUTER0_API_KEY`; `REQUIRE_LIVE=1` makes
+(`test/live/harness.py`), so no WhatsApp message is sent. They skip without `CHATBOT0_ROUTER0_API_KEY`; `REQUIRE_LIVE=1` makes
 them fail instead. The browser tests need the built frontend (`npm run build` in `frontend/`).
 
 ```bash

@@ -201,3 +201,4 @@ removed after the last phase, as with earlier plans; spec/ keeps the lasting des
 agent, capabilities). Lessons: background code-generators' hand-backs were lost twice, so later phases ran slices
 inline; date-fixed frontend fixtures broke CI after midnight IST; a dead throwaway Postgres made pytest hang on the
 600-attempt schema bootstrap retry.
+- Every setting is now `CHATBOT0_<NAME>` (SMA-188): the remaining unprefixed names were renamed with no fallback, and the old `PUBLIC_BASE_URL` / `DASHBOARD_URL` fallbacks were removed. GitHub variable and secret names are unchanged; `deploy.yml` maps them.

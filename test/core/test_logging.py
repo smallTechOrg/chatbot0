@@ -15,14 +15,14 @@ ALLOWED = {"core/config.py", "chatbot0/__init__.py"}
 def test_configure_logging_is_idempotent(monkeypatch):
     root = logging.getLogger()
     before = len(root.handlers)
-    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+    monkeypatch.setenv("CHATBOT0_LOG_LEVEL", "DEBUG")
     configure_logging()
     configure_logging()
     ours = [h for h in root.handlers if getattr(h, "_chatbot0", False)]
     assert len(ours) == 1
     assert len(root.handlers) <= before + 1
     assert root.level == logging.DEBUG
-    monkeypatch.setenv("LOG_LEVEL", "INFO")
+    monkeypatch.setenv("CHATBOT0_LOG_LEVEL", "INFO")
     configure_logging()
     assert root.level == logging.INFO
 
