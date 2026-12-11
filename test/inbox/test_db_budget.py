@@ -19,6 +19,7 @@ from psycopg import pq
 
 from core import config, crypto, db_pool
 from whatsapp import client, outreach
+from whatsapp import service as whatsapp_service
 
 BASE = "/api/inbox"
 
@@ -121,6 +122,10 @@ BUDGETS = {
 }
 
 
+# (pool checkouts, round trips at most) of a hand back that also drafts and sends one bot reply.
+HANDBACK_REPLY_BUDGET = (3, 34)  # measured 3 and 32: the request, after the draft, after the Graph send
+
+
 def test_inbox_requests_stay_within_their_database_budget(app, meta, world_, monkeypatch):
     http = app.test_client()
     headers = {"X-CSRF-Token": sign_in(http, world_["user"]["email"])}
@@ -154,3 +159,30 @@ def test_inbox_requests_stay_within_their_database_budget(app, meta, world_, mon
     assert not over, f"(checkouts, round trips) over budget: {over}"
     assert db_pool.max_borrow_depth_seen == 1, "a request held two pooled connections at once"
     assert meta and all(call["held"] == 0 for call in meta), f"a connection was held during a Graph call: {meta}"
+
+
+def test_a_hand_back_that_answers_a_waiting_message_holds_no_connection_during_the_draft_or_the_send(
+    app, meta, world_, monkeypatch
+):
+    """The customer wrote while a person had the chat: the hand back drafts a reply (LLM) and sends it (Graph)."""
+    http = app.test_client()
+    headers = {"X-CSRF-Token": sign_in(http, world_["user"]["email"])}
+    cid = world_["conversation"]["id"]  # the customer's "hello" is the latest message
+    assert (
+        http.post(f"{BASE}/conversations/{cid}/takeover", json={"reason": "button"}, headers=headers).status_code == 200
+    )
+    held_during_draft = []
+
+    def draft(session_id, request_type, domain, text):
+        held_during_draft.append(db_pool.held_connections())
+        return "Budget reply"
+
+    monkeypatch.setattr(whatsapp_service, "draft_reply", draft)
+    trips = RoundTrips(monkeypatch)
+    before_checkouts, trips.count = _acquisitions(), 0
+    response = http.post(f"{BASE}/conversations/{cid}/handback", headers=headers)
+    checkouts, round_trips = _acquisitions() - before_checkouts, trips.count
+    assert response.status_code == 200 and response.get_json()["bot_replied"] is True
+    assert held_during_draft == [0], "a connection was held while the bot's reply was drafted"
+    assert meta and meta[-1]["url"].endswith("/messages") and all(call["held"] == 0 for call in meta)
+    assert (checkouts, round_trips) <= HANDBACK_REPLY_BUDGET, (checkouts, round_trips)

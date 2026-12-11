@@ -325,3 +325,16 @@ def _no_graph_api_calls(monkeypatch):
         raise AssertionError(f"test tried a real HTTP call: {method} {url.split('?')[0]}")
 
     monkeypatch.setattr(wa_client.requests, "request", refuse)
+
+
+@pytest.fixture(autouse=True)
+def _no_llm_calls_from_the_bot(request, monkeypatch):
+    """
+    No test outside test/live may call the real LLM from the WhatsApp bot (a hand back now makes the bot answer a
+    waiting message). A test that needs a specific reply stubs `whatsapp.service.draft_reply` itself.
+    """
+    if "live" in request.path.parts:
+        return
+    from whatsapp import service as wa_service
+
+    monkeypatch.setattr(wa_service, "draft_reply", lambda *args, **kwargs: "Stub bot reply")

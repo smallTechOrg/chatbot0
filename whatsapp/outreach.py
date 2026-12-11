@@ -17,6 +17,9 @@ import threading
 import time
 from typing import Any
 
+from langchain_core.messages import AIMessage
+
+from chat import handover
 from chat.history import get_session_history
 from core.errors import ServiceError
 from inbox import repository as inbox_repo
@@ -313,7 +316,10 @@ def send_template(
     try:
         session_id = session_id_for(connection["phone_number_id"], to)
         repository.ensure_chat_info(session_id, connection["domain_key"], REQUEST_TYPE, f"+{to}", None)
-        get_session_history(session_id).add_ai_message(text)
+        # Tagged, so the bot reads it as the business's words (not its own) and the backfill skips it.
+        get_session_history(session_id).add_messages(
+            [AIMessage(content=text, additional_kwargs=handover.tag("template", sender))]
+        )
     except Exception:
         # The message is already on its way: report it as sent, and leave a trace of the missing context.
         logger.exception(f"[WHATSAPP] connection {connection['id']}: template sent but the lead or history failed")

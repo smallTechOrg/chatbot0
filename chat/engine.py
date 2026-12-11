@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_core.runnables.history import RunnableWithMessageHistory
 
-from chat import outage
+from chat import handover, outage
 from chat.history import get_session_history
 from chat.lead_capture import process_conversation
 from chat.outage import LLMUnavailable
@@ -45,19 +45,23 @@ def draft_reply(session_id: str, request_type: str, domain: str, input_text: str
     with *input_text* (the caller stored it), so the prompt is the system text plus the history as it stands.
     Lead capture runs on *input_text* concurrently, as in get_bot_response, and never raises. The caller
     decides whether the draft is sent and stores it. Raises LLMUnavailable when every model is down.
+    A person's earlier messages in the history get a "[Team member ...]:" label and a handover note joins the system
+    prompt (chat/handover.py); a label the model copies into its reply is removed.
     """
     with ThreadPoolExecutor(max_workers=1) as pool:
         pool.submit(_capture_lead, input_text, session_id, request_type, domain)
         system_prompt = get_prompt(domain, request_type, "system")
         try:
             history = get_session_history(session_id).messages
+            system_prompt = handover.system_with_note(system_prompt, history)
+            history = handover.label_team_messages(history)
             response = (_DRAFT_PROMPT | get_chat_model()).invoke({"system": system_prompt, "history": history})
         except Exception as exc:
             if not is_outage(exc):
                 raise
             outage.report(exc, domain)
             raise LLMUnavailable(str(exc)) from exc
-        return response.content
+        return handover.strip_label(response.content)
 
 
 def _generate_reply(input_text: str, session_id: str, request_type: str, domain: str) -> str:

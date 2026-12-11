@@ -42,6 +42,7 @@ export default function Thread({
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [handingBack, setHandingBack] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [closedAt, setClosedAt] = useState<{ inbound: string | null } | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -155,6 +156,7 @@ export default function Thread({
 
   const handback = async () => {
     setBusy(true);
+    setHandingBack(true);
     setActionError(null);
     try {
       const result = await inbox.handback(conversationId);
@@ -163,6 +165,7 @@ export default function Thread({
     } catch (e) {
       setActionError(errorText(e, "Couldn't hand the chat back."));
     } finally {
+      setHandingBack(false);
       setBusy(false);
     }
   };
@@ -299,7 +302,7 @@ export default function Thread({
             <WindowTimer lastInboundAt={conversation.last_inbound_at} now={now} />
           </div>
         </div>
-        <ModeBar conversation={conversation} busy={busy} onTakeover={() => void takeover("button")} onHandback={() => void handback()} />
+        <ModeBar conversation={conversation} busy={busy} handingBack={handingBack} onTakeover={() => void takeover("button")} onHandback={() => void handback()} />
       </header>
       {reconnecting && (
         <div role="status" className="bg-gold/20 px-3 py-1 text-center text-xs font-semibold">

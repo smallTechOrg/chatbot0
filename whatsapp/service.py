@@ -255,12 +255,43 @@ def handle_media(conn: dict, wa_id: str, wamid: str, kind: str, media: dict | No
     inbound = _record(conn, wa_id, None, wamid, kind, media["caption"] if media else None, record)
     if inbound is None:
         return
+    _remember_file(inbound, kind, media)
     if media:
         _save_media(conn, inbound, kind, media)
     if inbound.mode == "human":
         alerts.customer_waiting(_conversation(inbound, wa_id, None), f"[{kind}]")
         return
     _send_through_gate(conn, inbound, wa_id, [TEXT_ONLY_REPLY])
+
+
+_FILE_WORDS = {
+    "image": "a photo",
+    "audio": "an audio message",
+    "video": "a video",
+    "document": "a document",
+    "sticker": "a sticker",
+    "location": "a location",
+    "contacts": "a contact card",
+    "unsupported": "a message the bot cannot read",
+}
+
+
+def file_note(kind: str, media: dict | None) -> str:
+    """What the bot's memory holds for a customer file: `[Customer sent a photo] caption`."""
+    what = _FILE_WORDS.get(kind, "a file")
+    filename = (media or {}).get("filename")
+    if kind == "document" and filename:
+        what = f"{what}: {filename}"
+    caption = ((media or {}).get("caption") or "").strip()
+    return f"[Customer sent {what}] {caption}".strip()
+
+
+def _remember_file(inbound: inbox_repo.Inbound, kind: str, media: dict | None) -> None:
+    """Both modes: after a hand back the bot reads the whole chat, so it must know a file was sent. Never raises."""
+    try:
+        get_session_history(inbound.session_id).add_user_message(file_note(kind, media))
+    except Exception:
+        logger.exception("[WHATSAPP] could not save the customer file note in the bot history")
 
 
 def _save_media(conn: dict, inbound: inbox_repo.Inbound, kind: str, media: dict) -> None:
@@ -311,6 +342,63 @@ def handle_text(conn: dict, wa_id: str, name: str | None, text: str, wamid: str)
     if not bodies:
         bodies = [FALLBACK_REPLY]
     _send_through_gate(conn, inbound, wa_id, bodies, save_to_history=save)
+
+
+def reply_after_handback(conn: dict, conversation: dict, waiting: dict) -> bool:
+    """
+    The bot answers the customer message that was waiting when a person handed the chat back. *conversation* is the
+    row read right after the hand back (its mode_version is the gate's, so a takeover landing meanwhile suppresses the
+    reply), *waiting* the customer's latest message row. No person-request check: the customer wrote before. The
+    request waits for the draft (no database connection is held meanwhile) and never raises: a failure here must
+    not undo the hand back. True when a bot message was sent through the gate.
+    """
+    started = time.monotonic()
+    session_id, domain, wa_id = conversation["session_id"], conversation["domain_key"], conversation["wa_id"]
+    inbound = inbox_repo.Inbound(
+        conversation_id=conversation["id"],
+        session_id=session_id,
+        tenant_id=conversation["tenant_id"],
+        domain_key=domain,
+        mode=conversation["mode"],
+        mode_version=conversation["mode_version"],
+        handoff_requested_at=None,
+        message_id=waiting["id"],
+        created=False,
+    )
+    text = waiting.get("body") if waiting["kind"] == "text" else file_note(waiting["kind"], _media_row(waiting))
+    save = False
+    try:
+        blocked = tenancy.block_reply(domain, session_id)
+        if blocked is not None:
+            bodies = split_message(to_whatsapp(blocked)) or [FALLBACK_REPLY]
+        else:
+            repository.ensure_chat_info(session_id, domain, REQUEST_TYPE, f"+{wa_id}", conversation.get("contact_name"))
+            bodies, save = split_message(to_whatsapp(_draft_without_connection(session_id, domain, text))), True
+    except LLMUnavailable:
+        bodies = [BUSY_REPLY]  # already logged and alerted by the engine
+    except Exception:
+        logger.exception("[WHATSAPP] the bot's reply after a hand back failed")
+        return False  # nothing is sent: a person can still reply
+    if not bodies:
+        return False
+    claimed = _send_through_gate(conn, inbound, wa_id, bodies, save_to_history=save)
+    _log_inbox("handback_reply", inbound, "sent" if claimed else "suppressed", started)
+    return bool(claimed)
+
+
+def _media_row(message: dict) -> dict:
+    return {"filename": message.get("media_filename"), "caption": message.get("body")}
+
+
+def _draft_without_connection(session_id: str, domain: str, text: str) -> str:
+    """draft_reply on another thread while this request lets its pooled connection go (the LLM can take seconds)."""
+    pool = ThreadPoolExecutor(max_workers=1)
+    try:
+        future = pool.submit(draft_reply, session_id, REQUEST_TYPE, domain, text or "")
+        with db_pool.released():
+            return future.result()
+    finally:
+        pool.shutdown(wait=False)
 
 
 def _draft_and_classify(
@@ -373,11 +461,11 @@ def _still_in_bot_mode(conversation_id: int) -> bool:
 
 def _send_through_gate(
     conn: dict, inbound: inbox_repo.Inbound, wa_id: str, bodies: list[str], save_to_history: bool = False
-) -> None:
+) -> list[str]:
     """
     Send each body only while the chat is still in the bot mode the reply was started under (the bot gate): a
     takeover that committed first suppresses this part and the rest. Parts claimed are added to the bot's memory
-    as one AI message when they are bot words (save_to_history).
+    as one AI message when they are bot words (save_to_history). Returns the parts that were claimed.
     """
     claimed: list[str] = []
     for body in bodies:
@@ -412,6 +500,7 @@ def _send_through_gate(
             get_session_history(inbound.session_id).add_ai_message("\n\n".join(claimed))
         except Exception:
             logger.exception("[WHATSAPP] could not save the bot reply in the bot history")
+    return claimed
 
 
 def _record_failure(conn: dict, error: str, token_problem: bool) -> None:

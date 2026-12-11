@@ -712,6 +712,18 @@ def get_conversation(conn, conversation_id: int) -> dict | None:
 
 
 @with_connection(autocommit=True)
+def latest_message(conn, conversation_id: int) -> dict | None:
+    """The newest customer, bot or person message of a chat (event lines are not messages), or None."""
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            "SELECT * FROM wa_messages WHERE conversation_id = %s AND direction IN ('in', 'out') "
+            "ORDER BY id DESC LIMIT 1",
+            (conversation_id,),
+        )
+        return cur.fetchone()
+
+
+@with_connection(autocommit=True)
 def find_conversation(conn, phone_number_id: str, wa_id: str) -> dict | None:
     """The conversation of (business number, customer), or None."""
     with conn.cursor(row_factory=dict_row) as cur:

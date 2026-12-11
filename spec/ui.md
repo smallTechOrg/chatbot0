@@ -30,7 +30,8 @@ thread. It must work on a phone browser (390 px wide) as well as a desktop.
 
 - **Header:** back arrow (phone), `display_name`, `+wa_id`, site and business number in small text; the **mode bar**:
   - bot mode: "The bot is replying" + button **Take over**;
-  - human mode: "A person is replying — taken over by <name>, <time>" + button **Hand back to bot**.
+  - human mode: "A person is replying — taken over by <name>, <time>" + button **Hand back to bot** (reads
+    "Handing back…" while the request runs: the bot may be answering a message that was waiting).
   - **Window timer** on the right: "Reply window: 3 h 12 min left" (under 1 h: amber, minutes), "Reply window closed
     2 h ago" (grey), "No message from the customer yet" when `last_inbound_at` is null. Updates every 30 s.
 - **Messages**, oldest at the top, "Load earlier messages" at the top while `has_more`. Day separators ("Today",

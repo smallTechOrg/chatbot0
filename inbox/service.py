@@ -28,6 +28,7 @@ from inbox import media_rules, media_store, repository
 from tenancy import repository as tenants
 from whatsapp import client
 from whatsapp import repository as whatsapp_repository
+from whatsapp import service as whatsapp_service
 from whatsapp.client import TOKEN_ERROR_CODES
 from whatsapp.input import SEND_HINTS
 
@@ -343,7 +344,8 @@ def _log_write(action: str, conversation: dict, user: dict, outcome: str, starte
     )
 
 
-def _change_mode(user: dict, conversation_id: int, mode: str, reason: str, action: str) -> dict:
+def _set_mode(user: dict, conversation_id: int, mode: str, reason: str, action: str) -> tuple[dict, bool]:
+    """Change the mode. Returns the conversation row as it is afterwards and whether the mode changed."""
     started = time.monotonic()
     _require_active(user)
     conversation = _visible(user, conversation_id)
@@ -352,7 +354,12 @@ def _change_mode(user: dict, conversation_id: int, mode: str, reason: str, actio
     except repository.ConversationNotFound as exc:
         raise _no_chat() from exc
     _log_write(action, conversation, user, "changed" if changed else "unchanged", started)
-    return {"conversation": conversation_json(repository.get_conversation(conversation_id)), "changed": changed}
+    return repository.get_conversation(conversation_id), changed
+
+
+def _change_mode(user: dict, conversation_id: int, mode: str, reason: str, action: str) -> dict:
+    row, changed = _set_mode(user, conversation_id, mode, reason, action)
+    return {"conversation": conversation_json(row), "changed": changed}
 
 
 def take_over(user: dict, conversation_id: int, reason: str) -> dict:
@@ -362,7 +369,34 @@ def take_over(user: dict, conversation_id: int, reason: str) -> dict:
 
 
 def hand_back(user: dict, conversation_id: int) -> dict:
-    return _change_mode(user, conversation_id, "bot", "button", "handback")
+    """
+    Hand the chat back to the bot. When the customer's latest message is still unanswered (they wrote while a person
+    had the chat) and the 24-hour window is open, the bot answers it now, inside this request. `bot_replied` says
+    whether it did. A failure of that reply never undoes the hand back.
+    """
+    started = time.monotonic()
+    row, changed = _set_mode(user, conversation_id, "bot", "button", "handback")
+    replied = False
+    if changed and row["last_message_sender"] == "customer" and _window_open(row):
+        replied = _answer_waiting_message(row)
+        _log_write("handback_reply", row, user, "replied" if replied else "none", started)
+        if replied:
+            row = repository.get_conversation(conversation_id)
+    return {"conversation": conversation_json(row), "changed": changed, "bot_replied": replied}
+
+
+def _answer_waiting_message(conversation: dict) -> bool:
+    """The bot answers the customer's latest message. Never raises; False when nothing was sent."""
+    try:
+        waiting = repository.latest_message(conversation["id"])
+        if waiting is None or waiting["sender"] != "customer":
+            return False
+        return whatsapp_service.reply_after_handback(_credentials(conversation), conversation, waiting)
+    except InboxError:  # the number is no longer connected: nothing can be sent
+        return False
+    except Exception:
+        logger.exception("[INBOX] conversation=%s the reply after the hand back failed", conversation["id"])
+        return False
 
 
 def _clean_text(text: Any) -> str:
@@ -394,11 +428,12 @@ def _remember_in_bot_history(conversation: dict, user: dict, text: str) -> None:
     """The bot must know what the person said: an AI message tagged with who wrote it."""
     from langchain_core.messages import AIMessage
 
+    from chat import handover
     from chat.history import get_session_history
 
     try:
         get_session_history(conversation["session_id"]).add_messages(
-            [AIMessage(content=text, additional_kwargs={"chatbot0_sender": "human", "user_id": user["id"]})]
+            [AIMessage(content=text, additional_kwargs=handover.tag("human", user))]
         )
     except Exception:
         logger.exception("[INBOX] conversation=%s sent but the bot history write failed", conversation["id"])

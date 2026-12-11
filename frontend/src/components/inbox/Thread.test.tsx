@@ -225,10 +225,22 @@ describe("header, mode bar and window timer", () => {
 
   it("hands back to the bot from human mode", async () => {
     open(conv({ mode: "human", mode_changed_by_name: "Asha", mode_changed_at: todayAt(9, 5) }));
-    vi.mocked(inbox.handback).mockResolvedValue({ conversation: conv(), changed: true });
+    vi.mocked(inbox.handback).mockResolvedValue({ conversation: conv(), changed: true, bot_replied: false });
     await mount();
     expect(screen.getByText("A person is replying - taken over by Asha, 09:05")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Hand back to bot" }));
+    await screen.findByText("The bot is replying");
+  });
+
+  it("says 'Handing back…' while the bot answers a waiting message", async () => {
+    open(conv({ mode: "human", mode_changed_by_name: "Asha", mode_changed_at: todayAt(9, 5) }));
+    let finish: (value: Awaited<ReturnType<typeof inbox.handback>>) => void = () => {};
+    vi.mocked(inbox.handback).mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    await mount();
+    fireEvent.click(screen.getByRole("button", { name: "Hand back to bot" }));
+    const pending = await screen.findByRole("button", { name: "Handing back…" });
+    expect((pending as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => finish({ conversation: conv(), changed: true, bot_replied: true }));
     await screen.findByText("The bot is replying");
   });
 
