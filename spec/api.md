@@ -51,7 +51,7 @@ Cursors are opaque strings; clients pass back exactly what they got.
 | `GET /conversations/<id>/messages` | `before` (message id, required), `limit` (1–100, default 50) | `{"messages": [Message] oldest first, "has_more": bool}` |
 | `GET /conversations/<id>/changes` | `since` (required) | `{"conversation": Conversation, "messages": [Message] changed or new, by id, "since": str}` |
 | `POST /conversations/<id>/takeover` | `{"reason": "button"\|"typing"}` | `{"conversation": Conversation, "changed": bool}` |
-| `POST /conversations/<id>/handback` | `{}` | `{"conversation": Conversation, "changed": bool}` |
+| `POST /conversations/<id>/handback` | `{}` | `{"conversation": Conversation, "changed": bool, "bot_replied": bool}` (waits while the bot answers a waiting customer message) |
 | `POST /conversations/<id>/messages` | `{"text": str}` 1–4096 chars after trim | **201** `{"message": Message, "conversation": Conversation}` |
 | `GET /filters` | – | `{"connections": [{"id", "business_number", "verified_name", "domain_key"}], "domain_keys": [str]}` (only what the user may see) |
 

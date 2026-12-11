@@ -263,6 +263,9 @@ def test_a_send_goes_to_meta_is_recorded_and_gives_the_bot_context(app, setup, g
     session_id = session_id_for(c["phone_number_id"], TO)
     history = read_history(session_id)
     assert history == [{"type": "ai", "content": "Hi Asha\n\nYour order A1 ships on Friday.\n\nThanks"}]
+    # the bot reads a template as the business's words, and the backfill skips it
+    stored = get_session_history(session_id).messages[0]
+    assert stored.additional_kwargs["chatbot0_sender"] == "template"
 
     with db_pool.get_connection() as conn, conn.cursor() as cur:
         cur.execute("SELECT channel, mobile, domain FROM chat_info WHERE session_id = %s", (session_id,))

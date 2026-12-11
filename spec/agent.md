@@ -18,6 +18,23 @@ gains `draft_reply` (generate without writing history) so a reply can be dropped
 | Translating customer messages | Rejected | Not asked. |
 | Classifying media (image/file) content | Rejected | Not asked; the bot keeps answering media with its fixed text-only reply. |
 
+## The capability: the bot shares a chat with people
+
+The same chat model also reads chats a person has been in. This is prompt handling inside the existing single call
+(`chat/engine.py` `draft_reply`, `chat/handover.py`); there is no new model or chain.
+
+- A person's message in the history (AI message tagged `chatbot0_sender` = `human` or `template`, plus `sender_name`)
+  is passed to the model as `[Team member <name>]: <text>` (just `[Team member]:` when the name is unknown). The stored
+  history is not changed.
+- When the history holds such a message, `prompts/handover_note.txt` is added after the system prompt. It says: a
+  team member's words are not yours; their prices, promises, dates and decisions take priority and are never
+  contradicted or re-offered (say the team will confirm when unsure); continue what they started and do not re-ask
+  what the customer answered; never claim their words or start with the label; when the latest business message is
+  theirs you are taking the chat back, so answer the customer's latest message and do not repeat theirs.
+- A label the model copies to the start of its reply is removed.
+- On a hand back the bot answers a message that is still waiting (human-takeover.md). Evaluation:
+  `test/live/test_handover_live.py` (real model; the price a team member quoted is repeated).
+
 ## The capability: person-request detection
 
 **Patterns.** Routing (#2) as a single-shot binary classifier, run in Parallelization (#3, sectioning) with the reply

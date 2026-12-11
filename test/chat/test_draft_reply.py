@@ -98,3 +98,34 @@ def test_other_exceptions_propagate(setup, monkeypatch):
     monkeypatch.setattr(engine, "is_outage", lambda e: False)
     with pytest.raises(ValueError):
         engine.draft_reply("s1", "sales", "COMMON", "latest")
+
+
+def test_a_persons_messages_are_labelled_for_the_model_and_the_note_is_added(setup):
+    from chat import handover
+
+    hist, model = setup
+    hist.messages = [
+        HumanMessage("how much?"),
+        AIMessage("It is 500.", additional_kwargs=handover.tag("human", {"id": 1, "display_name": "Asha"})),
+        HumanMessage("so what was the price again?"),
+    ]
+    engine.draft_reply("s1", "sales", "COMMON", "so what was the price again?")
+    assert model.seen[0].content.startswith("SYSTEM\n\n") and handover.HANDOVER_NOTE in model.seen[0].content
+    assert [m.content for m in model.seen[1:]] == [
+        "how much?",
+        "[Team member Asha]: It is 500.",
+        "so what was the price again?",
+    ]
+    assert hist.messages[1].content == "It is 500."  # the stored history is unchanged
+
+
+def test_without_a_person_in_the_history_the_prompt_is_unchanged(setup):
+    _hist, model = setup
+    engine.draft_reply("s1", "sales", "COMMON", "latest")
+    assert model.seen[0].content == "SYSTEM"
+
+
+def test_a_label_the_model_copies_is_removed_from_the_reply(setup, monkeypatch):
+    model = FakeModel(text="[Team member Asha]: Sure, 500.")
+    monkeypatch.setattr(engine, "get_chat_model", lambda: model)
+    assert engine.draft_reply("s1", "sales", "COMMON", "latest") == "Sure, 500."

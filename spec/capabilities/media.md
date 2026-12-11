@@ -31,6 +31,9 @@ thread, and lets staff send images and documents.
 - `GET /api/inbox/media/<id>` streams from storage; when the file is not stored yet it tries Meta once more (media
   ids stay retrievable for a limited time) and stores it.
 - Bot mode still answers media with the existing text-only reply; human mode never auto-replies.
+- In both modes the customer's file is noted in the bot's memory as a customer message: `[Customer sent a photo] <caption>`,
+  `[Customer sent a document: name.pdf] <caption>` (also audio, video, sticker, location, contact). The text-only reply
+  itself is not saved. A failed write is logged and never stops the flow.
 - Outbound: stored first, then uploaded to Meta, then sent; takes over like any human send; 24-hour window applies.
 - File names are sanitized (`[^A-Za-z0-9._-]` -> `_`, max 100 chars); the bucket is private; files are only reachable
   through the authenticated endpoint, with the same tenant rule as the thread.

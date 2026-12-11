@@ -7,11 +7,14 @@ import { clockTime } from "./format";
 export default function ModeBar({
   conversation,
   busy,
+  handingBack = false,
   onTakeover,
   onHandback,
 }: {
   conversation: InboxConversation;
   busy: boolean;
+  /** A hand back is in flight: the bot may be writing the reply to a waiting message. */
+  handingBack?: boolean;
   onTakeover: () => void;
   onHandback: () => void;
 }) {
@@ -24,7 +27,7 @@ export default function ModeBar({
         {human ? `A person is replying - taken over by ${by}${time ? `, ${time}` : ""}` : "The bot is replying"}
       </span>
       <button type="button" className={btnSecondary} disabled={busy} onClick={human ? onHandback : onTakeover}>
-        {human ? "Hand back to bot" : "Take over"}
+        {human ? (handingBack ? "Handing back…" : "Hand back to bot") : "Take over"}
       </button>
     </div>
   );

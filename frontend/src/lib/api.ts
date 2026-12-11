@@ -558,8 +558,9 @@ export const inbox = {
       method: "POST",
       body: { reason },
     }),
+  /** `bot_replied`: the bot answered the customer message that was waiting (the request waits for that reply). */
   handback: (id: number) =>
-    request<{ conversation: InboxConversation; changed: boolean }>(`${conversationPath(id)}/handback`, {
+    request<{ conversation: InboxConversation; changed: boolean; bot_replied: boolean }>(`${conversationPath(id)}/handback`, {
       method: "POST",
       body: {},
     }),

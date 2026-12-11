@@ -246,7 +246,8 @@ def test_media_in_bot_mode_gets_the_text_only_notice_through_the_gate(env):
     rows = env.rows(conv["id"])
     assert [(r["direction"], r["kind"]) for r in rows] == [("in", "audio"), ("out", "text")]
     assert env.sent == [service.TEXT_ONLY_REPLY] and env.drafts == []
-    assert read_history(env.session_id()) == []  # fixed notices are never bot memory
+    # fixed notices are never bot memory; the customer's file is
+    assert read_history(env.session_id()) == [{"type": "human", "content": "[Customer sent an audio message]"}]
 
 
 # -- the bot gate races -------------------------------------------------------
@@ -467,3 +468,183 @@ def test_moving_a_connection_to_another_site_moves_its_chats_to_that_tenant(env,
     # the token alone changes nothing about the chat
     assert wa_repository.update_credentials(env.conn["id"], access_token="new-token") is True
     assert inbox_repo.get_conversation(conv["id"])["domain_key"] == other["key"]
+
+
+# -- the customer's files are in the bot's memory -----------------------------
+
+
+def _media_event(env, kind: str, **fields) -> None:
+    env._deliver({"messages": [{"from": WA_ID, "id": f"wamid.{uuid.uuid4().hex}", "type": kind, kind: fields}]})
+
+
+def test_a_photo_with_a_caption_is_noted_in_the_bot_history_in_bot_mode(env, monkeypatch):
+    monkeypatch.setattr("inbox.media.fetch_and_store", lambda *a, **k: None)
+    _media_event(env, "image", id="m1", mime_type="image/jpeg", caption="my receipt")
+    assert read_history(env.session_id()) == [{"type": "human", "content": "[Customer sent a photo] my receipt"}]
+
+
+def test_a_document_is_noted_in_the_bot_history_in_human_mode_too(env, monkeypatch):
+    monkeypatch.setattr("inbox.media.fetch_and_store", lambda *a, **k: None)
+    env.text("first")
+    conv = env.conversation()
+    inbox_repo.set_mode(conv["id"], "human", _staff(env), "button")
+    _media_event(env, "document", id="m2", mime_type="application/pdf", filename="quote.pdf")
+    history = read_history(env.session_id())
+    assert history[-1] == {"type": "human", "content": "[Customer sent a document: quote.pdf]"}
+
+
+def test_a_history_failure_never_stops_the_media_flow(env, monkeypatch):
+    def broken(session_id):
+        raise RuntimeError("history down")
+
+    monkeypatch.setattr(service, "get_session_history", broken)
+    env.media("image")
+    assert env.sent == [service.TEXT_ONLY_REPLY]
+
+
+# -- a hand back answers the message that is waiting --------------------------
+
+
+@pytest.fixture
+def back(env, monkeypatch):
+    """A staff user and a chat in human mode where the customer wrote last; `hand_back()` hands it back."""
+    from core import crypto
+    from inbox import service as inbox_service
+
+    monkeypatch.setattr(config, "CHATBOT0_SECRET_KEY", "unit-test-secret-key")
+    with db_pool.get_connection() as c:
+        c.execute(
+            "UPDATE whatsapp_connections SET access_token_enc = %s, app_secret_enc = %s WHERE id = %s",
+            (crypto.encrypt("EAAtoken"), crypto.encrypt("secret"), env.conn["id"]),
+        )
+    env.text("hello")
+    conv = env.conversation()
+    staff = _staff(env)
+    inbox_repo.set_mode(conv["id"], "human", staff, "button")
+    env.sent.clear()
+    env.drafts.clear()
+    env.detects.clear()
+
+    class Back:
+        conversation_id = conv["id"]
+        user = staff
+
+        @staticmethod
+        def hand_back() -> dict:
+            return inbox_service.hand_back(staff, conv["id"])
+
+    return Back
+
+
+def test_a_hand_back_answers_the_waiting_customer_message_once(env, back):
+    env.text("Is anyone there?")
+    assert env.sent == [] and env.conversation()["needs_reply"] is True
+    env.draft = lambda text: "Yes, I am here."
+    result = back.hand_back()
+    assert result["changed"] is True and result["bot_replied"] is True
+    assert env.sent == ["Yes, I am here."] and env.drafts == ["Is anyone there?"]
+    assert env.detects == []  # no person-request check on this path
+    assert result["conversation"]["last_message_sender"] == "bot"
+    assert result["conversation"]["needs_reply"] is False
+    assert read_history(env.session_id())[-1] == {"type": "ai", "content": "Yes, I am here."}
+    assert [r["body"] for r in env.bot_rows(back.conversation_id)].count("Yes, I am here.") == 1
+
+
+def test_a_hand_back_with_a_person_message_last_sends_nothing(env, back):
+    env.text("Is anyone there?")
+    inbox_repo.claim_human_message(back.conversation_id, back.user, "text", "Yes, I am here.")
+    result = back.hand_back()
+    assert result["changed"] is True and result["bot_replied"] is False
+    assert env.sent == [] and env.drafts == []
+
+
+def test_a_hand_back_with_the_bots_reply_last_sends_nothing(env, back):
+    inbox_repo.set_mode(back.conversation_id, "bot", back.user, "button")
+    env.text("one more")  # the bot answers this one
+    inbox_repo.set_mode(back.conversation_id, "human", back.user, "button")
+    env.sent.clear()
+    env.drafts.clear()
+    result = back.hand_back()
+    assert result["bot_replied"] is False and env.sent == [] and env.drafts == []
+
+
+def test_a_hand_back_that_changes_nothing_sends_nothing(env, back):
+    env.text("waiting")
+    assert back.hand_back()["bot_replied"] is True
+    env.sent.clear()
+    again = back.hand_back()
+    assert again["changed"] is False and again["bot_replied"] is False and env.sent == []
+
+
+def test_a_hand_back_after_the_window_closed_sends_nothing(env, back):
+    env.text("waiting")
+    with db_pool.get_connection() as c:
+        c.execute(
+            "UPDATE wa_conversations SET last_inbound_at = now() - interval '25 hours' WHERE id = %s",
+            (back.conversation_id,),
+        )
+    result = back.hand_back()
+    assert result["changed"] is True and result["bot_replied"] is False
+    assert env.sent == [] and env.drafts == []
+
+
+def test_a_takeover_landing_during_the_hand_back_draft_sends_nothing(env, back, caplog):
+    caplog.set_level(logging.INFO)
+    env.text("waiting")
+
+    def draft(text):
+        inbox_repo.set_mode(back.conversation_id, "human", back.user, "button")
+        return "too late"
+
+    env.draft = draft
+    result = back.hand_back()
+    assert result["changed"] is True and result["bot_replied"] is False
+    assert env.sent == []
+    assert "action=bot_suppressed" in caplog.text
+    assert env.conversation()["mode"] == "human"
+
+
+def test_an_llm_outage_during_the_hand_back_sends_the_busy_text_unsaved(env, back):
+    env.text("waiting")
+
+    def busy(text):
+        raise LLMUnavailable("down")
+
+    env.draft = busy
+    result = back.hand_back()
+    assert result["bot_replied"] is True and env.sent == [BUSY_REPLY]
+    assert [m["type"] for m in read_history(env.session_id())][-1] == "human"
+
+
+def test_a_failing_draft_after_a_hand_back_sends_nothing_and_keeps_the_hand_back(env, back):
+    env.text("waiting")
+
+    def broken(text):
+        raise RuntimeError("boom")
+
+    env.draft = broken
+    result = back.hand_back()
+    assert result["changed"] is True and result["bot_replied"] is False and env.sent == []
+    assert env.conversation()["mode"] == "bot"
+
+
+def test_a_waiting_file_is_answered_from_the_history_note(env, back, monkeypatch):
+    monkeypatch.setattr("inbox.media.fetch_and_store", lambda *a, **k: None)
+    _media_event(env, "image", id="m9", mime_type="image/jpeg", caption="the damage")
+    result = back.hand_back()
+    assert result["bot_replied"] is True and env.sent == ["Bot answer"]
+    assert env.drafts == ["[Customer sent a photo] the damage"]
+
+
+def test_the_hand_back_draft_runs_without_a_pooled_connection(env, back):
+    env.text("waiting")
+    held = []
+
+    def draft(text):
+        held.append(db_pool.held_connections())
+        return "ok"
+
+    env.draft = draft
+    with db_pool.connection_scope():  # as the API's request scope does
+        back.hand_back()
+    assert held == [0]

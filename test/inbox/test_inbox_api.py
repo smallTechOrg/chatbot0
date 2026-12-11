@@ -317,6 +317,8 @@ def test_send_in_bot_mode_takes_over_first_and_sends_exact_text(app, setup, grap
     assert [(m.type, m.content, m.additional_kwargs["user_id"]) for m in tagged] == [
         ("ai", "Hello there", setup["asha"]["id"])
     ]
+    assert tagged[0].additional_kwargs["chatbot0_sender"] == "human"
+    assert tagged[0].additional_kwargs["sender_name"] == "Asha K"  # the bot is told who wrote it
 
     lines = [r.getMessage() for r in caplog.records if "[INBOX] action=send" in r.getMessage()]
     assert len(lines) == 1 and "outcome=sent" in lines[0] and f"conversation={conv['id']}" in lines[0]
