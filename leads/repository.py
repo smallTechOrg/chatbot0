@@ -190,6 +190,7 @@ def list_leads(conn, tenant_id: int | None = None) -> list[dict[str, Any]]:
             FROM chat_info
             LEFT JOIN wa_conversations c ON c.session_id = chat_info.session_id
             WHERE is_active is TRUE
+              AND chat_info.deleted_at IS NULL
               AND c.deleted_at IS NULL
               AND (%(tenant)s::int IS NULL
                    OR chat_info.domain IN (SELECT key FROM domains WHERE tenant_id = %(tenant)s::int))
@@ -222,6 +223,7 @@ def find_lead_owner(conn, session_id: str) -> dict[str, Any] | None:
 # A lead is a chat_info row whose visitor wrote at least one message (same rule as the lists above).
 _LEAD_FILTER = """
     is_active is TRUE
+    AND deleted_at IS NULL
     AND (%(domain)s::text IS NULL OR domain = %(domain)s::text)
     AND (%(status)s::text IS NULL OR COALESCE(status, 'OPEN') = %(status)s::text)
     AND (%(since)s::timestamptz IS NULL OR created_at >= %(since)s::timestamptz)

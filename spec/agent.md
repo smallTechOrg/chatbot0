@@ -133,7 +133,10 @@ See [capabilities/summaries.md](capabilities/summaries.md). Two prompts, both th
 `prompts/summary_prompt.txt` (first summary of a chat, one sentence) and `prompts/summary_update_prompt.txt` (a chat
 that has a summary: previous summary, a few earlier lines for context and the new messages in, JSON
 `{"summary": ..., "update": ...}` out). Transcript labels: Visitor, Agent (the bot), Team member (AI messages tagged
-`chatbot0_sender` human or template).
+`chatbot0_sender` human or template). Both prompts also return the enquiry classification (`is_enquiry`, `state`,
+`action`; see [capabilities/enquiries.md](capabilities/enquiries.md)); a first summary is now JSON too, and a plain-text
+reply is still accepted as the summary. Live check: `test/live/test_summary_classification_live.py` (clear enquiry,
+just "hi", spam or bot, handled and closed, needs a follow-up, and the update prompt).
 
 ## Evaluation (gate)
 

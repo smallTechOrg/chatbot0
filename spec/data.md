@@ -169,6 +169,17 @@ See architecture.md, "Backfill".
   `summary_update TEXT NULL` (the one-line update of the latest summary, NULL for a first summary or a plain one) and
   `summary_update_at TIMESTAMPTZ NULL`. The leads list returns `summary_update` and `summary_update_at`.
 
+- `chat_info` (Overview, PR B, `core/schema.py::_ensure_enquiry_columns`): `is_enquiry BOOLEAN NULL` (NULL = not decided),
+  `enquiry_source TEXT` (`ai` | `contact` | `manual`), `enquiry_state TEXT DEFAULT 'open'` (`open` | `closed` |
+  `archived`), `state_source TEXT` (`ai` | `manual` | `rule`), `action_needed TEXT` (at most 120 characters, empty =
+  none), `action_at TIMESTAMPTZ`, `classified_at TIMESTAMPTZ` (the AI has looked), `deleted_at TIMESTAMPTZ` and
+  `deleted_by INT` (soft delete; the row and its chat stay). `remarks` is the enquiry's one notes field.
+  Indexes: `(domain, enquiry_state)` where not deleted, `(created_at DESC)` where `classified_at IS NULL`, `(domain)`
+  where an action is set. One-time data migration `2026-12-17-enquiries-from-status-and-contact` (see
+  [capabilities/enquiries.md](capabilities/enquiries.md)).
+- `enquiry_events` (new): `id BIGSERIAL`, `session_id TEXT`, `kind TEXT`, `from_value TEXT`, `to_value TEXT`,
+  `user_id INT NULL` (NULL = the AI or a rule), `created_at TIMESTAMPTZ`; index `(session_id, id DESC)`.
+
 ## Lifecycle
 
 1. **Created** by the first inbound message of a sender (`record_inbound`), by a human-started chat (phase 2), by a

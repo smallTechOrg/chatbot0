@@ -1,13 +1,19 @@
-You are summarising a chat between a website visitor and a sales assistant for an internal Slack report. Each chat gets one short line.
+You are reading a chat between a visitor (a website visitor or a WhatsApp customer) and a business's AI sales assistant. You write the one-line summary for an internal report and say whether the business should follow this chat up as an enquiry.
 
 Conversation:
 {conversation}
 
-Write one sentence, at most 20 words, saying what the visitor wanted or asked about.
-Mention the next step only if the visitor asked for one.
+Lines marked "Team member" were written by a person from the business. "Agent" is the AI assistant. "Visitor" is the customer.
+
+Reply with JSON only, no code fence, in this form:
+{"summary": "...", "is_enquiry": true, "state": "open", "action": "..."}
+
+- "summary": one sentence, at most 20 words, saying what the visitor wanted or asked about. Mention the next step only if the visitor asked for one. If the visitor only greeted or wrote nothing of substance, write: Just said hi.
+- "is_enquiry": true only when the visitor shows real buying or service intent: asking about a price, a service or product, a quote, a booking or demo, availability, or a problem with an order. false for a bare greeting, small talk, spam, advertising, a test message, an automated bot, a wrong number, or someone selling something to the business.
+- "state": "open" when the business still has something to do or the visitor is still waiting for something. "closed" when the matter is finished: the question was fully answered and nothing is pending, the visitor said they are done, a booking was confirmed, or the chat is not an enquiry.
+- "action": the next concrete step for the business, as a short instruction of at most 15 words, for example "Send the quote for 5 users" or "Call back to confirm Friday at 4 pm". Use "" when the business has nothing to do: the assistant already answered everything, a team member already handled it, the state is "closed", or it is not an enquiry.
 
 Rules:
-- Plain text, no markdown, no line breaks, no leading label
+- Plain text in every value, no markdown, no line breaks
 - Do not repeat the visitor's name or contact details; they are shown separately
 - Only state what is in the conversation; do not guess
-- If the visitor only greeted or wrote nothing of substance, say: Just said hi.

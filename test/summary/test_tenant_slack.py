@@ -120,8 +120,8 @@ def test_the_periodic_run_still_sends_everything_to_the_global_channel(world, po
         periodic, "find_summary_candidates", lambda: [{**_session(a["key"], "Alice"), "triggered": True}]
     )
     monkeypatch.setattr(periodic, "fetch_full_conversation_history", lambda sid: [{"type": "human", "content": "hi"}])
-    monkeypatch.setattr(periodic, "summarise_conversation", lambda conv: "wants a quote")
-    monkeypatch.setattr(periodic, "save_summary", lambda sid, summary, update=None: None)
+    monkeypatch.setattr(periodic, "analyse_conversation", lambda *args: periodic.Analysis("wants a quote"))
+    monkeypatch.setattr(periodic, "save_summary", lambda *args: None)
     monkeypatch.setattr(periodic, "find_unnotified_summaries", lambda: [])
     monkeypatch.setattr(periodic, "mark_summaries_notified", lambda ids: len(ids))
     monkeypatch.setattr(periodic, "send_summaries_to_slack", lambda r: global_runs.append(r) or {"sent": 1})

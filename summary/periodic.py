@@ -7,6 +7,7 @@ summary_notified_at), and post to Slack, resending until Slack has it.
 import json
 import logging
 import re
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -20,6 +21,9 @@ from core import config
 from core.db_pool import with_connection
 from core.llm import get_chat_model
 from core.paths import PROMPTS_DIR
+from enquiries import repository as enquiry_repository
+from enquiries.rules import Classification, clean_action
+from enquiries.trivial import TRIVIAL_MESSAGE_PATTERN
 from summary.slack import send_summaries_to_slack
 from summary.tenant_slack import send_tenant_summaries
 
@@ -39,14 +43,12 @@ UPDATE_CONTEXT_MESSAGES = 6
 # Longest update line kept, in characters.
 UPDATE_LIMIT = 200
 
-# A customer message that is only a greeting, thanks or acknowledgement does not start a new summary. Matched
-# case-insensitively in SQL (Postgres regex): up to three of these words, with spaces and punctuation between.
-_TRIVIAL_WORDS = (
-    "hi+|hello+|hey+|hola|namaste|good (?:morning|afternoon|evening|night)|there|ok+|okay|k+|alright|"
-    "thanks|thank you|thankyou|thank u|thx|ty|so much|a lot|sure|yes|yeah|yep|yup|no|nope|fine|cool|great|"
-    "nice|noted|got it|done|bye|goodbye|please|pls|👍|🙏|👌|😊|🙂|😀|❤️"
-)
-TRIVIAL_MESSAGE_PATTERN = rf"^\s*(?:(?:{_TRIVIAL_WORDS})[\s!.,?~-]*){{1,3}}$"
+# How many chats from before enquiries one run classifies (newest first). They cost one LLM call each and post
+# nothing to Slack.
+CLASSIFY_BATCH = 20
+
+# An enquiry with no activity for this many days and nothing to do is archived.
+ARCHIVE_AFTER_DAYS = 30
 
 # Saved as the summary of a session where the visitor wrote nothing. Shown on
 # the dashboard, not sent to Slack.
@@ -87,22 +89,20 @@ def periodic_summary() -> dict[str, Any]:
                 f"{len(session['conversation'])} message(s) in full conversation"
             )
 
-            update = None
+            update, classification = None, None
             if is_silent(session["conversation"]):
                 session["silent"] = True
                 summary = SILENT_SUMMARY
             else:
                 try:
-                    previous = session.get("previous_summary")
-                    since = session.get("previous_generated_at")
-                    if previous and previous != SILENT_SUMMARY and since:
-                        summary, update = summarise_update(session["conversation"], previous, since)
-                    else:
-                        summary, update = summarise_conversation(session["conversation"]), None
+                    analysis = analyse_conversation(
+                        session["conversation"], session.get("previous_summary"), session.get("previous_generated_at")
+                    )
                 except Exception as exc:
                     session["llm_error"] = extract_llm_error_reason(exc)
                     raise
-            save_summary(session_id, summary, update)
+                summary, update, classification = analysis.summary, analysis.update, analysis.classification
+            save_summary(session_id, summary, update, classification)
             session["summary"] = summary
             if update:
                 session["update"] = update
@@ -170,6 +170,14 @@ def periodic_summary() -> dict[str, Any]:
         except Exception as exc:
             logger.exception(f"[PERIODIC_SUMMARY] could not mark sessions as notified: {exc}")
 
+    # Enquiries: classify older chats (no Slack), then archive the ones that went quiet. Neither stops the run.
+    result["classified_count"] = classify_existing(exclude=[s["session_id"] for s in all_sessions])
+    try:
+        result["archived_count"] = enquiry_repository.archive_quiet(ARCHIVE_AFTER_DAYS)
+    except Exception as exc:
+        logger.exception(f"[PERIODIC_SUMMARY] could not archive quiet enquiries: {exc}")
+        result["archived_count"] = 0
+
     return result
 
 
@@ -225,7 +233,7 @@ def find_summary_candidates(conn, window: timedelta = SUMMARY_WINDOW) -> list[di
             ), FALSE))                          AS triggered
         FROM {table} h
         JOIN chat_info ci ON ci.session_id = h.session_id::text
-        WHERE h.created_at >= NOW() - %(window)s::interval
+        WHERE h.created_at >= NOW() - %(window)s::interval AND ci.deleted_at IS NULL
         GROUP BY
             h.session_id, ci.domain, ci.channel, ci.contact_name, ci.email, ci.request_type,
             ci.status, ci.created_at, ci.summary, ci.summary_generated_at, ci.summary_checked_at
@@ -329,25 +337,21 @@ def is_silent(conversation: list[dict[str, str]]) -> bool:
     return not any(m["type"] == "human" for m in conversation)
 
 
-def summarise_conversation(conversation: list[dict[str, str]]) -> str:
-    """
-    Ask the LLM for a short plain-text summary of one conversation. Raises if
-    the LLM call fails; periodic_summary() decides what to do with that.
-    """
-    if is_silent(conversation):
-        # Only the intro message was shown. No need to spend an LLM call.
-        return SILENT_SUMMARY
+@dataclass(frozen=True)
+class Analysis:
+    """What one LLM call says about a chat: the summary, the update line (later summaries only) and the enquiry
+    classification (None when the reply was plain text or had none)."""
 
-    prompt = _fill(_get_summary_prompt_template(), conversation=_format_conversation_transcript(conversation))
-    llm = get_chat_model()
-    response = llm.invoke([HumanMessage(content=prompt)])
-    return response.content.strip()
+    summary: str
+    update: str | None = None
+    classification: Classification | None = None
 
 
-def parse_summary_update(text: str) -> tuple[str, str] | None:
+def parse_analysis(text: str) -> Analysis | None:
     """
-    Read the model's {"summary": ..., "update": ...} reply (a code fence or words around it are tolerated).
-    Returns (summary, update) with the update clipped, or None when it is not that JSON or the summary is empty.
+    Read the model's JSON reply: {"summary", "update", "is_enquiry", "state", "action"} (a code fence or words around
+    it are tolerated). The update is clipped; classification fields that are not usable are left out. Returns None
+    when it is not that JSON or the summary is empty.
     """
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end <= start:
@@ -364,41 +368,96 @@ def parse_summary_update(text: str) -> tuple[str, str] | None:
     update = " ".join(update.split()) if isinstance(update, str) else ""
     if len(update) > UPDATE_LIMIT:
         update = update[: UPDATE_LIMIT - 1] + "…"
-    return " ".join(summary.split()), update
+    state = data.get("state")
+    state = state.strip().lower() if isinstance(state, str) else None
+    classification = Classification(
+        is_enquiry=data["is_enquiry"] if isinstance(data.get("is_enquiry"), bool) else None,
+        state=state if state in ("open", "closed") else None,
+        action=clean_action(data.get("action")),
+    )
+    return Analysis(" ".join(summary.split()), update or None, None if classification.empty else classification)
+
+
+def parse_summary_update(text: str) -> tuple[str, str] | None:
+    """parse_analysis() as (summary, update); the update is "" when there is none."""
+    analysis = parse_analysis(text)
+    return None if analysis is None else (analysis.summary, analysis.update or "")
+
+
+class UnreadableReply(ValueError):
+    """The model's reply looks like JSON but is not the expected object, so it is not saved as a summary."""
+
+
+def _plain_or_fail(text: str) -> Analysis:
+    """A reply that is not the JSON: plain text is the summary itself; broken JSON must not be saved as one."""
+    text = text.strip()
+    if text.startswith(("{", "`")):
+        raise UnreadableReply("the summary reply was not readable JSON")
+    return Analysis(text)
+
+
+def _full_analysis(conversation: list[dict[str, Any]]) -> Analysis:
+    prompt = _fill(_get_summary_prompt_template(), conversation=_format_conversation_transcript(conversation))
+    response = get_chat_model().invoke([HumanMessage(content=prompt)])
+    parsed = parse_analysis(response.content)
+    if parsed is None:
+        return _plain_or_fail(response.content)
+    return Analysis(parsed.summary, None, parsed.classification)
+
+
+def analyse_conversation(
+    conversation: list[dict[str, Any]], previous_summary: str | None = None, since: datetime | None = None
+) -> Analysis:
+    """
+    One LLM call per chat. A chat with no summary yet gets a full one; a chat that has one gets the previous summary,
+    the messages after *since* and a few before them, and returns the refreshed summary and a one-line update. Both
+    also classify the chat (enquiry or not, open or closed, next action). When the update reply is not the expected
+    JSON this falls back to a full summary (a second call). Raises if the LLM call fails.
+    """
+    if is_silent(conversation):
+        # Only the intro message was shown. No need to spend an LLM call.
+        return Analysis(SILENT_SUMMARY)
+    if previous_summary and previous_summary != SILENT_SUMMARY and since:
+        first_new = next(
+            (i for i, m in enumerate(conversation) if m.get("created_at") and m["created_at"] > since), None
+        )
+        if first_new is not None:
+            context = conversation[max(0, first_new - UPDATE_CONTEXT_MESSAGES) : first_new]
+            prompt = _fill(
+                SUMMARY_UPDATE_PROMPT_FILE.read_text(encoding="utf-8"),
+                previous_summary=previous_summary,
+                context=_format_conversation_transcript(context) or "(none)",
+                new_messages=_format_conversation_transcript(conversation[first_new:]),
+            )
+            response = get_chat_model().invoke([HumanMessage(content=prompt)])
+            parsed = parse_analysis(response.content)
+            if parsed is not None:
+                return parsed
+            logger.warning("[PERIODIC_SUMMARY] update reply was not the expected JSON, making a plain summary")
+    return _full_analysis(conversation)
+
+
+def summarise_conversation(conversation: list[dict[str, str]]) -> str:
+    """The summary text of one conversation (see analyse_conversation). Raises if the LLM call fails."""
+    return analyse_conversation(conversation).summary
 
 
 def summarise_update(
     conversation: list[dict[str, Any]], previous_summary: str, since: datetime
 ) -> tuple[str, str | None]:
-    """
-    One LLM call for a chat that has a summary already: the previous summary, the messages after *since* and a few
-    before them go in; the refreshed summary and a one-line update come out. When the reply is not the expected JSON
-    this falls back to a plain full summary with no update. Raises if the LLM call fails.
-    """
-    first_new = next((i for i, m in enumerate(conversation) if m.get("created_at") and m["created_at"] > since), None)
-    if first_new is None:
-        return summarise_conversation(conversation), None
-    context = conversation[max(0, first_new - UPDATE_CONTEXT_MESSAGES) : first_new]
-    prompt = _fill(
-        SUMMARY_UPDATE_PROMPT_FILE.read_text(encoding="utf-8"),
-        previous_summary=previous_summary,
-        context=_format_conversation_transcript(context) or "(none)",
-        new_messages=_format_conversation_transcript(conversation[first_new:]),
-    )
-    response = get_chat_model().invoke([HumanMessage(content=prompt)])
-    parsed = parse_summary_update(response.content)
-    if parsed is None:
-        logger.warning("[PERIODIC_SUMMARY] update reply was not the expected JSON, making a plain summary")
-        return summarise_conversation(conversation), None
-    summary, update = parsed
-    return summary, update or None
+    """The refreshed summary and the update line of a chat that has a summary (see analyse_conversation)."""
+    analysis = analyse_conversation(conversation, previous_summary, since)
+    return analysis.summary, analysis.update
 
 
 @with_connection
-def save_summary(conn, session_id: str, summary: str, update: str | None = None) -> None:
+def save_summary(
+    conn, session_id: str, summary: str, update: str | None = None, classification: Classification | None = None
+) -> None:
     """
     Set summary and summary_generated_at on the session's chat_info row, and the update line (cleared when there
-    is none). The new summary has not been sent to Slack yet, so summary_notified_at is cleared.
+    is none). The new summary has not been sent to Slack yet, so summary_notified_at is cleared. The classification,
+    when there is one, is applied by the enquiry rules in the same transaction.
     Never creates the row: a chat_info row is a lead on the dashboard, and only the chat API makes one.
     """
     with conn.cursor() as cur:
@@ -412,7 +471,66 @@ def save_summary(conn, session_id: str, summary: str, update: str | None = None)
             """,
             (summary, update, update, session_id),
         )
+        if classification is not None and not classification.empty:
+            enquiry_repository.apply_classification(cur, session_id, classification)
     logger.info(f"[PERIODIC_SUMMARY] summary saved for session {session_id}")
+
+
+@with_connection
+def save_classified_summary(conn, session_id: str, summary: str, classification: Classification) -> None:
+    """
+    The classification pass: refresh the summary and classify, without queueing a Slack post. The update line stays;
+    a chat that had no summary is stamped as sent (nobody is told about an old chat), one that had one keeps its stamp.
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE chat_info
+            SET summary_notified_at = CASE WHEN summary IS NULL THEN NOW() ELSE summary_notified_at END,
+                summary = %s, summary_generated_at = NOW()
+            WHERE session_id = %s;
+            """,
+            (summary, session_id),
+        )
+        enquiry_repository.apply_classification(cur, session_id, classification)
+
+
+def classify_existing(exclude: list[str], batch: int | None = None) -> int:
+    """
+    Classify chats from before enquiries (classified_at NULL, a visitor wrote), newest first, at most *batch* a run
+    (CLASSIFY_BATCH), with the same call that writes summaries. Posts nothing to Slack. A failing chat is logged and
+    left for the next run; a reply that is not the JSON is marked as looked at, so it is not asked again. Returns how
+    many were classified.
+    """
+    batch = CLASSIFY_BATCH if batch is None else batch
+    if batch <= 0:
+        return 0
+    try:
+        rows = enquiry_repository.find_unclassified(batch, exclude)
+    except Exception as exc:
+        logger.exception(f"[PERIODIC_SUMMARY] could not look up chats to classify: {exc}")
+        return 0
+    done, unreadable = 0, []
+    for row in rows:
+        session_id = row["session_id"]
+        try:
+            analysis = analyse_conversation(fetch_full_conversation_history(session_id))
+            if analysis.classification is None:
+                unreadable.append(session_id)
+                continue
+            save_classified_summary(session_id, analysis.summary, analysis.classification)
+            done += 1
+        except UnreadableReply:
+            unreadable.append(session_id)
+        except Exception as exc:
+            logger.exception(f"[PERIODIC_SUMMARY] classifying session {session_id} failed: {exc}")
+    if unreadable:
+        try:
+            enquiry_repository.mark_classified(unreadable)
+        except Exception as exc:
+            logger.exception(f"[PERIODIC_SUMMARY] could not mark chats as looked at: {exc}")
+    logger.info(f"[PERIODIC_SUMMARY] classified {done} older chat(s), {len(unreadable)} unreadable")
+    return done
 
 
 @with_connection

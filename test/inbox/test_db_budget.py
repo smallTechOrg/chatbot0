@@ -200,8 +200,8 @@ def test_a_hand_back_that_answers_a_waiting_message_holds_no_connection_during_t
 
 
 # (pool checkouts, round trips at most) of recording one web exchange: BEGIN, upsert, history import (new chat),
-# the two messages, the conversation update, COMMIT. Measured 1 and 7.
-WEB_RECORD_BUDGET = (1, 8)
+# the two messages, the conversation update, the enquiry reopen check, COMMIT. Measured 1 and 8.
+WEB_RECORD_BUDGET = (1, 9)
 
 
 def test_recording_a_web_exchange_is_one_short_transaction_and_holds_nothing_during_the_answer(
@@ -240,3 +240,40 @@ def test_recording_a_web_exchange_is_one_short_transaction_and_holds_nothing_dur
     finally:
         with db_pool.get_connection() as conn:
             conn.execute("DELETE FROM wa_conversations WHERE session_id = ANY(%s)", (world.sessions,))
+
+
+# (pool checkouts, round trips at most) of the Overview endpoints. Measured: see the assertion message.
+ENQUIRY_BUDGETS = {"list": 5, "stats": 5, "events": 6, "patch": 16, "bulk": 14}
+
+
+def test_the_overview_requests_take_one_connection_and_few_round_trips(app, meta, world_, world, monkeypatch):
+    from inbox import repository as inbox_repository
+
+    key = world_["conversation"]["domain_key"]
+    session_id = world.lead(key, "Budget Lead")
+    inbox_repository.record_web_exchange(session_id, key, "What is the price?", "It is 20.", 1.0)
+    http = app.test_client()
+    headers = {"X-CSRF-Token": sign_in(http, world_["user"]["email"])}
+    trips = RoundTrips(monkeypatch)
+    requests = {
+        "list": lambda: http.get("/api/overview/enquiries?limit=30"),
+        "stats": lambda: http.get("/api/overview/stats"),
+        "events": lambda: http.get(f"/api/enquiries/{session_id}/events"),
+        "patch": lambda: http.patch(
+            f"/api/enquiries/{session_id}", json={"state": "archived", "notes": "n"}, headers=headers
+        ),
+        "bulk": lambda: http.post("/api/enquiries/bulk", json={"ids": [session_id], "action": "open"}, headers=headers),
+    }
+    seen = {}
+    for name, call in requests.items():
+        before, trips.count = _acquisitions(), 0
+        response = call()
+        assert response.status_code == 200, (name, response.get_json())
+        seen[name] = (_acquisitions() - before, trips.count)
+    try:
+        over = {n: seen[n] for n in ENQUIRY_BUDGETS if seen[n][0] > 1 or seen[n][1] > ENQUIRY_BUDGETS[n]}
+        assert not over, f"(checkouts, round trips) over budget {ENQUIRY_BUDGETS}: {over}; all: {seen}"
+    finally:
+        with db_pool.get_connection() as conn:
+            conn.execute("DELETE FROM wa_conversations WHERE session_id = %s", (session_id,))
+            conn.execute("DELETE FROM enquiry_events WHERE session_id = %s", (session_id,))

@@ -31,6 +31,13 @@ last message, so the next run does not pick it up again. A later real message tr
 
 A chat whose previous summary is the "did not write anything" line counts as a first summary.
 
+## Enquiry classification
+The same call also classifies the chat for the Overview page (enquiry or not, open or closed, next action): see
+[enquiries.md](enquiries.md). Both prompts now return JSON; a first summary reads `{"summary", "is_enquiry", "state",
+"action"}`. A plain-text reply (or JSON without a usable summary) keeps today's behaviour: plain text is the summary,
+no classification. Still one call per chat, and Slack shows the same lines. Older chats are classified in small
+batches by the same job without a Slack post.
+
 ## Success Criteria
 - [ ] Bot-only new messages: no LLM call, no Slack line, cursor moved.
 - [ ] Only trivial customer messages: no LLM call, cursor moved; a later real message triggers.

@@ -126,7 +126,68 @@ def ensure_summaries_table_exists(sync_connection):
         cur.execute("ALTER TABLE chat_info ADD COLUMN IF NOT EXISTS summary_update TEXT;")
         cur.execute("ALTER TABLE chat_info ADD COLUMN IF NOT EXISTS summary_update_at TIMESTAMPTZ;")
 
+        _ensure_enquiry_columns(cur)
+
     logger.info("Table 'chat_info' created/verified successfully.")
+
+
+def _ensure_enquiry_columns(cur):
+    """
+    Enquiries (the Overview page): a chat_info row marked as an enquiry, with a state, one action line and a history.
+    See spec/data.md. Additive only. is_enquiry NULL: not decided yet (shown as an enquiry until it is). The state
+    column has a default for new rows; rows that existed before are mapped from `status` once, by the data migration
+    in ensure_enquiry_backfill().
+    """
+    cur.execute("ALTER TABLE chat_info ADD COLUMN IF NOT EXISTS is_enquiry BOOLEAN;")
+    cur.execute("ALTER TABLE chat_info ADD COLUMN IF NOT EXISTS enquiry_source TEXT;")  # ai | contact | manual
+    cur.execute("ALTER TABLE chat_info ADD COLUMN IF NOT EXISTS enquiry_state TEXT;")  # open | closed | archived
+    cur.execute("ALTER TABLE chat_info ALTER COLUMN enquiry_state SET DEFAULT 'open';")
+    cur.execute("ALTER TABLE chat_info ADD COLUMN IF NOT EXISTS state_source TEXT;")  # ai | manual | rule
+    cur.execute("ALTER TABLE chat_info ADD COLUMN IF NOT EXISTS action_needed TEXT;")
+    cur.execute("ALTER TABLE chat_info ADD COLUMN IF NOT EXISTS action_at TIMESTAMPTZ;")
+    cur.execute("ALTER TABLE chat_info ADD COLUMN IF NOT EXISTS classified_at TIMESTAMPTZ;")
+    cur.execute("ALTER TABLE chat_info ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;")
+    cur.execute("ALTER TABLE chat_info ADD COLUMN IF NOT EXISTS deleted_by INT;")
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS enquiry_events (
+            id BIGSERIAL PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            from_value TEXT,
+            to_value TEXT,
+            user_id INT,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+        );
+        CREATE INDEX IF NOT EXISTS idx_enquiry_events_session ON enquiry_events (session_id, id DESC);
+        -- The Overview list: one tenant's (domain) enquiries by state, and the classification pass's backlog.
+        CREATE INDEX IF NOT EXISTS idx_chat_info_domain_state
+            ON chat_info (domain, enquiry_state) WHERE deleted_at IS NULL;
+        CREATE INDEX IF NOT EXISTS idx_chat_info_unclassified
+            ON chat_info (created_at DESC) WHERE classified_at IS NULL AND deleted_at IS NULL;
+        CREATE INDEX IF NOT EXISTS idx_chat_info_action
+            ON chat_info (domain) WHERE action_needed <> '' AND deleted_at IS NULL;
+        """
+    )
+
+
+ENQUIRY_BACKFILL_MIGRATION = "2026-12-17-enquiries-from-status-and-contact"
+
+
+def _enquiries_from_status_and_contact(cur):
+    """
+    One-time: rows from before enquiries get their state from the legacy status (CLOSED -> closed, anything else ->
+    open; AI level, so the classification pass may refine it) and, where the visitor left an email or phone, are
+    enquiries by contact. Everything else stays undecided (NULL) until the classification pass looks at it.
+    """
+    cur.execute(
+        "UPDATE chat_info SET enquiry_state = CASE WHEN status = 'CLOSED' THEN 'closed' ELSE 'open' END, "
+        "state_source = 'ai' WHERE enquiry_state IS NULL"
+    )
+    cur.execute(
+        "UPDATE chat_info SET is_enquiry = TRUE, enquiry_source = 'contact' "
+        "WHERE is_enquiry IS NULL AND (COALESCE(email, '') <> '' OR COALESCE(mobile, '') <> '')"
+    )
 
 
 def ensure_prompts_table_exists(sync_connection):
@@ -395,7 +456,10 @@ def _smalltech_subdomains_under_smalltech(cur):
 
 
 #: (name, function(cursor)), in order. A name is never reused or changed once released.
-DATA_MIGRATIONS = ((SMALLTECH_SUBDOMAINS_MIGRATION, _smalltech_subdomains_under_smalltech),)
+DATA_MIGRATIONS = (
+    (SMALLTECH_SUBDOMAINS_MIGRATION, _smalltech_subdomains_under_smalltech),
+    (ENQUIRY_BACKFILL_MIGRATION, _enquiries_from_status_and_contact),
+)
 
 
 def ensure_data_migrations_applied(sync_connection, migrations=None):
