@@ -45,7 +45,7 @@ UPDATE_LIMIT = 200
 
 # How many chats from before enquiries one run classifies (newest first). They cost one LLM call each and post
 # nothing to Slack.
-CLASSIFY_BATCH = 20
+CLASSIFY_BATCH = config.SUMMARY_CLASSIFY_BATCH
 
 # An enquiry with no activity for this many days and nothing to do is archived.
 ARCHIVE_AFTER_DAYS = 30

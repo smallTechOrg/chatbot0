@@ -51,7 +51,7 @@ or unusable fields: today's fallbacks (plain text is the summary), no classifica
 unchanged (summary or update line).
 
 ## Categorising existing chats
-Inside the summary job, after Slack: up to 20 chats a run (`CLASSIFY_BATCH`) with `classified_at` NULL and a visitor
+Inside the summary job, after Slack: up to 60 chats a run (`CHATBOT0_SUMMARY_CLASSIFY_BATCH`) with `classified_at` NULL and a visitor
 message, newest first, excluding chats just summarised, each with the same call (the full-conversation prompt). It
 refreshes the summary, keeps the update line, **posts nothing to Slack** (a chat with no summary is stamped as
 notified). A reply that is not the JSON marks the chat looked at (not asked again); an LLM failure is retried next run.
@@ -63,6 +63,6 @@ Kinds: `state`, `reopened`, `auto_archive`, `enquiry`, `enquiry_contact`, `delet
 ## Success Criteria
 - [ ] The summary call stays one per chat; a first summary and an update both classify.
 - [ ] Manual choices (enquiry mark, state) are never overridden by the AI; a customer's new message reopens.
-- [ ] The classification pass posts nothing to Slack and is capped at 20 chats a run.
+- [ ] The classification pass posts nothing to Slack and is capped at `CHATBOT0_SUMMARY_CLASSIFY_BATCH` (60) chats a run.
 - [ ] The Overview list is keyset-paged, tenant-scoped, one pooled connection, within the round-trip budget
       (`test/inbox/test_db_budget.py`).
