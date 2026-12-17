@@ -41,6 +41,20 @@ new chat with a template, all recorded in the inbox thread with delivery status.
   message does.
 - Recipient: digits with country code, 7–15 digits (PR #119 rule). The same (business number, recipient) never
   gets a second conversation.
+- Meta's WhatsApp ID is the key (SMA-244). Meta may accept a number typed without its country code, and the
+  customer's reply then arrives from the full WhatsApp ID. A successful send answers
+  `contacts: [{"input", "wa_id"}]`; when `wa_id` differs from the number sent, `send_template` uses it as the
+  recipient from then on: the `whatsapp_outbound` row, the chat history session (`session_id_for(pnid, wa_id)`),
+  the lead (`chat_info`), the returned `to`, and the inbox conversation. It is logged. A missing or odd `wa_id` (not
+  7-15 digits) changes nothing.
+  - "New chat" creates the conversation before the send, under the number as typed. After the send,
+    `inbox_repo.rekey_conversation(conversation_id, wa_id)` runs under the row lock. No conversation exists for
+    (business number, real wa_id): the row gets the real `wa_id` and `session_id`. One exists: the template message
+    is recorded in that one, it is taken over (human mode), and the just-made conversation is deleted when it holds
+    only event lines. `start_chat` then returns the real conversation, and 200 (not 201) in the merge case.
+  - A template sent into an existing chat follows the same rule: the chat is re-keyed when Meta's `wa_id` differs
+    from its key and is free; when it is taken, the message goes to the chat that owns it.
+  - Chats already split before this fix are left alone.
 
 ## Success Criteria
 - [ ] `POST /conversations/<id>/template` with fake Graph returning a wamid: 201, message `kind = template`, body =
@@ -50,5 +64,10 @@ new chat with a template, all recorded in the inbox thread with delivery status.
       template message; repeating it for the same number returns 200 and the same conversation id.
 - [ ] A PR #119 test-panel send creates/updates the chat with a `system` template message and leaves the mode alone.
 - [ ] Fake Graph refusing with code 132001 stores the message `failed` with that code; the API answers 201.
+- [ ] Fake Graph answering `contacts[0].wa_id` = `91...` for a number typed as 10 digits: the new chat has the
+      `91...` wa_id, and an inbound message from `91...` lands in the same conversation (no second chat).
+- [ ] Same, when a chat for `91...` already exists: the template joins it (human mode), no empty chat is left, the
+      API answers 200.
+- [ ] `wa_id` equal to the typed number: nothing changes.
 - [ ] Browser smoke: open New chat, pick a template with one body value, send; the new chat opens and shows the
       rendered text with "Accepted by WhatsApp, not delivered yet".

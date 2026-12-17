@@ -470,6 +470,44 @@ def get_or_create_conversation(conn, connection: dict, wa_id: str, mode: str, us
 
 
 @with_connection
+def rekey_conversation(conn, conversation_id: int, wa_id: str) -> int:
+    """
+    Make *wa_id* (the customer's real WhatsApp ID, as Meta reports it) the key of conversation *conversation_id*.
+    Returns the id of the conversation that now holds this customer.
+
+    No conversation for (business number, wa_id) yet: the row gets the new `wa_id` and chat `session_id`, under the
+    row lock. One exists already: its id is returned, and the given conversation is deleted when it holds nothing but
+    event lines (a chat just made by "New chat" under the number as typed). A conversation with real messages is
+    kept as it is. Unchanged when `wa_id` is already the key.
+    """
+    from whatsapp.service import session_id_for  # lazy: whatsapp.service imports this module
+
+    with conn.cursor(row_factory=dict_row) as cur:
+        _lock(cur, conversation_id)
+        cur.execute("SELECT phone_number_id, wa_id FROM wa_conversations WHERE id = %s", (conversation_id,))
+        mine = cur.fetchone()
+        if mine["wa_id"] == wa_id:
+            return conversation_id
+        cur.execute(
+            "SELECT id FROM wa_conversations WHERE phone_number_id = %s AND wa_id = %s",
+            (mine["phone_number_id"], wa_id),
+        )
+        other = cur.fetchone()
+        if other is None:
+            cur.execute(
+                "UPDATE wa_conversations SET wa_id = %s, session_id = %s, updated_at = clock_timestamp() WHERE id = %s",
+                (wa_id, session_id_for(mine["phone_number_id"], wa_id), conversation_id),
+            )
+            return conversation_id
+        cur.execute(
+            "SELECT 1 FROM wa_messages WHERE conversation_id = %s AND direction <> 'event' LIMIT 1", (conversation_id,)
+        )
+        if cur.fetchone() is None:
+            cur.execute("DELETE FROM wa_conversations WHERE id = %s", (conversation_id,))
+        return other["id"]
+
+
+@with_connection
 def record_template(
     conn,
     conversation_id: int,

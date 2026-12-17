@@ -208,6 +208,23 @@ def _record_in_inbox(
         return None, conversation_id
 
 
+def _meta_wa_id(data: Any) -> str | None:
+    """The WhatsApp ID Meta resolved the recipient to (`contacts[0].wa_id`), or None when it is missing or odd."""
+    contacts = data.get("contacts") if isinstance(data, dict) else None
+    first = contacts[0] if isinstance(contacts, list) and contacts else None
+    wa_id = first.get("wa_id") if isinstance(first, dict) else None
+    return wa_id if isinstance(wa_id, str) and RECIPIENT_DIGITS.match(wa_id) else None
+
+
+def _rekey(connection: dict[str, Any], conversation_id: int, wa_id: str) -> int:
+    """Move the chat to Meta's wa_id (see inbox_repo.rekey_conversation). Never raises: the template is sent."""
+    try:
+        return inbox_repo.rekey_conversation(conversation_id, wa_id)
+    except Exception:
+        logger.exception(f"[WHATSAPP] connection {connection['id']}: could not move the chat to Meta's wa_id")
+        return conversation_id
+
+
 def normalize_recipient(to_wa_id: str) -> str:
     """The recipient as digits with country code; OutreachError (400) when it is not 7-15 digits."""
     to = (to_wa_id or "").strip().replace(" ", "").replace("-", "").lstrip("+")
@@ -272,8 +289,11 @@ def send_template(
     `message_id` / `conversation_id` are the inbox rows (None when the inbox write failed: logged, never raised).
 
     The send is recorded in the inbox thread: with `sender` (a users row) as a human message, without as `system`
-    (the dashboard test panel). Sending never changes the chat's mode. `conversation_id` names the chat; without it
-    the chat of (connection, recipient) is found or created (human mode with a sender, bot mode without).
+    (the dashboard test panel). Sending never changes the chat's mode. When Meta's answer carries a `wa_id` that
+    differs from the number given, that ID is the recipient from then on (`to`, the outbound row, the chat, its
+    history): the customer's reply comes from it. The returned `conversation_id` may then be another chat.
+    `conversation_id` names the chat; without it the chat of (connection, recipient) is found or created (human
+    mode with a sender, bot mode without).
     """
     to, template, body_values, header_values = _checked_request(
         connection, to_wa_id, template_name, language, body_params, header_params
@@ -307,6 +327,13 @@ def send_template(
 
     messages = (result.data or {}).get("messages") or [{}]
     wa_message_id = messages[0].get("id")
+    real = _meta_wa_id(result.data)
+    if real and real != to:
+        # Meta fixed the number (e.g. added the country code). Their reply will come from this ID, so use it.
+        logger.info(f"[WHATSAPP] connection {connection['id']}: Meta's wa_id differs from the number typed; using it")
+        to = real
+        if conversation_id is not None:
+            conversation_id = _rekey(connection, conversation_id, real)
     row_id = repository.record_outbound(
         connection["id"], to, "template", template_name, text, "accepted", wa_message_id=wa_message_id
     )

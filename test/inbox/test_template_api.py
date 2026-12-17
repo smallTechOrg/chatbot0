@@ -214,3 +214,98 @@ def test_start_chat_refused_by_meta_is_recorded_failed(app, setup, graph):
     assert resp.get_json()["message"]["status"] == "failed" and resp.get_json()["message"]["error_code"] == 132001
     with db_pool.get_connection() as conn:
         conn.execute("DELETE FROM wa_conversations WHERE id = %s", (resp.get_json()["conversation"]["id"],))
+
+
+# -- SMA-244: the customer's real WhatsApp ID (Meta's `contacts[0].wa_id`) is the chat's key ---------------------
+
+
+def meta_answer(wa_id: str, typed: str) -> GraphResult:
+    return GraphResult(
+        True, {"messages": [{"id": f"wamid.{uuid.uuid4().hex}"}], "contacts": [{"input": typed, "wa_id": wa_id}]}
+    )
+
+
+def reply_from(connection: dict, wa_id: str, text: str = "yes please"):
+    """The customer's reply as the webhook delivers it: `from` is the full WhatsApp ID."""
+    return repository.record_inbound(connection, wa_id, None, f"wamid.{uuid.uuid4().hex}", "text", text)
+
+
+def test_start_chat_uses_metas_wa_id_so_the_reply_lands_in_the_same_chat(app, setup, graph):
+    from whatsapp.service import session_id_for
+
+    conn = setup["conn_a"]
+    graph["result"] = meta_answer("919876543299", "9876543299")
+    http, csrf = as_user(app, setup["asha"])
+    resp = http.post(
+        f"{BASE}/conversations", json={**PAYLOAD, "connection_id": conn["id"], "to": "9876543299"}, headers=csrf
+    )
+    assert resp.status_code == 201
+    data = resp.get_json()
+    cid = data["conversation"]["id"]
+    try:
+        assert data["conversation"]["wa_id"] == "919876543299"
+        assert repository.find_conversation(conn["phone_number_id"], "9876543299") is None
+        assert repository.get_conversation(cid)["session_id"] == session_id_for(conn["phone_number_id"], "919876543299")
+        inbound = reply_from(conn, "919876543299")
+        assert inbound.conversation_id == cid
+        thread = http.get(f"{BASE}/conversations/{cid}").get_json()["messages"]
+        assert [m["kind"] for m in thread if m["direction"] != "event"] == ["template", "text"]
+        # the history, the lead and the outbound log use the real ID too
+        with db_pool.get_connection() as c:
+            outbound = c.execute('SELECT "to" FROM whatsapp_outbound WHERE connection_id = %s', (conn["id"],))
+            assert ("919876543299",) in outbound.fetchall()
+    finally:
+        with db_pool.get_connection() as c:
+            c.execute("DELETE FROM wa_conversations WHERE id = %s", (cid,))
+
+
+def test_start_chat_with_metas_wa_id_of_an_existing_chat_merges_into_it(app, setup, graph, inbox_world, world):
+    conn = setup["conn_a"]
+    existing = chat(inbox_world, world, conn, wa_id="919876543288")
+    graph["result"] = meta_answer("919876543288", "9876543288")
+    http, csrf = as_user(app, setup["asha"])
+    resp = http.post(
+        f"{BASE}/conversations", json={**PAYLOAD, "connection_id": conn["id"], "to": "9876543288"}, headers=csrf
+    )
+    assert resp.status_code == 200  # it was an existing chat, not a new one
+    data = resp.get_json()
+    assert data["conversation"]["id"] == existing["id"] and data["conversation"]["mode"] == "human"
+    assert data["message"]["kind"] == "template"
+    assert repository.find_conversation(conn["phone_number_id"], "9876543288") is None
+    with db_pool.get_connection() as c:
+        count = c.execute(
+            "SELECT count(*) FROM wa_conversations "
+            "WHERE phone_number_id = %s AND wa_id IN ('9876543288', '919876543288')",
+            (conn["phone_number_id"],),
+        ).fetchone()[0]
+    assert count == 1
+
+
+def test_template_into_a_chat_follows_metas_wa_id(app, setup, graph, inbox_world, world):
+    conn = setup["conn_a"]
+    conv = chat(inbox_world, world, conn, wa_id="9876543277")
+    graph["result"] = meta_answer("919876543277", "9876543277")
+    http, csrf = as_user(app, setup["asha"])
+    resp = http.post(f"{BASE}/conversations/{conv['id']}/template", json=PAYLOAD, headers=csrf)
+    assert resp.status_code == 201
+    assert resp.get_json()["conversation"]["id"] == conv["id"]
+    assert repository.get_conversation(conv["id"])["wa_id"] == "919876543277"
+    assert reply_from(conn, "919876543277").conversation_id == conv["id"]
+    world.sessions.append(repository.get_conversation(conv["id"])["session_id"])
+
+
+def test_start_chat_is_unchanged_when_metas_wa_id_equals_the_typed_number(app, setup, graph):
+    conn = setup["conn_a"]
+    graph["result"] = meta_answer("919876543266", "919876543266")
+    http, csrf = as_user(app, setup["asha"])
+    resp = http.post(
+        f"{BASE}/conversations", json={**PAYLOAD, "connection_id": conn["id"], "to": "+91 98765 43266"}, headers=csrf
+    )
+    assert resp.status_code == 201
+    cid = resp.get_json()["conversation"]["id"]
+    try:
+        assert resp.get_json()["conversation"]["wa_id"] == "919876543266"
+        assert reply_from(conn, "919876543266").conversation_id == cid
+    finally:
+        with db_pool.get_connection() as c:
+            c.execute("DELETE FROM wa_conversations WHERE id = %s", (cid,))

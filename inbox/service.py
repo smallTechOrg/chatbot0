@@ -536,9 +536,13 @@ def _send_template_into(
     message_id = result.get("message_id")
     if message_id is None:
         raise InboxError("The template was sent but could not be recorded in the inbox. Refresh the chat.", 502)
+    final_id = result.get("conversation_id") or conversation["id"]
+    if final_id != conversation["id"]:
+        # Meta's wa_id belongs to a chat that already existed: the message went there, so a person has it now.
+        repository.set_mode(final_id, "human", user, "template")
     return {
         "message": message_json(repository.get_message(message_id)),
-        "conversation": conversation_json(repository.get_conversation(conversation["id"])),
+        "conversation": conversation_json(repository.get_conversation(final_id)),
     }
 
 
@@ -584,6 +588,8 @@ def start_chat(user: dict, data: Mapping[str, Any]) -> tuple[dict, bool]:
             raise InboxError(exc.message, exc.status) from exc
         conversation, created = repository.get_or_create_conversation(connection, to, "human", user)
     payload = _send_template_into(user, conversation, connection, data, started, "start_chat", validated=created)
+    if payload["conversation"]["id"] != conversation["id"]:
+        created = False  # Meta's wa_id was a chat we already had: the new empty one is gone
     return {"conversation": payload["conversation"], "message": payload["message"]}, created
 
 
