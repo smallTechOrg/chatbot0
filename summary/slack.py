@@ -206,7 +206,9 @@ def _conversation_line(session: dict[str, Any]) -> str:
     if "error" in session:
         body = f"summary failed ({session['error']})"
     else:
-        body = (session.get("summary") or "no summary").replace("\n", " ").strip()
+        # A chat that had a summary before shows what is new; a first summary shows the summary.
+        update = (session.get("update") or "").replace("\n", " ").strip()
+        body = f"Update: {update}" if update else (session.get("summary") or "no summary").replace("\n", " ").strip()
 
     line = f"{when} - {domain} - {_escape(name)} - {_escape(body)}"
     return _clip(line, LINE_LIMIT)

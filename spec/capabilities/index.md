@@ -6,6 +6,7 @@
 | Take over, reply, hand back (bot gate, delivery status, 24-hour window) | [human-takeover.md](human-takeover.md) | 1 |
 | Customer asks for a person: AI detection + Slack alert | [person-request.md](person-request.md) | 1 |
 | Bot-loop protection: a chat that looks like two bots is paused | [bot-loop.md](bot-loop.md) | SMA-246 |
+| Periodic summaries: only real news triggers one, later ones give an update line | [summaries.md](summaries.md) | SMA-245 |
 | Templates in the inbox and new chats | [template-chats.md](template-chats.md) | 2 |
 | Images and files | [media.md](media.md) | 3 |
 

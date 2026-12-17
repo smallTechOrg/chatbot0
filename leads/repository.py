@@ -28,6 +28,8 @@ def _select_chat_info(conn) -> list[dict[str, Any]]:
                 COALESCE(status, 'OPEN') as status,
                 COALESCE(remarks, '') as remarks,
                 COALESCE(summary, '') as summary,
+                COALESCE(summary_update, '') as summary_update,
+                summary_update_at,
                 COALESCE(domain) as domain,
                 COALESCE(channel, 'web') as channel,
                 COALESCE(created_at) as time
@@ -170,6 +172,8 @@ def list_leads(conn, tenant_id: int | None = None) -> list[dict[str, Any]]:
                 COALESCE(status, 'OPEN') as status,
                 COALESCE(remarks, '') as remarks,
                 COALESCE(summary, '') as summary,
+                COALESCE(summary_update, '') as summary_update,
+                summary_update_at,
                 domain,
                 COALESCE(channel, 'web') as channel,
                 created_at as time,

@@ -1,0 +1,23 @@
+You are updating the summary of a chat between a website visitor and a sales assistant, for an internal Slack report. The chat already has a summary. New messages have come in since.
+
+Previous summary:
+{previous_summary}
+
+Earlier messages, for context only:
+{context}
+
+New messages:
+{new_messages}
+
+Lines marked "Team member" were written by a person from the business. "Agent" is the AI assistant.
+
+Reply with JSON only, no code fence, in this form:
+{"summary": "...", "update": "..."}
+
+- "summary": the refreshed summary of the whole chat. One sentence, at most 25 words, saying what the visitor wanted or asked about, and the next step only if one was asked for or agreed.
+- "update": one sentence, at most 20 words, on only what is new in the new messages. Do not repeat the previous summary.
+
+Rules:
+- Plain text in both values, no markdown, no line breaks
+- Do not repeat the visitor's name or contact details; they are shown separately
+- Only state what is in the conversation; do not guess

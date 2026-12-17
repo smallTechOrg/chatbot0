@@ -475,7 +475,7 @@ class TestPeriodicSummary:
 
         recent, _ = sessions
 
-        def boom(session_id, summary):
+        def boom(session_id, summary, update=None):
             raise RuntimeError("db down")
 
         monkeypatch.setattr(periodic, "save_summary", boom)
@@ -576,3 +576,184 @@ class TestExtractLlmErrorReason:
 
         assert result["notified_count"] == 0
         assert _chat_info_row(sessions[0])["summary_notified_at"] is None
+
+
+def _insert_tagged(session_id, age, content, sender=None, msg_type="ai"):
+    """An AI message, optionally tagged as written by a person (sender 'human' or 'template')."""
+    import json
+
+    kwargs = {"chatbot0_sender": sender} if sender else {}
+    message = {"type": msg_type, "data": {"content": content, "type": msg_type, "additional_kwargs": kwargs}}
+    query = sql.SQL(
+        "INSERT INTO {table} (session_id, message, created_at) VALUES (%s, %s::jsonb, NOW() - %s::interval);"
+    ).format(table=sql.Identifier(config.table_name))
+    with db_pool.get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(query, (session_id, json.dumps(message), age))
+
+
+def _checked_at(session_id):
+    with db_pool.get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT summary_checked_at, summary_update FROM chat_info WHERE session_id = %s;", (session_id,)
+            )
+            return cur.fetchone()
+
+
+@pytest.fixture
+def summarised_chat():
+    """A chat summarised 10 minutes ago and sent to Slack, with its earlier messages before that."""
+    session = str(uuid.uuid4())
+    _insert_message(session, timedelta(minutes=30), content="How much is the pro plan?")
+    _insert_message(session, timedelta(minutes=29), msg_type="ai", content="It is 20 a month.")
+    _mark_summarised(session, timedelta(minutes=10))
+    yield session
+    _cleanup([session])
+
+
+@pytest.fixture
+def json_llm(monkeypatch):
+    """An LLM that answers with the update JSON. Records every prompt; `reply` can be changed per test."""
+    state = {"reply": '{"summary": "Asked about pricing, then wants a demo.", "update": "Now wants a demo on Friday."}'}
+    calls = []
+
+    class _FakeModel:
+        def invoke(self, messages):
+            calls.append(messages[0].content)
+
+            class _Response:
+                content = state["reply"]
+
+            return _Response()
+
+    monkeypatch.setattr(periodic, "get_chat_model", _FakeModel)
+    state["calls"] = calls
+    return state
+
+
+class TestSummaryTrigger:
+    def test_bot_only_messages_do_not_trigger_and_cursor_moves(self, summarised_chat, json_llm, fake_slack):
+        _insert_message(summarised_chat, timedelta(minutes=5), msg_type="ai", content="Anything else?")
+        result = periodic.periodic_summary()
+
+        assert summarised_chat not in {s["session_id"] for s in result["sessions"]}
+        assert json_llm["calls"] == []
+        checked = _checked_at(summarised_chat)[0]
+        assert checked is not None
+        # Next run does not pick it up again.
+        assert summarised_chat not in {c["session_id"] for c in periodic.find_summary_candidates()}
+
+    @pytest.mark.parametrize("text", ["hi", "Hello!", "ok", "Thanks", "thank you!!", "👍", "ok thanks", "Yes", "no"])
+    def test_trivial_customer_messages_do_not_trigger(self, summarised_chat, json_llm, text):
+        _insert_message(summarised_chat, timedelta(minutes=5), content=text)
+        result = periodic.periodic_summary()
+
+        assert summarised_chat not in {s["session_id"] for s in result["sessions"]}
+        assert json_llm["calls"] == []
+        assert _checked_at(summarised_chat)[0] is not None
+
+    @pytest.mark.parametrize("text", ["Can I get a demo?", "ok but what about price", "My number is 98765"])
+    def test_real_customer_message_triggers(self, summarised_chat, json_llm, text):
+        _insert_message(summarised_chat, timedelta(minutes=5), content=text)
+        assert summarised_chat in {r["session_id"] for r in periodic.find_chats_needing_summary()}
+
+    @pytest.mark.parametrize("sender", ["human", "template"])
+    def test_team_message_triggers(self, summarised_chat, sender):
+        _insert_tagged(summarised_chat, timedelta(minutes=5), "I will call you.", sender=sender)
+        assert summarised_chat in {r["session_id"] for r in periodic.find_chats_needing_summary()}
+
+    def test_skipped_then_real_message_triggers_after_cursor(self, summarised_chat, json_llm):
+        _insert_message(summarised_chat, timedelta(minutes=5), content="thanks")
+        periodic.periodic_summary()
+        assert json_llm["calls"] == []
+        _insert_message(summarised_chat, timedelta(minutes=1), content="Actually, what are your hours?")
+        result = periodic.periodic_summary()
+        assert summarised_chat in {s["session_id"] for s in result["sessions"]}
+        assert len(json_llm["calls"]) == 1
+
+    def test_trivial_message_older_than_cursor_does_not_hide_new_real_one(self, summarised_chat):
+        # Skipped earlier (cursor set), then a real message arrives: only the new one counts.
+        _insert_message(summarised_chat, timedelta(minutes=5), content="ok")
+        periodic.periodic_summary()
+        _insert_message(summarised_chat, timedelta(seconds=5), content="One more question about delivery")
+        assert summarised_chat in {r["session_id"] for r in periodic.find_chats_needing_summary()}
+
+
+class TestSummaryUpdate:
+    def test_new_message_makes_one_call_and_saves_summary_and_update(self, summarised_chat, json_llm, fake_slack):
+        _insert_message(summarised_chat, timedelta(minutes=5), content="Can I book a demo for Friday?")
+        _insert_tagged(summarised_chat, timedelta(minutes=4), "Booking you in.", sender="human")
+        _insert_message(summarised_chat, timedelta(minutes=3), msg_type="ai", content="Great, noted.")
+        result = periodic.periodic_summary()
+
+        assert len(json_llm["calls"]) == 1
+        prompt = json_llm["calls"][0]
+        assert "old summary" in prompt
+        assert "Visitor: Can I book a demo for Friday?" in prompt
+        assert "Team member: Booking you in." in prompt
+        assert "Agent: Great, noted." in prompt
+        # Earlier lines come as context.
+        assert "How much is the pro plan?" in prompt
+
+        entry = {s["session_id"]: s for s in result["sessions"]}[summarised_chat]
+        assert entry["summary"] == "Asked about pricing, then wants a demo."
+        assert entry["update"] == "Now wants a demo on Friday."
+        row = _chat_info_row(summarised_chat)
+        assert row["summary"] == "Asked about pricing, then wants a demo."
+        assert _checked_at(summarised_chat)[1] == "Now wants a demo on Friday."
+
+    def test_slack_line_shows_update_for_later_summary_and_summary_for_first(self):
+        from summary import slack
+
+        later = {"session_id": "a", "summary": "Full.", "update": "Wants a demo.", "domain": "ACME", "name": "Ada"}
+        first = {"session_id": "b", "summary": "Asked about pricing.", "domain": "ACME", "name": "Bo"}
+        assert slack._conversation_line(later).endswith("ACME - Ada - Update: Wants a demo.")
+        assert slack._conversation_line(first).endswith("ACME - Bo - Asked about pricing.")
+
+    def test_bad_json_falls_back_to_plain_summary_without_update(self, summarised_chat, json_llm):
+        json_llm["reply"] = "Visitor wants a demo."
+        _insert_message(summarised_chat, timedelta(minutes=5), content="Can I book a demo?")
+        result = periodic.periodic_summary()
+
+        assert len(json_llm["calls"]) == 2  # the update attempt, then the plain summary
+        entry = {s["session_id"]: s for s in result["sessions"]}[summarised_chat]
+        assert entry["summary"] == "Visitor wants a demo."
+        assert "update" not in entry
+        assert _checked_at(summarised_chat)[1] is None
+
+    def test_first_summary_is_unchanged(self, sessions, fake_llm):
+        recent, _ = sessions
+        result = periodic.periodic_summary()
+        entry = {s["session_id"]: s for s in result["sessions"]}[recent]
+        assert entry["summary"] == "Visitor asked about pricing."
+        assert "update" not in entry
+        assert "Previous summary" not in fake_llm[0]
+
+    def test_unsent_update_is_resent_as_an_update(self, summarised_chat, json_llm, monkeypatch):
+        def boom(result):
+            raise RuntimeError("webhook 500")
+
+        monkeypatch.setattr(periodic, "send_summaries_to_slack", boom)
+        _insert_message(summarised_chat, timedelta(minutes=5), content="Can I book a demo?")
+        periodic.periodic_summary()
+        monkeypatch.setattr(periodic, "send_summaries_to_slack", lambda result: {"sent": 1})
+        second = periodic.periodic_summary()
+        entry = {s["session_id"]: s for s in second["sessions"]}[summarised_chat]
+        assert entry["resent"] is True
+        assert entry["update"] == "Now wants a demo on Friday."
+
+
+class TestParseSummaryUpdate:
+    def test_reads_json_inside_a_code_fence(self):
+        text = '```json\n{"summary": "A  b.", "update": "New  thing."}\n```'
+        assert periodic.parse_summary_update(text) == ("A b.", "New thing.")
+
+    @pytest.mark.parametrize("text", ["plain words", "{bad json}", '{"update": "x"}', '{"summary": ""}', "[1]"])
+    def test_rejects_other_replies(self, text):
+        assert periodic.parse_summary_update(text) is None
+
+    def test_missing_update_is_empty_and_long_update_is_clipped(self):
+        assert periodic.parse_summary_update('{"summary": "S."}') == ("S.", "")
+        _, update = periodic.parse_summary_update('{"summary": "S.", "update": "%s"}' % ("w" * 500))
+        assert len(update) == periodic.UPDATE_LIMIT
