@@ -12,42 +12,25 @@ export default function ConversationItem({
   showTenant,
   now,
   onSelect,
-  selecting = false,
-  checked = false,
-  onToggle,
 }: {
   conversation: InboxConversation;
   selected: boolean;
   showTenant: boolean;
   now: number;
   onSelect: (id: number) => void;
-  /** Choosing chats for a bulk action: a checkbox shows and a click on the row chooses it instead of opening it. */
-  selecting?: boolean;
-  checked?: boolean;
-  onToggle?: (id: number) => void;
 }) {
   const name = displayName(conversation);
   const preview = previewText(conversation);
   return (
-    <li className="flex items-stretch border-b border-line hover:bg-surface">
-      {selecting && (
-        <label className="flex shrink-0 items-center pl-4">
-          <input
-            type="checkbox"
-            className="h-5 w-5 accent-ink"
-            checked={checked}
-            onChange={() => onToggle?.(conversation.id)}
-            aria-label={`Select ${name}`}
-          />
-        </label>
-      )}
+    <li className="border-b border-line">
       <button
         type="button"
-        onClick={() => (selecting ? onToggle?.(conversation.id) : onSelect(conversation.id))}
-        aria-current={selected && !selecting ? "true" : undefined}
-        className={`flex min-w-0 flex-1 items-start gap-3 px-4 py-3 text-left ${selected ? "bg-surface" : ""}`}
+        onClick={() => onSelect(conversation.id)}
+        aria-current={selected ? "true" : undefined}
+        className={`relative flex w-full min-w-0 items-start gap-3 px-4 py-3 text-left hover:bg-surface focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-gold ${selected ? "bg-surface" : ""}`}
       >
-        <span aria-hidden="true" className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-line text-sm font-bold">
+        {selected && <span aria-hidden="true" className="absolute inset-y-0 left-0 w-1 bg-gold" />}
+        <span aria-hidden="true" className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-raised text-sm font-bold text-ink ring-1 ring-line">
           {initials(name)}
         </span>
         <span className="min-w-0 flex-1">
@@ -57,20 +40,21 @@ export default function ConversationItem({
           </span>
           {showTenant && <span className="block truncate text-xs text-muted">{conversation.tenant_name}</span>}
           <span className="block truncate text-sm text-muted">{preview}</span>
-          <span className="mt-1 flex flex-wrap items-center gap-1">
+          <span className="mt-1.5 flex flex-wrap items-center gap-1">
             {conversation.channel === "web" && (
               <>
                 <span className={`${chip} bg-ink text-readme`}>Web</span>
                 <span className="max-w-[10rem] truncate text-xs text-muted">{conversation.domain_key}</span>
               </>
             )}
-            {conversation.needs_reply && <span className={`${chip} bg-gold text-ink`}>Needs attention</span>}
-            {conversation.mode === "human" && <span className={`${chip} bg-line text-ink`}>Person replying</span>}
-            {conversation.handoff_requested_at && <span className={`${chip} bg-bad text-white`}>Asked for a person</span>}
-            {conversation.suspected_bot_at && <span className={`${chip} bg-bad text-white`}>Possible bot</span>}
+            {conversation.needs_reply && <span className={`${chip} bg-gold text-on-gold`}>Needs you</span>}
+            {conversation.mode === "human" && <span className={`${chip} bg-raised text-ink ring-1 ring-line`}>Person replying</span>}
+            {conversation.handoff_requested_at && <span className={`${chip} bg-bad text-on-bad`}>Asked for a person</span>}
+            {conversation.suspected_bot_at && <span className={`${chip} bg-bad text-on-bad`}>Possible bot</span>}
+            {conversation.connection_removed && <span className={`${chip} bg-raised text-muted ring-1 ring-line`}>Number removed</span>}
             {conversation.last_outbound_failed && (
               <span className="inline-flex items-center gap-1 text-xs font-semibold text-bad">
-                <span aria-hidden="true" className="grid h-4 w-4 place-items-center rounded-full bg-bad text-[10px] text-white">
+                <span aria-hidden="true" className="grid h-4 w-4 place-items-center rounded-full bg-bad text-[10px] text-on-bad">
                   !
                 </span>
                 Not delivered

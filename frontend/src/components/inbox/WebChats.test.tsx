@@ -85,12 +85,11 @@ describe("web chats in the list", () => {
   it("asks the API for one channel when a channel button is pressed", async () => {
     renderPage();
     await waitFor(() => expect(inbox.conversations).toHaveBeenCalledTimes(1));
-    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
     fireEvent.click(screen.getByRole("button", { name: "Web" }));
     await waitFor(() => expect(inbox.conversations).toHaveBeenCalledTimes(2));
     expect(vi.mocked(inbox.conversations).mock.calls[1][0]).toMatchObject({ channel: "web" });
     expect(screen.getByRole("button", { name: "Web" }).getAttribute("aria-pressed")).toBe("true");
-    fireEvent.click(screen.getByRole("button", { name: "All channels" }));
+    fireEvent.click(screen.getByRole("button", { name: "All" }));
     await waitFor(() => expect(inbox.conversations).toHaveBeenCalledTimes(3));
     expect(vi.mocked(inbox.conversations).mock.calls[2][0]?.channel).toBeUndefined();
   });

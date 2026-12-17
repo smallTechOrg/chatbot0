@@ -27,7 +27,7 @@ describe("possible bot", () => {
       </ul>,
     );
     expect(screen.getByText("Possible bot")).toBeTruthy();
-    expect(screen.getByText("Needs attention")).toBeTruthy();
+    expect(screen.getByText("Needs you")).toBeTruthy();
     rerender(
       <ul>
         <ConversationItem

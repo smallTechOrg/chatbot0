@@ -3,24 +3,76 @@
    smallTech Brand Guidelines v1.2: Montserrat only; Readme ~60% / Terminal Ink ~25% / Gold Master ~12%.
    Primary button = gold fill + ink text (6px radius) everywhere; secondary = 1px ink outline.
    Flat: no gradients or shadows, except the hero accent word (gold-70 -> gold, display size only).
+   Dark is the default theme, light is [data-theme="light"] on <html> (set before paint by the script in layout.tsx).
    Scoped to the .pub wrapper (src/app/(site)/layout.tsx) so it never touches the chat widget. Mobile-first. */
 
 :root {
-  --gold: #D68A2E;
-  --gold-60: #B2823B;
-  --gold-70: #83602E;
-  --ink: #1C1B18;
-  --readme: #F5F1EE;
-  --surface: #FBFBF9;
-  --muted: #4F4D4A;
-  --line: #C4C3C0;
-  --ink-muted: #939290;
-  --ink-line: #7B7977;
-  --merged: #708D55;
+  /* Dark is the default (no data-theme, or data-theme="dark"); [data-theme="light"] below overrides it. */
+  color-scheme: dark;
+  --gold: #E39A3B;
+  --gold-60: #F0AE5A;
+  --gold-70: #B87A2A;
+  --gold-text: #EDAA55;
+  --on-gold: #1C1B18;
+  --ink: #F3EFEA;
+  --readme: #14130F;
+  --surface: #1E1D19;
+  --raised: #282621;
+  --muted: #B4B0A9;
+  --faint: #A09C95;
+  --line: #3B3935;
+  --line-strong: #7A766F;
+  --outline: #9A968F;
+  --ink-muted: #A8A5A0;
+  --ink-line: #4A4742;
+  --panel: #26241F;
+  --on-panel: #F3EFEA;
+  --panel-border: #3B3935;
+  --merged: #8FC268;
+  --ok: #8FC268;
+  --bad: #F28B7E;
+  --on-bad: #2A0F0B;
+  --info: #7FB2F0;
+  --scrim: rgba(0, 0, 0, 0.6);
+  --bubble-in: #26241F;
+  --bubble-out: #2F4A2C;
+  --bubble-bot: #302E29;
   --radius-card: 16px;
   --radius-btn: 6px;
   --wrap: 1200px;
   --gutter: 20px;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --gold: #D68A2E;
+  --gold-60: #B2823B;
+  --gold-70: #83602E;
+  --gold-text: #8A5A12;
+  --on-gold: #1C1B18;
+  --ink: #1C1B18;
+  --readme: #F5F1EE;
+  --surface: #FBFBF9;
+  --raised: #FFFFFF;
+  --muted: #4F4D4A;
+  --faint: #6B6965;
+  --line: #C4C3C0;
+  --line-strong: #8A8884;
+  --outline: #1C1B18;
+  --ink-muted: #939290;
+  --ink-line: #7B7977;
+  --panel: #1C1B18;
+  --on-panel: #F5F1EE;
+  --panel-border: #1C1B18;
+  --merged: #4F6B38;
+  --ok: #4F6B38;
+  --bad: #B03A2E;
+  --on-bad: #FFFFFF;
+  --info: #1D5FA8;
+  --scrim: rgba(28, 27, 24, 0.45);
+  --bubble-in: #FFFFFF;
+  --bubble-out: #DCEFD3;
+  --bubble-bot: #ECE7E2;
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -56,14 +108,14 @@
   font-size: 13px; font-weight: 600; letter-spacing: 0.18em; text-transform: uppercase;
   color: var(--muted); line-height: 1.4; margin-bottom: 12px;
 }
-.pub-label--gold { color: var(--gold); }
+.pub-label--gold { color: var(--gold-text); }
 .pub-title { font-size: 38px; line-height: 1.1; font-weight: 700; letter-spacing: -0.02em; margin-bottom: 20px; }
 .pub-accent {
   background: linear-gradient(90deg, var(--gold-70), var(--gold));
   -webkit-background-clip: text; background-clip: text; color: transparent;
 }
 .pub-heading { font-size: 26px; line-height: 1.2; font-weight: 700; letter-spacing: -0.01em; margin-bottom: 16px; }
-.pub-heading--on-ink { color: var(--readme); }
+.pub-heading--on-ink { color: var(--on-panel); }
 .pub-subheading { font-size: 20px; line-height: 1.3; font-weight: 600; margin-bottom: 8px; }
 .pub-lead { font-size: 17px; line-height: 1.6; color: var(--muted); max-width: 36em; margin-bottom: 28px; }
 .pub-body { font-size: 16px; line-height: 1.6; color: var(--muted); }
@@ -80,11 +132,11 @@
   font-size: 15px; font-weight: 600; line-height: 1.2; text-decoration: none; text-align: center;
   border: 1px solid transparent; transition: background-color .2s ease, border-color .2s ease;
 }
-.pub-btn--primary { background: var(--gold); color: var(--ink); }
+.pub-btn--primary { background: var(--gold); color: var(--on-gold); }
 .pub-btn--primary:hover { background: var(--gold-60); }
-.pub-btn--secondary { border-color: var(--ink); color: var(--ink); background: transparent; }
+.pub-btn--secondary { border-color: var(--outline); color: var(--ink); background: transparent; }
 .pub-btn--secondary:hover { background: var(--surface); }
-.pub-btn--secondary-on-ink { border-color: var(--ink-line); color: var(--readme); background: transparent; }
+.pub-btn--secondary-on-ink { border-color: var(--ink-muted); color: var(--on-panel); background: transparent; }
 .pub-btn--secondary-on-ink:hover { border-color: var(--ink-muted); }
 .pub-actions { display: flex; flex-direction: column; gap: 12px; margin-bottom: 24px; }
 .pub-actions--center { align-items: stretch; margin: 24px 0 0; }
@@ -102,7 +154,7 @@
 .pub-menu { position: relative; }
 .pub-menu__toggle {
   list-style: none; cursor: pointer; font-size: 14px; font-weight: 600; color: var(--ink);
-  border: 1px solid var(--ink); border-radius: var(--radius-btn); padding: 8px 14px;
+  border: 1px solid var(--outline); border-radius: var(--radius-btn); padding: 8px 14px;
 }
 .pub-menu__toggle::-webkit-details-marker { display: none; }
 .pub-menu[open] .pub-menu__toggle { background: var(--surface); }
@@ -141,7 +193,7 @@
   font-size: 12px; font-weight: 600; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 5px 12px;
 }
 .pub-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--merged); display: inline-block; }
-.pub-mock__input { margin: 0 16px 16px; border: 1px solid var(--line); border-radius: 999px; padding: 10px 16px; font-size: 13px; color: var(--ink-muted); background: var(--readme); }
+.pub-mock__input { margin: 0 16px 16px; border: 1px solid var(--line); border-radius: 999px; padding: 10px 16px; font-size: 13px; color: var(--faint); background: var(--readme); }
 
 /* ---------------------------------------------------------------- sections */
 .pub-section { padding: 48px 0; }
@@ -162,11 +214,11 @@
 .pub-card--link .pub-link { margin-top: auto; padding-top: 12px; }
 
 /* dark panel */
-.pub-panel { background: var(--ink); color: var(--readme); border-radius: var(--radius-card); padding: 28px 22px; }
+.pub-panel { background: var(--panel); color: var(--on-panel); border: 1px solid var(--panel-border); border-radius: var(--radius-card); padding: 28px 22px; }
 .pub-panel__grid { display: grid; gap: 32px; }
 .pub-steps { display: flex; flex-direction: column; gap: 16px; margin: 8px 0 28px; }
 .pub-steps li { display: flex; gap: 14px; align-items: flex-start; color: var(--ink-muted); }
-.pub-steps strong { color: var(--readme); font-weight: 600; }
+.pub-steps strong { color: var(--on-panel); font-weight: 600; }
 .pub-steps span {
   flex: none; width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--gold); color: var(--gold);
   display: inline-flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 700;
@@ -203,11 +255,11 @@
 .pub-plan__note { font-size: 13px; color: var(--muted); margin: 6px 0 20px; min-height: 1.6em; }
 .pub-plan__features { display: flex; flex-direction: column; gap: 10px; margin-bottom: 24px; flex: 1; }
 .pub-plan__features li { display: flex; gap: 10px; font-size: 15px; font-weight: 500; }
-.pub-plan__features li.is-out { color: var(--ink-muted); }
+.pub-plan__features li.is-out { color: var(--faint); }
 .pub-plan__mark { flex: none; width: 18px; font-weight: 700; }
 .pub-plan__features li.is-in .pub-plan__mark { color: var(--merged); }
 .pub-plan__cta { width: 100%; }
-.pub-plan--featured { background: var(--ink); border-color: var(--ink); color: var(--readme); }
+.pub-plan--featured { background: var(--panel); border-color: var(--panel-border); color: var(--on-panel); }
 .pub-plan--featured .pub-label { color: var(--gold); }
 .pub-plan--featured .pub-plan__price span,
 .pub-plan--featured .pub-plan__note { color: var(--ink-muted); }
@@ -232,8 +284,8 @@
 .pub-suite .pub-actions { margin: 0; }
 
 /* ---------------------------------------------------------------- use-case & industry pages */
-.pub-link--on-ink { color: var(--readme); }
-.pub-link--on-ink:hover { text-decoration-color: var(--readme); }
+.pub-link--on-ink { color: var(--on-panel); }
+.pub-link--on-ink:hover { text-decoration-color: var(--on-panel); }
 .pub-card__more { margin-top: auto; padding-top: 12px; align-self: flex-start; }
 .pub-card--current { outline: 1px solid var(--ink); }
 :where(.pub) [id] { scroll-margin-top: 96px; }
@@ -246,10 +298,10 @@
 .pub-field__label { font-size: 15px; font-weight: 600; color: var(--ink); padding: 0; }
 .pub-field__hint { font-weight: 400; color: var(--muted); }
 .pub-input {
-  width: 100%; min-height: 48px; padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--radius-btn);
+  width: 100%; min-height: 48px; padding: 12px 16px; border: 1px solid var(--line-strong); border-radius: var(--radius-btn);
   background: var(--surface); color: var(--ink); font: inherit; font-size: 15px; font-weight: 500;
 }
-.pub-input::placeholder { color: var(--ink-muted); }
+.pub-input::placeholder { color: var(--faint); }
 .pub-input:focus { outline: 2px solid var(--ink); outline-offset: 1px; border-color: var(--ink); }
 .pub-input--area { resize: vertical; min-height: 120px; line-height: 1.5; }
 .pub-input--mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
@@ -278,12 +330,12 @@
 .pub-code-inline { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; background: var(--surface); border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px; }
 .pub-embed { position: relative; }
 .pub-embed__code {
-  margin: 0; background: var(--ink); color: var(--readme); border-radius: var(--radius-card); padding: 24px; padding-top: 72px;
+  margin: 0; background: var(--panel); color: var(--on-panel); border: 1px solid var(--panel-border); border-radius: var(--radius-card); padding: 24px; padding-top: 72px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; line-height: 1.6; white-space: pre-wrap; word-break: break-all;
 }
 .pub-embed__copy { position: absolute; top: 16px; right: 16px; min-height: 40px; padding: 8px 18px; cursor: pointer; font-family: inherit; }
 .pub-embed__preview-label { margin-top: 32px; }
-.pub-widget-preview { display: inline-flex; align-items: center; gap: 10px; padding: 12px 22px; border-radius: 999px; color: var(--surface); font-weight: 700; font-size: 14px; }
+.pub-widget-preview { display: inline-flex; align-items: center; gap: 10px; padding: 12px 22px; border-radius: 999px; color: #fff; font-weight: 700; font-size: 14px; }
 .pub-embed__after { margin-top: 32px; }
 .pub-embed__after .pub-btn { cursor: pointer; font-family: inherit; }
 
@@ -333,3 +385,28 @@
 
 /* ---------------------------------------------------------------- 404 */
 .pub-notfound { display: flex; align-items: center; padding: 96px 0; }
+
+/* ---------------------------------------------------------------- theme toggle (site footer and app header) */
+.theme-toggle {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 40px; min-width: 40px;
+  padding: 8px 12px; border-radius: var(--radius-btn); border: 1px solid var(--line-strong); background: transparent;
+  color: var(--ink); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer;
+}
+.theme-toggle:hover { background: var(--surface); }
+.theme-toggle:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.theme-toggle svg { width: 18px; height: 18px; flex: none; }
+.theme-toggle--icon { padding: 8px; }
+/* dark shows the sun (switch to light), light shows the moon */
+.theme-toggle .i-moon { display: none; }
+:root[data-theme="light"] .theme-toggle .i-sun { display: none; }
+:root[data-theme="light"] .theme-toggle .i-moon { display: block; }
+
+/* ---------------------------------------------------------------- native progress bars (the app uses a few) */
+progress { appearance: none; -webkit-appearance: none; height: 8px; border: 0; border-radius: 999px; overflow: hidden; background: var(--line); }
+progress::-webkit-progress-bar { background: var(--line); border-radius: 999px; }
+progress::-webkit-progress-value { background: var(--gold); border-radius: 999px; }
+progress::-moz-progress-bar { background: var(--gold); border-radius: 999px; }
+
+/* the supplied smallTech lockup is dark ink: on the dark theme it is shown in the light text colour */
+:root:not([data-theme="light"]) .pub-footer__logo img { filter: brightness(0) invert(0.93); }
+.theme-toggle { white-space: nowrap; }

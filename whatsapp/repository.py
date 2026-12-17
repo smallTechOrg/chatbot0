@@ -28,14 +28,16 @@ class NumberAlreadyConnected(Exception):
 @with_connection
 def list_connections(conn) -> list[dict]:
     with conn.cursor(row_factory=dict_row) as cur:
-        cur.execute(f"SELECT {_PUBLIC} FROM whatsapp_connections ORDER BY created_at;")
+        cur.execute(f"SELECT {_PUBLIC} FROM whatsapp_connections WHERE removed_at IS NULL ORDER BY created_at;")
         return cur.fetchall()
 
 
 @with_connection(autocommit=True)
 def get_connection(conn, connection_id: str) -> dict | None:
     with conn.cursor(row_factory=dict_row) as cur:
-        cur.execute(f"SELECT {_PUBLIC} FROM whatsapp_connections WHERE id = %s;", (connection_id,))
+        cur.execute(
+            f"SELECT {_PUBLIC} FROM whatsapp_connections WHERE id = %s AND removed_at IS NULL;", (connection_id,)
+        )
         return cur.fetchone()
 
 
@@ -43,7 +45,8 @@ def get_connection(conn, connection_id: str) -> dict | None:
 def _credentials(conn, where: str, value: str) -> dict | None:
     with conn.cursor(row_factory=dict_row) as cur:
         cur.execute(
-            f"SELECT {_PUBLIC}, access_token_enc, app_secret_enc FROM whatsapp_connections WHERE {where} = %s;",
+            f"SELECT {_PUBLIC}, access_token_enc, app_secret_enc FROM whatsapp_connections "
+            f"WHERE {where} = %s AND removed_at IS NULL;",
             (value,),
         )
         return cur.fetchone()
@@ -73,9 +76,23 @@ def create_connection(conn, phone_number_id: str, domain_key: str, access_token:
         cur.execute("SELECT 1 FROM domains WHERE key = %s LIMIT 1;", (domain_key,))
         if not cur.fetchone():
             raise DomainNotFound(domain_key)
-        cur.execute("SELECT 1 FROM whatsapp_connections WHERE phone_number_id = %s;", (phone_number_id,))
-        if cur.fetchone():
+        cur.execute("SELECT removed_at FROM whatsapp_connections WHERE phone_number_id = %s;", (phone_number_id,))
+        previous = cur.fetchone()
+        if previous and previous["removed_at"] is None:
             raise NumberAlreadyConnected(phone_number_id)
+        if previous:
+            # A removed number connected again: the same row (its chats stay attached), with the new credentials.
+            cur.execute(
+                f"""
+                UPDATE whatsapp_connections
+                SET domain_key = %s, access_token_enc = %s, app_secret_enc = %s, removed_at = NULL,
+                    status = 'pending', last_error = NULL, last_error_at = NULL, updated_at = CURRENT_TIMESTAMP
+                WHERE phone_number_id = %s
+                RETURNING {_PUBLIC};
+                """,
+                (domain_key, crypto.encrypt(access_token), crypto.encrypt(app_secret), phone_number_id),
+            )
+            return cur.fetchone()
         cur.execute(
             f"""
             INSERT INTO whatsapp_connections
@@ -93,6 +110,22 @@ def create_connection(conn, phone_number_id: str, domain_key: str, access_token:
             ),
         )
         return cur.fetchone()
+
+
+@with_connection
+def remove_connection(conn, connection_id: str) -> bool:
+    """Remove a number: its token and secret are deleted and webhooks for it are ignored. Its chats stay."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE whatsapp_connections
+            SET access_token_enc = '', app_secret_enc = '', removed_at = CURRENT_TIMESTAMP,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = %s AND removed_at IS NULL;
+            """,
+            (connection_id,),
+        )
+        return cur.rowcount > 0
 
 
 @with_connection

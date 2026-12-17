@@ -1,15 +1,13 @@
 "use client";
-// The left pane: filters, the chat rows, empty states and "Load more".
-import type { InboxChannel, InboxConversation, InboxConnectionOption, InboxView } from "@/lib/api";
+// The left pane: tabs, search, the chat rows, empty states and "Load more".
+import type { InboxChannel, InboxConversation, InboxView } from "@/lib/api";
 import { btnSecondary } from "@/components/app/classes";
-import BulkBar from "./BulkBar";
 import ConversationItem from "./ConversationItem";
-import FiltersBar, { type DateChoice } from "./FiltersBar";
+import FiltersBar from "./FiltersBar";
 
 export function emptyText(view: InboxView, searching: boolean): string {
   if (searching) return "No chats match.";
-  if (view === "needs_reply") return "No chats need attention.";
-  if (view === "archived") return "No archived chats.";
+  if (view === "needs_reply") return "Nobody is waiting for you. New requests show up here.";
   if (view === "mine") return "You haven't worked on any chat yet.";
   return "No chats yet.";
 }
@@ -30,23 +28,8 @@ export default function ConversationList({
   onView,
   onSearch,
   searching,
-  connections,
-  domainKeys,
-  connectionId,
-  domain,
   channel,
-  date,
-  selecting,
-  selected,
-  bulkBusy,
-  onConnection,
-  onDomain,
   onChannel,
-  onDate,
-  onSelecting,
-  onToggle,
-  onSelectAll,
-  onBulk,
   onNewChat,
 }: {
   rows: InboxConversation[];
@@ -64,24 +47,8 @@ export default function ConversationList({
   onView: (view: InboxView) => void;
   onSearch: (q: string) => void;
   searching: boolean;
-  connections: InboxConnectionOption[];
-  domainKeys: string[];
-  connectionId: string;
-  domain: string;
   channel: InboxChannel | "";
-  date: DateChoice;
-  selecting: boolean;
-  /** Ids of the chosen chats. */
-  selected: ReadonlySet<number>;
-  bulkBusy: boolean;
-  onConnection: (id: string) => void;
-  onDomain: (key: string) => void;
   onChannel: (channel: InboxChannel | "") => void;
-  onDate: (date: DateChoice) => void;
-  onSelecting: (on: boolean) => void;
-  onToggle: (id: number) => void;
-  onSelectAll: () => void;
-  onBulk: (action: "archive" | "unarchive" | "delete") => void;
   onNewChat: () => void;
 }) {
   return (
@@ -91,33 +58,10 @@ export default function ConversationList({
         onView={onView}
         needsReplyCount={rows.filter((r) => r.needs_reply).length}
         onSearch={onSearch}
-        connections={connections}
-        domainKeys={domainKeys}
-        connectionId={connectionId}
-        domain={domain}
         channel={channel}
-        date={date}
-        selecting={selecting}
-        onConnection={onConnection}
-        onDomain={onDomain}
         onChannel={onChannel}
-        onDate={onDate}
-        onSelecting={onSelecting}
         onNewChat={onNewChat}
       />
-      {selecting && (
-        <BulkBar
-          view={view}
-          count={selected.size}
-          total={rows.length}
-          busy={bulkBusy}
-          onSelectAll={onSelectAll}
-          onArchive={() => onBulk("archive")}
-          onRestore={() => onBulk("unarchive")}
-          onDelete={() => onBulk("delete")}
-          onCancel={() => onSelecting(false)}
-        />
-      )}
       {reconnecting && (
         <div role="status" className="bg-gold/20 px-3 py-1 text-center text-xs font-semibold">
           Reconnecting...
@@ -125,15 +69,24 @@ export default function ConversationList({
       )}
       <div className="min-h-0 flex-1 overflow-y-auto">
         {loading ? (
-          <p className="p-4 text-sm text-muted" aria-busy="true">
-            Loading chats…
-          </p>
+          <div aria-busy="true" aria-label="Loading chats" role="status">
+            {[0, 1, 2, 3, 4].map((i) => (
+              <div key={i} className="flex items-start gap-3 border-b border-line px-4 py-3" aria-hidden="true">
+                <span className="h-10 w-10 shrink-0 animate-pulse rounded-full bg-raised" />
+                <span className="flex-1 space-y-2 pt-1">
+                  <span className="block h-3 w-1/2 animate-pulse rounded bg-raised" />
+                  <span className="block h-3 w-4/5 animate-pulse rounded bg-raised" />
+                </span>
+              </div>
+            ))}
+            <span className="sr-only">Loading chats…</span>
+          </div>
         ) : error ? (
           <p role="alert" className="m-3 rounded-md border border-bad p-3 text-sm font-medium text-bad">
             {error}
           </p>
         ) : rows.length === 0 ? (
-          <p className="p-4 text-sm text-muted">{emptyText(view, searching)}</p>
+          <p className="px-6 py-10 text-center text-sm text-muted">{emptyText(view, searching)}</p>
         ) : (
           <ul aria-label="Chats">
             {rows.map((row) => (
@@ -144,9 +97,6 @@ export default function ConversationList({
                 showTenant={isAdmin}
                 now={now}
                 onSelect={onSelect}
-                selecting={selecting}
-                checked={selected.has(row.id)}
-                onToggle={onToggle}
               />
             ))}
           </ul>

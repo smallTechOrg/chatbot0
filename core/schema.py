@@ -303,6 +303,7 @@ def ensure_whatsapp_tables_exist(sync_connection):
         cur.execute(
             """
             ALTER TABLE whatsapp_connections ADD COLUMN IF NOT EXISTS waba_id TEXT;
+            ALTER TABLE whatsapp_connections ADD COLUMN IF NOT EXISTS removed_at TIMESTAMPTZ;
             CREATE TABLE IF NOT EXISTS whatsapp_outbound (
                 id TEXT PRIMARY KEY,
                 connection_id TEXT NOT NULL,

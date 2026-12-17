@@ -62,7 +62,7 @@ export default function NewChatDialog({
   const toError = touched && to.trim() !== "" && digits === null ? RECIPIENT_ERROR : null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-ink/40 md:items-center">
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-scrim md:items-center">
       <div
         role="dialog"
         aria-modal="true"

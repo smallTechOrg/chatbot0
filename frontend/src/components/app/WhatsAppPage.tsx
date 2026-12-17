@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, whatsapp, type GraphCheck, type WhatsAppConnection } from "@/lib/api";
-import { alertError, alertOk, btnPrimary, btnSecondary, card, input, label } from "./classes";
+import ConfirmDialog from "@/components/inbox/ConfirmDialog";
+import { alertError, alertOk, btnDanger, btnPrimary, btnSecondary, card, input, label } from "./classes";
 import { useMe } from "./SessionContext";
 import DisplayNameStatus from "./DisplayNameStatus";
 import OutreachPanel, { notSentText } from "./OutreachPanel";
@@ -27,6 +28,23 @@ function ConnectionCard({ connection, editable, domainKeys, onChanged }: { conne
   const [domain, setDomain] = useState(connection.domain_key);
   const [to, setTo] = useState("");
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const [removeError, setRemoveError] = useState<string | null>(null);
+
+  const remove = async () => {
+    setRemoving(true);
+    setRemoveError(null);
+    try {
+      await whatsapp.remove(connection.id);
+      setConfirmRemove(false);
+      onChanged();
+    } catch (err) {
+      setRemoveError(err instanceof ApiError ? err.message : "Could not remove the number. Please try again.");
+    } finally {
+      setRemoving(false);
+    }
+  };
 
   const run = async (action: () => Promise<{ ok: boolean; text: string } | null>) => {
     try {
@@ -116,7 +134,29 @@ function ConnectionCard({ connection, editable, domainKeys, onChanged }: { conne
             <button type="submit" className={btnSecondary}>Send test</button>
           </form>
           <OutreachPanel connection={connection} onChanged={onChanged} />
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
+            <p className="max-w-prose text-sm text-muted">Stop using this number here. Its chats stay in the Inbox, read-only.</p>
+            <button type="button" className={btnDanger} onClick={() => setConfirmRemove(true)}>
+              Remove number
+            </button>
+          </div>
         </>
+      )}
+      {confirmRemove && (
+        <ConfirmDialog
+          title={`Remove ${connection.display_number ?? `number ${connection.phone_number_id}`}?`}
+          message={
+            "The saved access token and app secret are deleted and messages to this number are no longer answered. " +
+            "Its chats and enquiries stay, and the chats become read-only. " +
+            "Also remove or unsubscribe this number in WhatsApp Manager (Meta), or Meta keeps sending its messages here."
+          }
+          confirmLabel="Remove number"
+          busy={removing}
+          error={removeError}
+          danger
+          onConfirm={() => void remove()}
+          onCancel={() => setConfirmRemove(false)}
+        />
       )}
       {notice && (
         <p role={notice.ok ? "status" : "alert"} className={notice.ok ? alertOk : alertError}>
@@ -209,7 +249,7 @@ export default function WhatsAppPage() {
 
   return (
     <div className="space-y-6">
-      <h1 className="text-3xl font-bold">WhatsApp</h1>
+      <p className="max-w-2xl text-sm text-muted">The WhatsApp numbers your agent answers on. Customers write first; the agent replies.</p>
       {!editable && <p className="text-sm text-muted">WhatsApp can be connected once your account is enabled. We&apos;ll enable it shortly.</p>}
       {error && (
         <p role="alert" className={alertError}>

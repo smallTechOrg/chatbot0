@@ -66,7 +66,7 @@ export default function LeadsDashboard() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-3xl font-bold">Leads</h1>
+        <h1 className="text-3xl font-bold">Overview</h1>
         <p className="text-sm text-muted">
           {counts.ALL} in total: {counts.OPEN} open, {counts.QUALIFYING} qualifying, {counts.CLOSED} closed.
         </p>

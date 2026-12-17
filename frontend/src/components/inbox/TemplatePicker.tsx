@@ -263,7 +263,7 @@ export default function TemplatePicker<R extends { message: InboxMessage }>({
               <p className={labelClass}>Preview</p>
               <p
                 data-testid="template-preview"
-                className="whitespace-pre-wrap break-words rounded-md border border-line bg-green-100 px-3 py-2 text-sm"
+                className="whitespace-pre-wrap break-words rounded-md border border-line bg-bubble-out px-3 py-2 text-sm"
               >
                 {preview}
               </p>

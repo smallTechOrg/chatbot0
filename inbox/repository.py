@@ -933,7 +933,7 @@ def organise_with(cur, tenant_id: int | None, ids: list[int], action: str, user:
 
 _CONVERSATION_SELECT = """
     SELECT c.*{extra}, t.name AS tenant_name, COALESCE(u.display_name, u.email) AS mode_changed_by_name,
-           wc.display_number, wc.verified_name
+           wc.display_number, wc.verified_name, wc.removed_at AS connection_removed_at
     FROM wa_conversations c
     LEFT JOIN tenants t ON t.id = c.tenant_id
     LEFT JOIN users u ON u.id = c.mode_changed_by
@@ -1104,8 +1104,10 @@ def filter_options(conn, tenant_id: int | None) -> dict:
             """
             SELECT wc.id, wc.phone_number_id, wc.display_number, wc.verified_name, wc.domain_key
             FROM whatsapp_connections wc
-            WHERE %(t)s::int IS NULL
-               OR (SELECT d.tenant_id FROM domains d WHERE d.key = wc.domain_key ORDER BY d.id LIMIT 1) = %(t)s::int
+            WHERE wc.removed_at IS NULL
+              AND (%(t)s::int IS NULL
+                   OR (SELECT d.tenant_id FROM domains d WHERE d.key = wc.domain_key
+                       ORDER BY d.id LIMIT 1) = %(t)s::int)
             ORDER BY wc.created_at, wc.id
             """,
             {"t": tenant_id},
@@ -1117,6 +1119,21 @@ def filter_options(conn, tenant_id: int | None) -> dict:
         )
         sites = {r["key"] for r in cur.fetchall()}
     return {"connections": connections, "domain_keys": sorted(sites | {c["domain_key"] for c in connections})}
+
+
+@with_connection(autocommit=True)
+def count_needing_a_person(conn, tenant_id: int | None) -> int:
+    """How many visible chats need a person (needs_reply, not archived or deleted); tenant None: every tenant."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT count(*) FROM wa_conversations
+            WHERE needs_reply AND archived_at IS NULL AND deleted_at IS NULL
+              AND (%(t)s::int IS NULL OR tenant_id = %(t)s::int)
+            """,
+            {"t": tenant_id},
+        )
+        return cur.fetchone()[0]
 
 
 @with_connection(autocommit=True)

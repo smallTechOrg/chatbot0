@@ -15,7 +15,7 @@ user whose tenant is not enabled: 403.
   "domain_key": "SMALLTECH", "tenant_id": 1, "tenant_name": "smallTech",
   "wa_id": "919876543210", "contact_name": "Asha", "display_name": "Asha",
   "mode": "bot", "mode_changed_at": null, "mode_changed_by_name": null,
-  "handoff_requested_at": null, "suspected_bot_at": null, "needs_reply": false, "archived_at": null,
+  "handoff_requested_at": null, "suspected_bot_at": null, "needs_reply": false, "connection_removed": false, "archived_at": null,
   "last_inbound_at": "2026-12-09T10:00:00+00:00", "window_closes_at": "2026-12-10T10:00:00+00:00",
   "last_message_at": "...", "last_message_preview": "Thanks!", "last_message_sender": "bot", "last_message_sender_name": null,
   "last_outbound_failed": false, "updated_at": "..."
@@ -55,7 +55,8 @@ Cursors are opaque strings; clients pass back exactly what they got.
 | `POST /conversations/<id>/takeover` | `{"reason": "button"\|"typing"}` | `{"conversation": Conversation, "changed": bool}` |
 | `POST /conversations/<id>/handback` | `{}` | `{"conversation": Conversation, "changed": bool, "bot_replied": bool}` (waits while the bot answers a waiting customer message) |
 | `POST /conversations/<id>/messages` | `{"text": str}` 1–4096 chars after trim | **201** `{"message": Message, "conversation": Conversation}` |
-| `GET /filters` | – | `{"connections": [{"id", "business_number", "verified_name", "domain_key"}], "domain_keys": [str]}` (only what the user may see; `domain_keys` are all the tenant's sites, so web-only sites are listed too) |
+| `GET /attention` | – | `{"count": int}`: chats with `needs_reply` that are not archived or deleted, in the user's account (admins: all) |
+| `GET /filters` | – | `{"connections": [{"id", "business_number", "verified_name", "domain_key"}], "domain_keys": [str]}` (only what the user may see, removed numbers left out; `domain_keys` are all the tenant's sites, so web-only sites are listed too) |
 
 Rules:
 
@@ -176,3 +177,10 @@ type can't be sent on WhatsApp."`. The 24-hour window rule applies (409 `window_
 - `GET /api/auth/me`: `user.display_name` added (string or null).
 - `/api/whatsapp/connections/<id>/send-template` (PR #119 test panel): the send also appears in the inbox thread
   (sender `system`); response unchanged.
+
+
+## Removing a WhatsApp number
+`DELETE /api/whatsapp/connections/<id>` (same tenant and enabled-account rules as changing a number; CSRF) deletes the
+stored token and app secret, sets `whatsapp_connections.removed_at`, and answers `{"success": true}`. The number then
+disappears from the list, its webhook (GET and POST) answers 403 and events for it are ignored; its chats stay and
+`Conversation.connection_removed` is true (sending answers 409 `no_connection`). Connecting the same number again reuses the row.

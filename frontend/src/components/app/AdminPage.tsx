@@ -62,7 +62,7 @@ function TenantCard({ tenant, others, onChanged }: { tenant: AdminTenant; others
         <h2 id={`tenant-${tenant.id}`} className="text-lg font-bold">
           {tenant.name}
         </h2>
-        <span className={`rounded-full border px-2 py-0.5 text-xs font-bold ${tenant.enabled ? "border-ok text-ok" : "border-gold text-gold-60"}`}>
+        <span className={`rounded-full border px-2 py-0.5 text-xs font-bold ${tenant.enabled ? "border-ok text-ok" : "border-gold text-gold-text"}`}>
           {tenant.enabled ? "Enabled" : "Trial"}
         </span>
         <span className="text-sm text-muted">

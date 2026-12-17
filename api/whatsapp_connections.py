@@ -1,4 +1,4 @@
-"""WhatsApp connections for signed-in users: /api/whatsapp/connections and /<id> (show, change, test, outreach)."""
+"""WhatsApp connections for signed-in users: /api/whatsapp/connections and /<id> (show, change, remove, test, send)."""
 
 from flask import Blueprint, jsonify, request
 
@@ -60,6 +60,14 @@ def get_connection(connection_id: str):
 def update_connection(connection_id: str):
     check = management.update_credentials(current_user(), connection_id, _body())
     return jsonify({"success": True, "check": check})
+
+
+@connections_bp.delete("/<connection_id>")
+@guarded
+@login_required
+def remove_connection(connection_id: str):
+    management.remove(current_user(), connection_id)
+    return jsonify({"success": True})
 
 
 @connections_bp.post("/<connection_id>/check")
