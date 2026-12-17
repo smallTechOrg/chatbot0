@@ -76,7 +76,7 @@ SET last_message_at = CASE WHEN {_NEWER} THEN l.created_at ELSE c.last_message_a
     last_inbound_at = GREATEST(c.last_inbound_at, i.at),
     needs_reply = (
         (c.mode = 'human' AND (CASE WHEN {_NEWER} THEN l.sender ELSE c.last_message_sender END) = 'customer')
-        OR c.handoff_requested_at IS NOT NULL),
+        OR c.handoff_requested_at IS NOT NULL OR c.suspected_bot_at IS NOT NULL),
     updated_at = clock_timestamp()
 FROM (SELECT DISTINCT ON (conversation_id) conversation_id, created_at, body, sender, sender_name
       FROM wa_messages

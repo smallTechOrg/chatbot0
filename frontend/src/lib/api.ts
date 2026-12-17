@@ -432,6 +432,8 @@ export interface InboxConversation {
   mode_changed_by_name: string | null;
   /** When the customer asked for a person; null when they have not. */
   handoff_requested_at: string | null;
+  /** When the system stopped the bot because the chat looks automated; null when it did not. */
+  suspected_bot_at: string | null;
   needs_reply: boolean;
   last_inbound_at: string | null;
   /** last_inbound_at + 24 h; null when the customer never wrote. */
@@ -466,7 +468,7 @@ export interface InboxMessage {
   sender_name: string | null;
   kind: string;
   body: string | null;
-  /** takeover, handback or person_requested; only on event lines. */
+  /** takeover, handback, person_requested or bot_loop; only on event lines. */
   event: string | null;
   template_name: string | null;
   status: MessageStatus | null;

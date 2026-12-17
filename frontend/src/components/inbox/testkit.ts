@@ -18,6 +18,7 @@ export const conv = (over: Partial<InboxConversation> = {}): InboxConversation =
   mode_changed_at: null,
   mode_changed_by_name: null,
   handoff_requested_at: null,
+  suspected_bot_at: null,
   needs_reply: false,
   last_inbound_at: new Date().toISOString(),
   window_closes_at: null,

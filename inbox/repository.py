@@ -72,9 +72,11 @@ class Filters:
 # -- small helpers ---------------------------------------------------------------------------------------------
 
 
-def _needs_reply(sender: str, mode: str = "mode", handoff: str = "handoff_requested_at") -> str:
+def _needs_reply(
+    sender: str, mode: str = "mode", handoff: str = "handoff_requested_at", suspected: str = "suspected_bot_at"
+) -> str:
     """The one needs_reply rule (data.md) as SQL over the NEW values (a literal or a column/expression each)."""
-    return f"(({mode} = 'human' AND {sender} = 'customer') OR {handoff} IS NOT NULL)"
+    return f"(({mode} = 'human' AND {sender} = 'customer') OR {handoff} IS NOT NULL OR {suspected} IS NOT NULL)"
 
 
 def _user_name(user: dict) -> str | None:
@@ -175,24 +177,33 @@ def _touch_participant(cur, conversation_id: int, user: dict) -> None:
     )
 
 
-def _switch_mode(cur, locked: dict, mode: str, user: dict) -> None:
-    """Change the mode of a locked conversation: version, who/when, event line, participant. The caller checked."""
-    event = "takeover" if mode == "human" else "handback"
-    name = _user_name(user) or "Someone"
-    line = f"{name} took over" if mode == "human" else f"{name} handed the chat back to the bot"
+def _switch_mode(cur, locked: dict, mode: str, user: dict | None, loop_line: str | None = None) -> None:
+    """
+    Change the mode of a locked conversation: version, who/when, event line, participant. The caller checked.
+    *user* None is the system pausing a looping chat (*loop_line* is the event line): nobody is recorded as the actor
+    and `suspected_bot_at` is set. Any person's switch clears `suspected_bot_at`.
+    """
+    if user is None:
+        event, line = "bot_loop", loop_line
+    else:
+        event = "takeover" if mode == "human" else "handback"
+        name = _user_name(user) or "Someone"
+        line = f"{name} took over" if mode == "human" else f"{name} handed the chat back to the bot"
+    suspected = "clock_timestamp()" if user is None else "NULL"
     cur.execute(
         f"""
         UPDATE wa_conversations SET
             mode = %(mode)s, mode_version = mode_version + 1, mode_changed_at = clock_timestamp(),
-            mode_changed_by = %(user)s, handoff_requested_at = NULL,
-            needs_reply = {_needs_reply("last_message_sender", mode="%(mode)s", handoff="NULL")},
+            mode_changed_by = %(user)s, handoff_requested_at = NULL, suspected_bot_at = {suspected},
+            needs_reply = {_needs_reply("last_message_sender", mode="%(mode)s", handoff="NULL", suspected=suspected)},
             live_since = COALESCE(live_since, clock_timestamp()), updated_at = clock_timestamp()
         WHERE id = %(id)s
         """,
-        {"mode": mode, "user": user["id"], "id": locked["id"]},
+        {"mode": mode, "user": user["id"] if user else None, "id": locked["id"]},
     )
     _insert_message(cur, locked["id"], "event", "system", "event", line, None, user=user, event=event)
-    _touch_participant(cur, locked["id"], user)
+    if user is not None:
+        _touch_participant(cur, locked["id"], user)
 
 
 # -- recording and the bot gate --------------------------------------------------------------------------------
@@ -305,6 +316,42 @@ def recent_context(conn, conversation_id: int, before_id: int, limit: int = 4) -
         return list(reversed(cur.fetchall()))
 
 
+@with_connection(autocommit=True)
+def recent_for_loop(conn, conversation_id: int, seconds: int, limit: int) -> list[dict]:
+    """
+    The loop check's one query: the chat's customer, bot and person messages of the last *seconds*, newest first
+    (the thread index serves it). Only messages after the last mode change count, so a hand back starts clean.
+    Redeliveries are not stored twice, so they never appear here.
+    """
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            """
+            SELECT sender, kind, body, created_at FROM wa_messages
+            WHERE conversation_id = %s AND direction IN ('in', 'out')
+              AND created_at >= clock_timestamp() - make_interval(secs => %s)
+              AND created_at > COALESCE((SELECT mode_changed_at FROM wa_conversations WHERE id = %s), '-infinity')
+            ORDER BY id DESC LIMIT %s
+            """,
+            (conversation_id, seconds, conversation_id, limit),
+        )
+        return cur.fetchall()
+
+
+@with_connection
+def pause_for_bot_loop(conn, conversation_id: int, mode_version: int, line: str) -> bool:
+    """
+    The system stops the bot in a chat that looks automated, under the row lock: human mode with nobody as the actor,
+    `suspected_bot_at` set, the event line *line*, `needs_reply` true. False when the chat is no longer in bot mode
+    under *mode_version* (a person got there first).
+    """
+    with conn.cursor(row_factory=dict_row) as cur:
+        locked = _lock(cur, conversation_id)
+        if locked["mode"] != "bot" or locked["mode_version"] != mode_version:
+            return False
+        _switch_mode(cur, locked, "human", None, line)
+        return True
+
+
 @with_connection
 def claim_bot_message(conn, conversation_id: int, mode_version: int, body: str) -> int | None:
     """
@@ -373,10 +420,10 @@ def claim_human_message(
         cur.execute(
             f"""
             UPDATE wa_conversations SET
-                handoff_requested_at = NULL,
+                handoff_requested_at = NULL, suspected_bot_at = NULL,
                 last_message_at = clock_timestamp(), last_message_preview = %(preview)s,
                 last_message_sender = 'human', last_message_sender_name = %(name)s, last_outbound_failed = FALSE,
-                needs_reply = {_needs_reply("'human'", mode="'human'", handoff="NULL")},
+                needs_reply = {_needs_reply("'human'", mode="'human'", handoff="NULL", suspected="NULL")},
                 live_since = COALESCE(live_since, clock_timestamp()), updated_at = clock_timestamp()
             WHERE id = %(id)s
             """,
@@ -554,12 +601,19 @@ def record_template(
             f"""
             UPDATE wa_conversations SET
                 handoff_requested_at = CASE WHEN %(human)s THEN NULL ELSE handoff_requested_at END,
+                suspected_bot_at = CASE WHEN %(human)s THEN NULL ELSE suspected_bot_at END,
                 last_message_at = clock_timestamp(), last_message_preview = %(preview)s,
                 last_message_sender = %(who)s, last_message_sender_name = %(name)s, last_outbound_failed = %(failed)s,
-                needs_reply = {_needs_reply("%(who)s", handoff="CASE WHEN %(human)s THEN NULL ELSE handoff_requested_at END")},
+                needs_reply = {
+                _needs_reply(
+                    "%(who)s",
+                    handoff="CASE WHEN %(human)s THEN NULL ELSE handoff_requested_at END",
+                    suspected="CASE WHEN %(human)s THEN NULL ELSE suspected_bot_at END",
+                )
+            },
                 live_since = COALESCE(live_since, clock_timestamp()), updated_at = clock_timestamp()
             WHERE id = %(id)s
-            """,  # noqa: E501
+            """,
             {
                 "human": sender is not None,
                 "preview": _preview("template", text),

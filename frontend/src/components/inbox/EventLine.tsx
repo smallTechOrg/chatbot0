@@ -11,6 +11,8 @@ export function eventText(message: InboxMessage): string {
       return `${who} handed the chat back to the bot`;
     case "person_requested":
       return "Customer asked for a person";
+    case "bot_loop":
+      return message.body?.trim() || "Bot paused: this looks like an automated chat";
     default:
       return message.body?.trim() || "Chat updated";
   }

@@ -1,5 +1,6 @@
 """
-Slack alerts for the inbox: a customer asked for a person, or wrote while a human has the chat.
+Slack alerts for the inbox: a customer asked for a person, wrote while a human has the chat, or the chat looks like
+a bot loop (that one tags @channel).
 Each alert goes to the tenant's own webhook (when set and on) and to the global SLACK_WEBHOOK_URL, with a link
 to the chat. Throttled per conversation. Never raises: a Slack problem must not fail the webhook flow.
 """
@@ -17,6 +18,7 @@ logger = logging.getLogger(__name__)
 
 PERSON_INTERVAL = 1800
 WAITING_INTERVAL = 900
+BOT_LOOP_INTERVAL = 1800
 TEXT_LIMIT = 200
 
 
@@ -34,6 +36,13 @@ def person_requested(conversation: dict[str, Any], customer_text: str) -> bool:
 def customer_waiting(conversation: dict[str, Any], customer_text: str) -> bool:
     """Alert that a customer wrote while a human has the chat. At most once per 15 minutes per conversation."""
     return _alert("waiting", f"inbox-waiting:{conversation.get('id')}", WAITING_INTERVAL, conversation, customer_text)
+
+
+def bot_loop(conversation: dict[str, Any], customer_text: str) -> bool:
+    """Alert, tagging the channel, that the bot stopped in a chat that looks automated. Once per 30 minutes per chat."""
+    return _alert(
+        "bot_loop", f"inbox-bot-loop:{conversation.get('id')}", BOT_LOOP_INTERVAL, conversation, customer_text
+    )
 
 
 def _alert(kind: str, key: str, interval: int, conversation: dict[str, Any], customer_text: str) -> bool:
@@ -77,7 +86,10 @@ def _destinations(conversation: dict[str, Any]) -> list[str]:
 
 
 def _text(kind: str, conversation: dict[str, Any], customer_text: str) -> str:
-    headline = "Customer asked for a person" if kind == "person" else "Customer is waiting for a reply"
+    headline = {
+        "person": "Customer asked for a person",
+        "bot_loop": "Possible bot: the bot stopped replying",
+    }.get(kind, "Customer is waiting for a reply")
     domain = slack._escape(str(conversation.get("domain_key") or "unknown").upper())
     name = slack._escape((conversation.get("contact_name") or "").strip() or "Unknown")
     digits = "".join(ch for ch in str(conversation.get("wa_id") or "") if ch.isdigit())
@@ -88,4 +100,5 @@ def _text(kind: str, conversation: dict[str, Any], customer_text: str) -> str:
     if url:
         text += f" - <{url}|Open the chat>"
     label = config.environment_label()
-    return f"*[{label}]* {text}" if label else text
+    text = f"*[{label}]* {text}" if label else text
+    return f"<!channel> {text}" if kind == "bot_loop" else text  # Slack's @channel

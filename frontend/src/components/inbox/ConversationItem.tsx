@@ -43,6 +43,7 @@ export default function ConversationItem({
             {conversation.needs_reply && <span className={`${chip} bg-gold text-ink`}>Needs reply</span>}
             {conversation.mode === "human" && <span className={`${chip} bg-line text-ink`}>Person replying</span>}
             {conversation.handoff_requested_at && <span className={`${chip} bg-bad text-white`}>Asked for a person</span>}
+            {conversation.suspected_bot_at && <span className={`${chip} bg-bad text-white`}>Possible bot</span>}
             {conversation.last_outbound_failed && (
               <span className="inline-flex items-center gap-1 text-xs font-semibold text-bad">
                 <span aria-hidden="true" className="grid h-4 w-4 place-items-center rounded-full bg-bad text-[10px] text-white">
