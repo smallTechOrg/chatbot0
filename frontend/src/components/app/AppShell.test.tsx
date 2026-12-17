@@ -1,5 +1,5 @@
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ replace: vi.fn() }), usePathname: () => "/dashboard/inbox/" }));
 vi.mock("@/hooks/useSession", () => ({
@@ -8,18 +8,36 @@ vi.mock("@/hooks/useSession", () => ({
     refresh: vi.fn(),
   }),
 }));
-vi.mock("@/lib/api", () => ({ auth: { logout: vi.fn() } }));
+const attention = vi.fn();
+vi.mock("@/lib/api", () => ({ auth: { logout: vi.fn() }, inbox: { attention: () => attention() } }));
 vi.mock("@/lib/leads", () => ({ trialMessage: () => null }));
 import AppShell from "./AppShell";
 
+beforeEach(() => attention.mockResolvedValue({ count: 0 }));
 afterEach(cleanup);
 
 describe("AppShell", () => {
-  it("has an Inbox nav item right after Leads, marked current on the inbox page", () => {
+  it("has the menu Overview, Inbox, Sites, Settings (no WhatsApp item) and marks the current page", () => {
     render(<AppShell>x</AppShell>);
-    const links = screen.getAllByRole("link").map((a) => a.textContent);
-    expect(links.indexOf("Inbox")).toBe(links.indexOf("Leads") + 1);
-    expect(screen.getByRole("link", { name: "Inbox" }).getAttribute("aria-current")).toBe("page");
+    const nav = within(screen.getByRole("navigation", { name: "Dashboard" }));
+    expect(nav.getAllByRole("link").map((a) => a.textContent)).toEqual(["Overview", "Inbox", "Sites", "Settings"]);
+    expect(nav.getByRole("link", { name: "Inbox" }).getAttribute("aria-current")).toBe("page");
+  });
+
+  it("shows how many chats need a person on the Inbox item, and nothing when none do", async () => {
+    attention.mockResolvedValue({ count: 3 });
+    render(<AppShell>x</AppShell>);
+    expect(await screen.findByRole("link", { name: "Inbox (3 need you)" })).toBeTruthy();
+    cleanup();
+    attention.mockResolvedValue({ count: 0 });
+    render(<AppShell>x</AppShell>);
+    await waitFor(() => expect(attention).toHaveBeenCalled());
+    expect(screen.getByRole("link", { name: "Inbox" })).toBeTruthy();
+  });
+
+  it("has a theme toggle", () => {
+    render(<AppShell>x</AppShell>);
+    expect(screen.getByRole("button", { name: /switch to light theme/i })).toBeTruthy();
   });
 
   it("fills the screen without padding for layout=app and keeps the padded column otherwise", () => {

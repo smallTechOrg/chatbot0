@@ -199,6 +199,7 @@ def conversation_json(row: dict) -> dict:
         "handoff_requested_at": _iso(row["handoff_requested_at"]),
         "suspected_bot_at": _iso(row.get("suspected_bot_at")),
         "needs_reply": row["needs_reply"],
+        "connection_removed": row.get("connection_removed_at") is not None,
         "archived_at": _iso(row.get("archived_at")),
         "last_inbound_at": _iso(inbound),
         "window_closes_at": _iso(inbound + WINDOW) if inbound and whatsapp else None,
@@ -341,6 +342,11 @@ def thread_changes(user: dict, conversation_id: int, since: str | None) -> dict:
         "messages": [message_json(r) for r in rows],
         "since": encode_since(now),
     }
+
+
+def attention_count(user: dict) -> dict:
+    """The number on the Inbox menu item: chats waiting for a person, in the user's account."""
+    return {"count": repository.count_needing_a_person(_tenant_scope(user))}
 
 
 def filters(user: dict) -> dict:

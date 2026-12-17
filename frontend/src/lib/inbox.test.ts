@@ -62,6 +62,7 @@ function conv(over: Partial<InboxConversation> = {}): InboxConversation {
     handoff_requested_at: null,
     suspected_bot_at: null,
     needs_reply: false,
+    connection_removed: false,
     archived_at: null,
     last_inbound_at: null,
     window_closes_at: null,

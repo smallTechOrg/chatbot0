@@ -339,6 +339,8 @@ export const whatsapp = {
       { method: "POST", body: input },
     ),
   outbound: (id: string) => request<{ outbound: OutboundMessage[] }>(`/api/whatsapp/connections/${id}/outbound`),
+  /** Remove a number: its token is deleted, its own messages are ignored, its chats stay (read-only). */
+  remove: (id: string) => request<{ success: boolean }>(`/api/whatsapp/connections/${id}`, { method: "DELETE" }),
 };
 
 export interface SlackStatus {
@@ -450,6 +452,8 @@ export interface InboxConversation {
   /** When the system stopped the bot because the chat looks automated; null when it did not. */
   suspected_bot_at: string | null;
   needs_reply: boolean;
+  /** The WhatsApp number of this chat was removed: the chat stays but nothing can be sent into it. */
+  connection_removed: boolean;
   /** When the chat was archived; null when it is in the list. A new customer message clears it. */
   archived_at: string | null;
   last_inbound_at: string | null;
@@ -634,6 +638,8 @@ export const inbox = {
       method: "POST",
       body: input,
     }),
+  /** How many chats wait for a person (the badge on the Inbox menu item). */
+  attention: () => request<{ count: number }>("/api/inbox/attention"),
   filters: () =>
     request<{ connections: InboxConnectionOption[]; domain_keys: string[] }>("/api/inbox/filters"),
 };

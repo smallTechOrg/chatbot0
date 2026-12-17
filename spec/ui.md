@@ -1,6 +1,6 @@
 # UI: Inbox (SMA-158; website chats SMA-174)
 
-One new signed-in page, **`/dashboard/inbox/`**, with an "Inbox" item in the dashboard nav (after "Leads").
+One new signed-in page, **`/dashboard/inbox/`**, with an "Inbox" item in the dashboard nav (after "Overview"; the menu is Overview, Inbox, Sites, Settings; the Inbox item shows a gold count of chats needing a person, from `GET /api/inbox/attention`, polled every 30 s).
 `/dashboard/inbox/?c=<conversation id>` opens that chat (Slack links use it). WhatsApp-like: a chat list and a
 thread. It must work on a phone browser (390 px wide) as well as a desktop.
 
@@ -14,24 +14,19 @@ thread. It must work on a phone browser (390 px wide) as well as a desktop.
 
 ## Chat list
 
-- Top, kept small so it fits a phone: the title with **Select** and **New chat**; tabs **All | Needs attention | Mine |
-  Archived** (Needs attention is the `needs_reply` view and shows a count of the loaded rows); a search box ("Search
-  name or number") and a **Filters** button (with the number of active filters). Filters opens a panel: channel
-  buttons **All channels | WhatsApp | Web** (one pressed at a time, sent as `channel`), the selects **WhatsApp number**
-  and **Site**, and **Date** (Any time / Today / 7 days / 30 days / Custom with From and To dates; sent as `from` /
-  `to`; days are local, 7 days is today and the six before). Admins see the tenant name on each row.
-- **Select** turns on choosing: each row gets a checkbox (a tap on the row chooses it instead of opening it) and a
-  toolbar appears: "N selected", "Select all", **Archive** (**Restore** in the Archived view), **Delete**, Cancel.
-  Every action asks first in a dialog that names the count; Delete says it hides the chats for everyone. After it
-  the rows leave the list and a short note says what happened.
+- The Inbox is only for chatting (PR A of the Overview redesign). Top, kept small so it fits a phone: the title with
+  **New chat**; tabs **All | Needs you | Mine** (Needs you is the `needs_reply` view and shows a gold count of the loaded
+  rows); a search box ("Search name or number"); channel chips **All | WhatsApp | Web** (sent as `channel`). No select
+  mode, bulk toolbar, archive/restore/delete actions or Filters panel: organising chats (state, archive, delete, filters)
+  happens on the Overview page. Archived and deleted chats stay out of the list (the API keeps `view=archived`, the
+  archive/delete/bulk endpoints and the number/site/date filters for the Overview). Admins see the tenant name on each row.
 - Web rows carry a dark **Web** chip and the site (`domain_key`) before the other chips; the title is the contact name,
   else "Web visitor" and the last 4 characters of the session.
 - Row: initials avatar; `display_name`; the time of the last message (today: `10:42`; this week: weekday; older:
-  `9 Dec`); the preview prefixed `<last_message_sender_name>:` (a person), `Bot:` (the bot), nothing (the customer); chips: **Needs
-  attention** (gold), **Person replying** (mode human), **Asked for a person** (red, `handoff_requested_at`), **Possible bot** (red, `suspected_bot_at`), and a red
+  `9 Dec`); the preview prefixed `<last_message_sender_name>:` (a person), `Bot:` (the bot), nothing (the customer); chips: **Needs you** (gold), **Person replying** (mode human), **Asked for a person** (red, `handoff_requested_at`), **Possible bot** (red, `suspected_bot_at`), and a red
   "!" with "Not delivered" when `last_outbound_failed`.
 - Infinite scroll: "Load more" at the bottom while `next_cursor` is set.
-- Empty states: "No chats yet." / "No chats need attention." / "No archived chats." / "You haven't worked on any chat yet." / "No chats match."
+- Empty states: "No chats yet." / "Nobody is waiting for you. New requests show up here." / "You haven't worked on any chat yet." / "No chats match."
 - **New chat** button at the top. Phase 1: shown disabled, labelled "Start a chat with a template — coming next".
   Phase 2: opens the New chat dialog.
 
@@ -121,3 +116,14 @@ arrived customer message in another chat moves that row to the top.
 | New chat button | disabled, labelled | real | |
 | Window-closed template picker | disabled, labelled | real | |
 | Attach button, media view | disabled / "[Photo]" chips, labelled | | real |
+
+
+## Theme, Settings and removing a WhatsApp number (Overview redesign, PR A)
+
+- Dark is the default theme; light is chosen with the toggle (app header, site footer) and kept in localStorage
+  (`chatbot0-theme`). `data-theme` on `<html>` is set before paint; tokens live in `src/styles/site.css`. The embeddable
+  chat widget is not themed (it follows the customer's site).
+- `/dashboard/settings/` has tabs **Slack | WhatsApp** (`?tab=whatsapp`); `/dashboard/whatsapp/` redirects there.
+- Each WhatsApp number has **Remove number** (red) with a confirm that says the access token is deleted, chats stay
+  read-only, and to also remove/unsubscribe the number in WhatsApp Manager. A chat of a removed number shows "This number
+  was removed" and has no composer (`connection_removed` on Conversation).

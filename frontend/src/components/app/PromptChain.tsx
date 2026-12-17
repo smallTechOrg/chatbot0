@@ -6,7 +6,7 @@ import { alertError } from "./classes";
 
 const BADGE: Record<string, string> = {
   own: "border-ok text-ok",
-  inherited: "border-gold text-gold-60",
+  inherited: "border-gold text-gold-text",
   default: "border-line text-muted",
   missing: "border-bad text-bad",
 };

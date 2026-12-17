@@ -180,7 +180,7 @@ export default function SitesPage() {
 
   return (
     <div className="space-y-6">
-      <h1 className="text-3xl font-bold">Websites</h1>
+      <h1 className="text-3xl font-bold">Sites</h1>
       {error && (
         <p role="alert" className={alertError}>
           {error}

@@ -188,7 +188,7 @@ def test_old_admin_urls_lead_to_the_login_page(client):
     "path,title",
     [
         ("/login/", "Sign in, chatbot0"),
-        ("/dashboard/", "Leads, chatbot0"),
+        ("/dashboard/", "Overview, chatbot0"),
         ("/dashboard/settings/", "Settings, chatbot0"),
     ],
 )

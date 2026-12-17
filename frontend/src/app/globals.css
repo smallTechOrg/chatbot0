@@ -3,15 +3,28 @@
 
 :root { --font-montserrat: "Montserrat Variable"; }
 
-/* Tokens for the signed-in app (Tailwind utilities: bg-readme, text-ink, border-line ...). Same palette as site.css. */
+/* Tokens for the signed-in app (Tailwind utilities: bg-readme, text-ink, border-line ...). The values live in
+   site.css (:root = dark, the default; :root[data-theme="light"] = light) so the site and the app share one palette. */
 @theme inline {
-  --color-ink: #1c1b18;
-  --color-readme: #f5f1ee;
-  --color-surface: #fbfbf9;
-  --color-muted: #4f4d4a;
-  --color-line: #c4c3c0;
-  --color-gold: #d68a2e;
-  --color-gold-60: #b2823b;
-  --color-ok: #4f6b38;
-  --color-bad: #b03a2e;
+  --color-ink: var(--ink);
+  --color-readme: var(--readme);
+  --color-surface: var(--surface);
+  --color-raised: var(--raised);
+  --color-muted: var(--muted);
+  --color-faint: var(--faint);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-outline: var(--outline);
+  --color-gold: var(--gold);
+  --color-gold-60: var(--gold-60);
+  --color-gold-text: var(--gold-text);
+  --color-on-gold: var(--on-gold);
+  --color-ok: var(--ok);
+  --color-bad: var(--bad);
+  --color-on-bad: var(--on-bad);
+  --color-info: var(--info);
+  --color-scrim: var(--scrim);
+  --color-bubble-in: var(--bubble-in);
+  --color-bubble-out: var(--bubble-out);
+  --color-bubble-bot: var(--bubble-bot);
 }

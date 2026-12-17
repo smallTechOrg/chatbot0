@@ -28,7 +28,7 @@ export default function ModeBar({
     >
       <span className="flex flex-wrap items-center gap-2 font-medium">
         {suspected && (
-          <span className="rounded-full bg-bad px-2 py-0.5 text-[11px] font-semibold text-white">
+          <span className="rounded-full bg-bad px-2 py-0.5 text-[11px] font-semibold text-on-bad">
             Possible bot
           </span>
         )}

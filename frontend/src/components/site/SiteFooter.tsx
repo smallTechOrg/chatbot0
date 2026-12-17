@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { GITHUB_URL, LINKEDIN_URL, ZER0_URL, mailto } from "@/content/site";
+import ThemeToggle from "./ThemeToggle";
 import Wordmark from "./Wordmark";
 
 export default function SiteFooter() {
@@ -29,6 +30,7 @@ export default function SiteFooter() {
               linkedin
             </a>
           </nav>
+          <ThemeToggle />
           <span className="pub-footer__legal">&copy; 2026 madhyamakist pvt ltd</span>
         </div>
       </div>

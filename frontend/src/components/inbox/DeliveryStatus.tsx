@@ -4,9 +4,9 @@ import { statusLabel, type StatusTone } from "@/lib/inbox";
 
 const TONE: Record<StatusTone, string> = {
   muted: "text-muted",
-  warn: "text-gold-60",
+  warn: "text-gold-text",
   ok: "text-ok",
-  read: "text-blue-600",
+  read: "text-info",
   error: "text-bad font-semibold",
 };
 
@@ -16,7 +16,7 @@ export default function DeliveryStatus({ message, now }: { message: InboxMessage
   return (
     <p className={`mt-0.5 text-[11px] ${TONE[label.tone]}`}>
       {label.tone === "error" && (
-        <span aria-hidden="true" className="mr-1 inline-grid h-3.5 w-3.5 place-items-center rounded-full bg-bad text-[9px] text-white">
+        <span aria-hidden="true" className="mr-1 inline-grid h-3.5 w-3.5 place-items-center rounded-full bg-bad text-[9px] text-on-bad">
           !
         </span>
       )}

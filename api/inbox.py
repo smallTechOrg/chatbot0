@@ -29,6 +29,14 @@ def list_conversations():
     return jsonify(service.list_conversations(current_user(), request.args))
 
 
+@inbox_bp.get("/attention")
+@_one_connection()
+@guarded
+@login_required
+def attention():
+    return jsonify(service.attention_count(current_user()))
+
+
 @inbox_bp.get("/conversations/changes")
 @_one_connection()
 @guarded

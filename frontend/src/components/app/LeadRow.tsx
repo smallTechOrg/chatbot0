@@ -8,10 +8,10 @@ import { alertError, btnSecondary, input } from "./classes";
 
 const STATUSES: LeadStatus[] = ["OPEN", "QUALIFYING", "CLOSED"];
 
-const BADGE_STYLE = { bad: "bg-bad text-white", gold: "bg-gold text-ink", line: "bg-line text-ink" } as const;
+const BADGE_STYLE = { bad: "bg-bad text-on-bad", gold: "bg-gold text-on-gold", line: "bg-line text-ink" } as const;
 
 const STATUS_STYLE: Record<LeadStatus, string> = {
-  OPEN: "border-gold text-gold-60",
+  OPEN: "border-gold text-gold-text",
   QUALIFYING: "border-ink text-ink",
   CLOSED: "border-ok text-ok",
 };

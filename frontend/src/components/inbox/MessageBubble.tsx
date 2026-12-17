@@ -41,11 +41,11 @@ export default function MessageBubble({
     else if (message.template_name) label = `Template: ${message.template_name}`;
     else label = message.sender_user_id === currentUserId ? "You" : message.sender_name?.trim() || "Staff";
   }
-  const tone = !mine ? "bg-white" : message.sender === "bot" ? "bg-line/60" : "bg-green-100";
+  const tone = !mine ? "bg-bubble-in" : message.sender === "bot" ? "bg-bubble-bot" : "bg-bubble-out";
   return (
     <div className={`my-1 flex ${mine ? "justify-end" : "justify-start"}`} data-sender={message.sender}>
       <div className="max-w-[80%]">
-        <div className={`rounded-2xl px-3 py-2 text-sm shadow-sm ${tone}`}>
+        <div className={`rounded-2xl border border-line px-3 py-2 text-sm shadow-sm ${tone}`}>
           {label && <p className="mb-0.5 text-[11px] font-semibold text-muted">{label}</p>}
           {message.media ? (
             <div className="mb-1">

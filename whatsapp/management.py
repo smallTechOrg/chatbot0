@@ -155,6 +155,15 @@ def update_credentials(user: dict[str, Any], connection_id: str, data: dict[str,
     return _check(connection_id, full["phone_number_id"], full["access_token"])
 
 
+def remove(user: dict[str, Any], connection_id: str) -> None:
+    """Remove a number from this account: credentials deleted, webhooks ignored, its chats kept (read-only)."""
+    _require_active(user)
+    get_connection(user, connection_id)
+    repository.remove_connection(connection_id)
+    outreach.clear_cache()
+    logger.info(f"[WHATSAPP] connection {connection_id} removed by user {user['id']}")
+
+
 def check(user: dict[str, Any], connection_id: str) -> dict[str, Any]:
     _require_active(user)
     get_connection(user, connection_id)
