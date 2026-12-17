@@ -180,6 +180,7 @@ def conversation_json(row: dict) -> dict:
         "mode_changed_at": _iso(row["mode_changed_at"]),
         "mode_changed_by_name": row.get("mode_changed_by_name"),
         "handoff_requested_at": _iso(row["handoff_requested_at"]),
+        "suspected_bot_at": _iso(row.get("suspected_bot_at")),
         "needs_reply": row["needs_reply"],
         "last_inbound_at": _iso(inbound),
         "window_closes_at": _iso(inbound + WINDOW) if inbound else None,

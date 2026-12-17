@@ -53,7 +53,10 @@ Unchanged first: signature check, `mark_inbound`, `claim_message` (redelivery dr
    (see Backfill, step 5).
 2. `get_session_history(session_id).add_user_message(text)` (both modes: the bot needs it after a hand back).
 3. **Human mode:** `alerts.customer_waiting(conversation, text)`; stop. No LLM call, no send.
-4. **Bot mode:** `tenancy.block_reply(domain, session_id)` exactly as today; when blocked, the fixed reply goes
+4. **Bot mode, loop check first:** one query on the chat's recent `wa_messages` (`inbox_repo.recent_for_loop`),
+   judged by `inbox.bot_loop.check` (no LLM). On a loop: the fixed closing line goes through the gate (step 6),
+   `inbox_repo.pause_for_bot_loop` switches to human mode with the system as actor, `alerts.bot_loop` posts once;
+   stop (capabilities/bot-loop.md). Otherwise continue: `tenancy.block_reply(domain, session_id)` exactly as today; when blocked, the fixed reply goes
    through the gate (step 6) and nothing else happens. Otherwise `ensure_chat_info(...)` as today, then in parallel
    (`ThreadPoolExecutor(max_workers=2)`): `chat.engine.draft_reply(session_id, "sales", domain, text)` and
    `inbox.handoff.detect(text, context)` where `context` = the 4 messages before this one from `wa_messages`
@@ -160,7 +163,8 @@ Posted inline (never raises, 10 s timeout as `CHATBOT0_SLACK_TIMEOUT`) to the te
 
 `*[Staging]* *Customer asked for a person* - SMALLTECH (WhatsApp, Asha, ...7890): "can I talk to someone?" - <URL|Open the chat>`
 
-URL = `mcp_server.links.base_url() + "/dashboard/inbox/?c=<id>"`; without a base URL the link is left out. Number:
+URL = `mcp_server.links.base_url() + "/dashboard/inbox/?c=<id>"`; without a base URL the link is left out. The bot-loop alert
+starts with `<!channel>` (Slack's @channel) and reads "Possible bot: the bot stopped replying". Number:
 last 4 digits only; customer text clipped to 200 characters and Slack-escaped.
 
 ## Interfaces (the contract parallel slices build against)
@@ -210,6 +214,7 @@ def detect(text: str, context: list[dict]) -> Verdict      # never raises; error
 # inbox/alerts.py  (never raise; return whether anything was posted)
 def conversation_url(conversation_id: int) -> str | None
 def person_requested(conversation: dict, customer_text: str) -> bool   # throttle inbox-person:<id>, 1800 s
+def bot_loop(conversation: dict, customer_text: str) -> bool           # throttle inbox-bot-loop:<id>, 1800 s; text starts "<!channel> "
 def customer_waiting(conversation: dict, customer_text: str) -> bool   # throttle inbox-waiting:<id>, 900 s
 
 # chat/engine.py

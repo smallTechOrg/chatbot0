@@ -23,7 +23,7 @@ from chat.history import get_session_history
 from chat.outage import BUSY_REPLY, LLMUnavailable
 from core import config, db_pool
 from core.config import agent_type
-from inbox import alerts, handoff
+from inbox import alerts, bot_loop, handoff
 from inbox import repository as inbox_repo
 from summary.slack import notify_whatsapp_problem
 from tenancy import service as tenancy
@@ -261,6 +261,8 @@ def handle_media(conn: dict, wa_id: str, wamid: str, kind: str, media: dict | No
     if inbound.mode == "human":
         alerts.customer_waiting(_conversation(inbound, wa_id, None), f"[{kind}]")
         return
+    if _stopped_for_bot_loop(conn, inbound, wa_id, None, f"[{kind}]"):
+        return
     _send_through_gate(conn, inbound, wa_id, [TEXT_ONLY_REPLY])
 
 
@@ -328,6 +330,8 @@ def handle_text(conn: dict, wa_id: str, name: str | None, text: str, wamid: str)
     if inbound.mode == "human":
         alerts.customer_waiting(conversation, text)
         return  # a person has the chat: no LLM call, no classifier, no send
+    if _stopped_for_bot_loop(conn, inbound, wa_id, name, text):
+        return  # a bot loop: no LLM call is spent on it
     save = False  # whether the bodies are bot words worth keeping in the bot's memory
     try:
         blocked = tenancy.block_reply(domain, session_id)
@@ -342,6 +346,33 @@ def handle_text(conn: dict, wa_id: str, name: str | None, text: str, wamid: str)
     if not bodies:
         bodies = [FALLBACK_REPLY]
     _send_through_gate(conn, inbound, wa_id, bodies, save_to_history=save)
+
+
+def _stopped_for_bot_loop(conn: dict, inbound: inbox_repo.Inbound, wa_id: str, name: str | None, text: str) -> bool:
+    """
+    The loop check (bot mode only, before any drafting). On a loop: send the fixed closing line through the bot gate,
+    pause the chat with the system as actor, and alert Slack once. True when the message must not be answered. A
+    failure of the check itself never blocks the reply.
+    """
+    started = time.monotonic()
+    try:
+        rows = inbox_repo.recent_for_loop(inbound.conversation_id, bot_loop.LOOKBACK_SECONDS, bot_loop.ROW_LIMIT)
+        signal = bot_loop.check(rows)
+    except Exception:
+        logger.exception("[INBOX] the bot-loop check failed")
+        return False
+    if signal is None:
+        return False
+    _send_through_gate(conn, inbound, wa_id, [bot_loop.BOT_LOOP_REPLY], save_to_history=True)
+    try:
+        paused = inbox_repo.pause_for_bot_loop(inbound.conversation_id, inbound.mode_version, bot_loop.EVENT_LINE)
+    except Exception:
+        logger.exception("[INBOX] could not pause a chat that looks like a bot loop")
+        return True
+    _log_inbox("bot_loop", inbound, f"{signal}_{'paused' if paused else 'not_paused'}", started)
+    if paused:
+        alerts.bot_loop(_conversation(inbound, wa_id, name), text)
+    return True
 
 
 def reply_after_handback(conn: dict, conversation: dict, waiting: dict) -> bool:

@@ -15,7 +15,7 @@ user whose tenant is not enabled: 403.
   "domain_key": "SMALLTECH", "tenant_id": 1, "tenant_name": "smallTech",
   "wa_id": "919876543210", "contact_name": "Asha", "display_name": "Asha",
   "mode": "bot", "mode_changed_at": null, "mode_changed_by_name": null,
-  "handoff_requested_at": null, "needs_reply": false,
+  "handoff_requested_at": null, "suspected_bot_at": null, "needs_reply": false,
   "last_inbound_at": "2026-12-09T10:00:00+00:00", "window_closes_at": "2026-12-10T10:00:00+00:00",
   "last_message_at": "...", "last_message_preview": "Thanks!", "last_message_sender": "bot", "last_message_sender_name": null,
   "last_outbound_failed": false, "updated_at": "..."

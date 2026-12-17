@@ -25,8 +25,9 @@ the same `CREATE ... IF NOT EXISTS` / `ADD COLUMN IF NOT EXISTS` style as `core/
 | mode | TEXT NOT NULL DEFAULT 'bot' | CHECK `mode IN ('bot','human')`. |
 | mode_version | INT NOT NULL DEFAULT 0 | +1 on every mode change. The bot's send guard compares it (architecture.md, "Bot gate"). |
 | mode_changed_at | TIMESTAMPTZ NULL | |
-| mode_changed_by | INT NULL | `users.id` of who took over or handed back. |
+| mode_changed_by | INT NULL | `users.id` of who took over or handed back; NULL when the system paused the bot (bot loop). |
 | handoff_requested_at | TIMESTAMPTZ NULL | Set when the customer asked for a person; cleared by a takeover, a hand back or any human send. |
+| suspected_bot_at | TIMESTAMPTZ NULL | Set when the system paused the bot because the chat looks automated (capabilities/bot-loop.md); cleared by a takeover, a hand back or any human send. Added with `ADD COLUMN IF NOT EXISTS`. |
 | needs_reply | BOOLEAN NOT NULL DEFAULT FALSE | Maintained by every write, rule below. |
 | last_inbound_at | TIMESTAMPTZ NULL | The customer's latest message: the 24-hour window closes at `last_inbound_at + 24h`. |
 | last_message_at | TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() | Latest customer, bot or human message (events do not count). List order. |
@@ -59,6 +60,7 @@ the new values):
 
 ```
 needs_reply = (mode = 'human' AND last_message_sender = 'customer') OR handoff_requested_at IS NOT NULL
+              OR suspected_bot_at IS NOT NULL
 ```
 
 **Tenant sync.** `tenant_id` is denormalized for indexed, tenant-scoped lists. Two writes keep it right:
@@ -79,7 +81,7 @@ WHERE connection_id = %s`. Both in the same transaction as their existing statem
 | sender_name | TEXT NULL | Snapshot at write time: `users.display_name`, else `users.email`. |
 | kind | TEXT NOT NULL | `text`, `template`, `image`, `document`, `audio`, `video`, `sticker`, `location`, `contacts`, `unsupported`, `event`. |
 | body | TEXT NULL | Text, rendered template text, media caption, or the event line ("Asha took over"). |
-| event | TEXT NULL | `takeover`, `handback`, `person_requested`, `chat_started` (phase 2: "<name> started this chat") (only on `direction = 'event'`). |
+| event | TEXT NULL | `takeover`, `handback`, `person_requested`, `bot_loop` (the system paused the bot: no `sender_user_id`), `chat_started` (phase 2: "<name> started this chat") (only on `direction = 'event'`). |
 | template_name | TEXT NULL | Phase 2. |
 | template_language | TEXT NULL | Phase 2. |
 | wa_message_id | TEXT NULL | Meta's `wamid`. |

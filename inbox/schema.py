@@ -116,6 +116,9 @@ ALTER TABLE wa_messages ADD COLUMN IF NOT EXISTS media_size BIGINT;
 ALTER TABLE wa_messages ADD COLUMN IF NOT EXISTS media_object TEXT;
 ALTER TABLE wa_messages ADD COLUMN IF NOT EXISTS media_status TEXT;
 
+-- Bot-loop protection: when the system paused the bot because the chat looks automated.
+ALTER TABLE wa_conversations ADD COLUMN IF NOT EXISTS suspected_bot_at TIMESTAMPTZ;
+
 -- The Zer0 `name` claim, shown as the sender of human messages.
 ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name TEXT;
 """

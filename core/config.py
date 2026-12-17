@@ -111,6 +111,19 @@ LLM_TIMEOUT_SECONDS = float(os.getenv("CHATBOT0_LLM_TIMEOUT_SECONDS", "60"))
 HANDOFF_MODEL = os.getenv("CHATBOT0_HANDOFF_MODEL", "").strip() or LLM_MODEL
 HANDOFF_TIMEOUT_SECONDS = float(os.getenv("CHATBOT0_HANDOFF_TIMEOUT_SECONDS", "15"))
 
+# Bot-loop protection (inbox/bot_loop.py): a chat that looks like two bots talking is paused. Plain counts and
+# seconds, checked on the recent messages of one chat. BOT_LOOP_ENABLED=false turns the check off.
+BOT_LOOP_ENABLED = os.getenv("CHATBOT0_BOT_LOOP_ENABLED", "true").lower() == "true"
+# The same customer text this many times within this many minutes.
+BOT_LOOP_REPEAT_COUNT = int(os.getenv("CHATBOT0_BOT_LOOP_REPEAT_COUNT", "3"))
+BOT_LOOP_REPEAT_MINUTES = int(os.getenv("CHATBOT0_BOT_LOOP_REPEAT_MINUTES", "10"))
+# More than this many customer messages within this many seconds.
+BOT_LOOP_BURST_COUNT = int(os.getenv("CHATBOT0_BOT_LOOP_BURST_COUNT", "10"))
+BOT_LOOP_BURST_SECONDS = int(os.getenv("CHATBOT0_BOT_LOOP_BURST_SECONDS", "120"))
+# This many bot replies in a row, each answered by the customer within this many seconds.
+BOT_LOOP_FAST_REPLIES = int(os.getenv("CHATBOT0_BOT_LOOP_FAST_REPLIES", "4"))
+BOT_LOOP_FAST_SECONDS = int(os.getenv("CHATBOT0_BOT_LOOP_FAST_SECONDS", "3"))
+
 # ---------------------------------------------------------------------------
 # Chat
 # ---------------------------------------------------------------------------

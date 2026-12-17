@@ -19,7 +19,7 @@ thread. It must work on a phone browser (390 px wide) as well as a desktop.
   Admins see the tenant name on each row.
 - Row: initials avatar; `display_name`; the time of the last message (today: `10:42`; this week: weekday; older:
   `9 Dec`); the preview prefixed `<last_message_sender_name>:` (a person), `Bot:` (the bot), nothing (the customer); chips: **Needs
-  reply** (gold), **Person replying** (mode human), **Asked for a person** (red, `handoff_requested_at`), and a red
+  reply** (gold), **Person replying** (mode human), **Asked for a person** (red, `handoff_requested_at`), **Possible bot** (red, `suspected_bot_at`), and a red
   "!" with "Not delivered" when `last_outbound_failed`.
 - Infinite scroll: "Load more" at the bottom while `next_cursor` is set.
 - Empty states: "No chats yet." / "No chats need a reply." / "You haven't worked on any chat yet." / "No chats match."
@@ -31,7 +31,9 @@ thread. It must work on a phone browser (390 px wide) as well as a desktop.
 - **Header:** back arrow (phone), `display_name`, `+wa_id`, site and business number in small text; the **mode bar**:
   - bot mode: "The bot is replying" + button **Take over**;
   - human mode: "A person is replying — taken over by <name>, <time>" + button **Hand back to bot** (reads
-    "Handing back…" while the request runs: the bot may be answering a message that was waiting).
+    "Handing back…" while the request runs: the bot may be answering a message that was waiting);
+  - paused by the system (`suspected_bot_at`): a red **Possible bot** chip and "The bot stopped replying - this
+    looks like an automated chat, <time>" + **Hand back to bot**.
   - **Window timer** on the right: "Reply window: 3 h 12 min left" (under 1 h: amber, minutes), "Reply window closed
     2 h ago" (grey), "No message from the customer yet" when `last_inbound_at` is null. Updates every 30 s.
 - **Messages**, oldest at the top, "Load earlier messages" at the top while `has_more`. Day separators ("Today",
@@ -41,7 +43,7 @@ thread. It must work on a phone browser (390 px wide) as well as a desktop.
   - Human: right, light green bubble, small label with the sender's name ("You" for the current user).
   - Template (phase 2): like a human bubble with a "Template: <name>" label.
   - Event lines: centered small grey text with the time: "Asha took over · 10:42", "Asha handed the chat back to the
-    bot · 11:05", "Customer asked for a person · 10:40".
+    bot · 11:05", "Customer asked for a person · 10:40", "Bot paused: this looks like an automated chat · 10:41".
   - **Delivery status** under every bot/human bubble, text not only icons: `pending` "Sending…" (after 2 minutes:
     "Not confirmed — may not have been sent"), `accepted` "Accepted by WhatsApp, not delivered yet", `sent` "Sent",
     `delivered` "Delivered", `read` "Read" (blue), `failed` red "Not delivered: <error> (code <n>)" plus the hint
