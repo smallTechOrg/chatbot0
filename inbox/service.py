@@ -56,6 +56,12 @@ def _no_chat() -> InboxError:
     return InboxError("No such chat.", 404)
 
 
+def _require_whatsapp(conversation: dict) -> None:
+    """Taking over and sending only exist for WhatsApp chats; website chats are read-only for now (409)."""
+    if conversation["channel"] != "whatsapp":
+        raise InboxError("Replying to website chats is coming soon.", 409, "web_read_only")
+
+
 # -- cursors ---------------------------------------------------------------------------------------------------
 
 
@@ -163,19 +169,30 @@ def _iso(moment: datetime | None) -> str | None:
     return moment.isoformat() if moment else None
 
 
+def _display_name(row: dict) -> str:
+    """The contact's name; else the number (WhatsApp) or "Web visitor" with the tail of the chat session (web)."""
+    if row["contact_name"]:
+        return row["contact_name"]
+    if row["channel"] == "web":
+        return f"Web visitor {row['session_id'][-4:]}"
+    return f"+{row['wa_id']}"
+
+
 def conversation_json(row: dict) -> dict:
     inbound = row.get("last_inbound_at")
+    whatsapp = row["channel"] == "whatsapp"  # only WhatsApp has the 24-hour window and the number fields
     return {
         "id": row["id"],
+        "channel": row["channel"],
         "session_id": row["session_id"],
         "connection_id": row["connection_id"],
-        "business_number": row.get("display_number") or row["phone_number_id"],
+        "business_number": (row.get("display_number") or row["phone_number_id"]) if whatsapp else None,
         "domain_key": row["domain_key"],
         "tenant_id": row["tenant_id"],
         "tenant_name": row.get("tenant_name"),
         "wa_id": row["wa_id"],
         "contact_name": row["contact_name"],
-        "display_name": row["contact_name"] or f"+{row['wa_id']}",
+        "display_name": _display_name(row),
         "mode": row["mode"],
         "mode_changed_at": _iso(row["mode_changed_at"]),
         "mode_changed_by_name": row.get("mode_changed_by_name"),
@@ -183,7 +200,7 @@ def conversation_json(row: dict) -> dict:
         "suspected_bot_at": _iso(row.get("suspected_bot_at")),
         "needs_reply": row["needs_reply"],
         "last_inbound_at": _iso(inbound),
-        "window_closes_at": _iso(inbound + WINDOW) if inbound else None,
+        "window_closes_at": _iso(inbound + WINDOW) if inbound and whatsapp else None,
         "last_message_at": _iso(row["last_message_at"]),
         "last_message_preview": row["last_message_preview"],
         "last_message_sender": row["last_message_sender"],
@@ -245,8 +262,12 @@ def _filters(user: dict, params: Mapping[str, str]) -> repository.Filters:
     view = (params.get("view") or "all").strip()
     if view not in ("all", "needs_reply", "mine"):
         raise InboxError("Unknown view.", 400)
+    channel = (params.get("channel") or "").strip()
+    if channel not in ("", "whatsapp", "web"):
+        raise InboxError("Unknown channel.", 400)
     return repository.Filters(
         view=view,
+        channel=channel or None,
         user_id=user["id"],
         q=(params.get("q") or "").strip()[:100],
         connection_id=(params.get("connection_id") or "").strip() or None,
@@ -350,6 +371,7 @@ def _set_mode(user: dict, conversation_id: int, mode: str, reason: str, action: 
     started = time.monotonic()
     _require_active(user)
     conversation = _visible(user, conversation_id)
+    _require_whatsapp(conversation)
     try:
         changed = repository.set_mode(conversation_id, mode, user, reason)
     except repository.ConversationNotFound as exc:
@@ -444,6 +466,7 @@ def send_text(user: dict, conversation_id: int, text: str) -> dict:
     started = time.monotonic()
     _require_active(user)
     conversation = _visible(user, conversation_id)
+    _require_whatsapp(conversation)
     body = _clean_text(text)
     if not _window_open(conversation):
         _log_write("send", conversation, user, "window_closed", started)
@@ -551,6 +574,7 @@ def send_template(user: dict, conversation_id: int, data: Mapping[str, Any]) -> 
     started = time.monotonic()
     _require_active(user)
     conversation = _visible(user, conversation_id)
+    _require_whatsapp(conversation)
     connection = _credentials(conversation)
     return _send_template_into(user, conversation, connection, data, started, "send_template")
 
@@ -618,6 +642,7 @@ def send_media(user: dict, conversation_id: int, filename: str | None, stream, c
     started = time.monotonic()
     _require_active(user)
     conversation = _visible(user, conversation_id)
+    _require_whatsapp(conversation)
     try:
         upload = media_rules.check_upload(filename, stream)
         text = media_rules.clean_caption(caption)

@@ -1,7 +1,7 @@
 "use client";
-// The top of the chat list: tabs, search, the WhatsApp number and Site selects, and the New chat button.
+// The top of the chat list: tabs, channel buttons, search, the WhatsApp number and Site selects, and the New chat button.
 import { useEffect, useRef, useState } from "react";
-import type { InboxConnectionOption, InboxView } from "@/lib/api";
+import type { InboxChannel, InboxConnectionOption, InboxView } from "@/lib/api";
 import { input } from "@/components/app/classes";
 
 export const SEARCH_DEBOUNCE_MS = 300;
@@ -10,6 +10,12 @@ const TABS: { view: InboxView; label: string }[] = [
   { view: "all", label: "All" },
   { view: "needs_reply", label: "Needs reply" },
   { view: "mine", label: "Mine" },
+];
+
+const CHANNELS: { channel: InboxChannel | ""; label: string }[] = [
+  { channel: "", label: "All channels" },
+  { channel: "whatsapp", label: "WhatsApp" },
+  { channel: "web", label: "Web" },
 ];
 
 export default function FiltersBar({
@@ -21,8 +27,10 @@ export default function FiltersBar({
   domainKeys,
   connectionId,
   domain,
+  channel,
   onConnection,
   onDomain,
+  onChannel,
   onNewChat,
 }: {
   view: InboxView;
@@ -33,8 +41,10 @@ export default function FiltersBar({
   domainKeys: string[];
   connectionId: string;
   domain: string;
+  channel: InboxChannel | "";
   onConnection: (id: string) => void;
   onDomain: (key: string) => void;
+  onChannel: (channel: InboxChannel | "") => void;
   onNewChat: () => void;
 }) {
   const [text, setText] = useState("");
@@ -71,6 +81,19 @@ export default function FiltersBar({
           >
             {tab.label}
             {tab.view === "needs_reply" && ` (${needsReplyCount})`}
+          </button>
+        ))}
+      </div>
+      <div role="group" aria-label="Channel" className="flex gap-1 text-xs font-semibold">
+        {CHANNELS.map((c) => (
+          <button
+            key={c.channel}
+            type="button"
+            aria-pressed={channel === c.channel}
+            onClick={() => onChannel(c.channel)}
+            className={`rounded-full border px-3 py-1 ${channel === c.channel ? "border-ink bg-ink text-readme" : "border-line text-muted hover:bg-surface"}`}
+          >
+            {c.label}
           </button>
         ))}
       </div>

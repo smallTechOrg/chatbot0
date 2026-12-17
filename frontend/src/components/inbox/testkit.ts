@@ -5,6 +5,7 @@ export const user: User = { id: 7, email: "me@example.com", display_name: "Mina"
 
 export const conv = (over: Partial<InboxConversation> = {}): InboxConversation => ({
   id: 1,
+  channel: "whatsapp",
   session_id: "s1",
   connection_id: "c1",
   business_number: "15550001111",

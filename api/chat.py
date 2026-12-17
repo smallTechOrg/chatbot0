@@ -1,6 +1,7 @@
 """Chat endpoints: POST /chat, GET /history, and the leads endpoints the dashboard uses (/chat-info)."""
 
 import logging
+import time
 from http import HTTPStatus
 
 from flask import Blueprint, jsonify, request
@@ -11,6 +12,7 @@ from api.validators import chat_api_validate, validate_contact_data, validate_hi
 from chat.engine import get_bot_response
 from chat.history import get_history
 from chat.outage import BUSY_REPLY, LLMUnavailable
+from inbox import web as inbox_web
 from leads.repository import get_all_chat_info, update_chat_info, update_contact_info
 from tenancy import service as tenancy
 
@@ -36,9 +38,11 @@ def chat_api():
         request_type = chat_validation_response.data["request_type"]
         domain = chat_validation_response.data["domain"]
 
+        started = time.monotonic()
         blocked = tenancy.block_reply(domain, session_id)
         if blocked is not None:
             # The trial or the plan's monthly cap is used up: a normal reply, and no LLM call.
+            inbox_web.record_exchange(session_id, domain, input.strip(), blocked, started)
             return APIResponse(None, {"response": blocked}).response(HTTPStatus.OK)
 
         try:
@@ -46,7 +50,10 @@ def chat_api():
         except LLMUnavailable:
             # Logged and alerted by the engine. The widget shows this as a normal reply; "degraded" lets
             # a client tell it apart.
+            inbox_web.record_exchange(session_id, domain, input.strip(), BUSY_REPLY, started)
             return APIResponse(None, {"response": BUSY_REPLY, "degraded": True}).response(HTTPStatus.OK)
+        # After the answer, so no connection is held while the model works. Never raises.
+        inbox_web.record_exchange(session_id, domain, input.strip(), bot_response, started)
         return APIResponse(None, {"response": bot_response}).response(HTTPStatus.OK)
     except HTTPException:
         # A bad request already has the correct status code. Do not change it.

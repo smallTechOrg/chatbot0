@@ -184,6 +184,56 @@ def test_new_chat_in_the_browser(page, live_world):
 
 
 @pytest.mark.parametrize("page", SIZES, indirect=True)
+def test_a_web_chat_shows_read_only_in_the_browser(page, live_world):
+    """A visitor chats through the real POST /chat (real router0); the chat is in the Inbox with the Web badge."""
+    import uuid
+
+    import requests
+    from playwright.sync_api import expect
+
+    from core import db_pool
+
+    live = live_world
+    key = live.tenant["key"]
+    with db_pool.get_connection() as conn:
+        address = conn.execute("SELECT address FROM domains WHERE key = %s", (key,)).fetchone()[0]
+    session_id = str(uuid.uuid4())
+    live.world.sessions.append(session_id)
+    response = requests.post(
+        f"{live.server.url}/chat",
+        json={"input": "Hello from the website, what do you sell?", "session_id": session_id, "request_type": "sales"},
+        headers={"Origin": f"http://{address}"},
+        timeout=60,
+    )
+    assert response.status_code == 200, response.text
+    try:
+        page.goto(f"{live.server.url}/dashboard/inbox/")
+        chat_list = page.get_by_label("Chat list")
+        row = chat_list.get_by_role("button", name=f"Web visitor {session_id[-4:]}")
+        expect(row).to_be_visible()
+        expect(row.get_by_text("Web", exact=True)).to_be_visible()
+        expect(row.get_by_text(key)).to_be_visible()
+
+        # the channel filter keeps web chats and hides the others
+        chat_list.get_by_role("button", name="WhatsApp", exact=True).click()
+        expect(row).to_be_hidden()
+        chat_list.get_by_role("button", name="Web", exact=True).click()
+        expect(row).to_be_visible()
+
+        row.click()
+        chat = page.get_by_label("Chat", exact=True)
+        expect(chat.get_by_text("Hello from the website, what do you sell?")).to_be_visible()
+        expect(chat.get_by_text("Bot", exact=True)).to_be_visible()
+        expect(chat.get_by_text("Replying to website chats is coming soon.")).to_be_visible()
+        expect(chat.get_by_role("button", name="Take over")).to_have_count(0)
+        expect(chat.get_by_label("Write a reply")).to_have_count(0)
+        expect(chat.get_by_text("Reply window")).to_have_count(0)
+    finally:
+        with db_pool.get_connection() as conn:
+            conn.execute("DELETE FROM wa_conversations WHERE session_id = %s", (session_id,))
+
+
+@pytest.mark.parametrize("page", SIZES, indirect=True)
 def test_media_in_the_browser(page, live_world, tmp_path, monkeypatch):
     from playwright.sync_api import expect
 

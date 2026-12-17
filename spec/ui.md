@@ -1,4 +1,4 @@
-# UI: Inbox (SMA-158)
+# UI: Inbox (SMA-158; website chats SMA-174)
 
 One new signed-in page, **`/dashboard/inbox/`**, with an "Inbox" item in the dashboard nav (after "Leads").
 `/dashboard/inbox/?c=<conversation id>` opens that chat (Slack links use it). WhatsApp-like: a chat list and a
@@ -14,9 +14,12 @@ thread. It must work on a phone browser (390 px wide) as well as a desktop.
 
 ## Chat list
 
-- Top: tabs **All | Needs reply | Mine** (Needs reply shows a count of the loaded rows), a search box ("Search name
+- Top: tabs **All | Needs reply | Mine**, channel buttons **All channels | WhatsApp | Web** (SMA-174; one pressed at a
+  time, sent as `channel`) (Needs reply shows a count of the loaded rows), a search box ("Search name
   or number"), and two selects: **WhatsApp number** (`business_number` - `verified_name`) and **Site** (domain key).
   Admins see the tenant name on each row.
+- Web rows carry a dark **Web** chip and the site (`domain_key`) before the other chips; the title is the contact name,
+  else "Web visitor" and the last 4 characters of the session.
 - Row: initials avatar; `display_name`; the time of the last message (today: `10:42`; this week: weekday; older:
   `9 Dec`); the preview prefixed `<last_message_sender_name>:` (a person), `Bot:` (the bot), nothing (the customer); chips: **Needs
   reply** (gold), **Person replying** (mode human), **Asked for a person** (red, `handoff_requested_at`), **Possible bot** (red, `suspected_bot_at`), and a red
@@ -28,6 +31,10 @@ thread. It must work on a phone browser (390 px wide) as well as a desktop.
 
 ## Thread
 
+- **Web chats are read-only for now (SMA-174 phase 1a).** The header shows `display_name` and "Website chat · <site>";
+  there is no mode bar, no window timer, no composer, no template picker and no attach button. One muted line sits where
+  the composer would be: "Replying to website chats is coming soon." Messages show as for WhatsApp (visitor left, bot
+  right with its "Bot" label; the delivery line shows "Sent").
 - **Header:** back arrow (phone), `display_name`, `+wa_id`, site and business number in small text; the **mode bar**:
   - bot mode: "The bot is replying" + button **Take over**;
   - human mode: "A person is replying — taken over by <name>, <time>" + button **Hand back to bot** (reads

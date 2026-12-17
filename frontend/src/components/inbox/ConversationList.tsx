@@ -1,6 +1,6 @@
 "use client";
 // The left pane: filters, the chat rows, empty states and "Load more".
-import type { InboxConversation, InboxConnectionOption, InboxView } from "@/lib/api";
+import type { InboxChannel, InboxConversation, InboxConnectionOption, InboxView } from "@/lib/api";
 import { btnSecondary } from "@/components/app/classes";
 import ConversationItem from "./ConversationItem";
 import FiltersBar from "./FiltersBar";
@@ -32,8 +32,10 @@ export default function ConversationList({
   domainKeys,
   connectionId,
   domain,
+  channel,
   onConnection,
   onDomain,
+  onChannel,
   onNewChat,
 }: {
   rows: InboxConversation[];
@@ -55,8 +57,10 @@ export default function ConversationList({
   domainKeys: string[];
   connectionId: string;
   domain: string;
+  channel: InboxChannel | "";
   onConnection: (id: string) => void;
   onDomain: (key: string) => void;
+  onChannel: (channel: InboxChannel | "") => void;
   onNewChat: () => void;
 }) {
   return (
@@ -70,8 +74,10 @@ export default function ConversationList({
         domainKeys={domainKeys}
         connectionId={connectionId}
         domain={domain}
+        channel={channel}
         onConnection={onConnection}
         onDomain={onDomain}
+        onChannel={onChannel}
         onNewChat={onNewChat}
       />
       {reconnecting && (

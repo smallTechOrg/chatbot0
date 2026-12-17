@@ -1,5 +1,6 @@
 """
-Import of the WhatsApp conversations and bot history that existed before the inbox (architecture.md, "Backfill").
+Import of the WhatsApp and website conversations (and their bot history) that existed before the inbox
+(architecture.md, "Backfill").
 
 Runs at every start as a schema-bootstrap step, after ensure_inbox_tables. Two high-water marks (inbox_backfill_state)
 make a start cheap once the first import is done. The step holds an advisory lock for its transaction, so two
@@ -10,7 +11,9 @@ next start tries again. Raw SQL lives here, as in inbox/schema.py, because the s
 import logging
 import re
 import time
+import uuid
 
+from core import config
 from core.config import table_name
 
 logger = logging.getLogger(__name__)
@@ -216,5 +219,114 @@ def import_legacy_whatsapp(sync_connection) -> None:
     duration_ms = int((time.monotonic() - started) * 1000)
     logger.info(
         f"[INBOX] backfill conversations_created={created} unmatched={unmatched} messages_imported={imported} "
+        f"duration_ms={duration_ms}"
+    )
+
+
+# -- website chats ----------------------------------------------------------------------------------------------
+#
+# Existing web chats (chat_info, channel web) whose visitor wrote within the summary window become web conversations,
+# with their chat_table history as messages (the same mapping as above). The work is split into small batches, each
+# its own short transaction with its own high-water mark (inbox_backfill_state.last_web_chat_info_id), because the
+# database is a small shared instance: a start that runs out of its time budget stops, and the next start goes on.
+
+WEB_BATCH = 100  # chat_info rows looked at per transaction
+WEB_BUDGET_SECONDS = 60.0  # per start; the rest waits for the next start
+
+_WEB_CANDIDATES = """
+SELECT id, session_id, domain FROM chat_info
+WHERE id > %s AND COALESCE(channel, 'web') = 'web'
+ORDER BY id
+LIMIT %s
+"""
+
+# Only chats where the visitor wrote within the window (a greeting-only session is not a conversation), and only
+# when no conversation exists yet (live recording may have made one). The owner of the key is its first domains row.
+_INSERT_WEB_CONVERSATIONS = """
+INSERT INTO wa_conversations (channel, session_id, tenant_id, domain_key, contact_name, last_message_at, created_at,
+                              updated_at)
+SELECT 'web', ci.session_id, (SELECT tenant_id FROM domains WHERE key = ci.domain ORDER BY id LIMIT 1), ci.domain,
+       NULLIF(btrim(ci.contact_name), ''), ci.created_at, ci.created_at, clock_timestamp()
+FROM chat_info ci
+WHERE ci.id = ANY(%s) AND ci.domain IS NOT NULL
+  AND EXISTS (SELECT 1 FROM {table} h
+              WHERE h.session_id = ci.session_id::uuid AND h.message->>'type' = 'human'
+                AND h.created_at >= clock_timestamp() - make_interval(days => %s))
+ON CONFLICT (session_id) DO NOTHING
+RETURNING id
+"""
+
+
+def _web_batch(cur) -> tuple[bool, int, int]:
+    """
+    One batch on one cursor (the caller commits). Returns (more, conversations_created, messages_imported); `more`
+    is False when no chat_info row is left after the mark.
+    """
+    cur.execute("SELECT pg_advisory_xact_lock(hashtext('inbox_backfill_web'))")
+    cur.execute("SET LOCAL statement_timeout = '60s'")
+    # Read after the lock: a second instance that waited sees the first one's mark.
+    cur.execute("SELECT last_web_chat_info_id FROM inbox_backfill_state WHERE id = 1")
+    row = cur.fetchone()
+    if row is None:
+        cur.execute("INSERT INTO inbox_backfill_state (id) VALUES (1) ON CONFLICT (id) DO NOTHING")
+    mark = row[0] if row else 0
+    cur.execute(_WEB_CANDIDATES, (mark, WEB_BATCH))
+    candidates = cur.fetchall()
+    if not candidates:
+        return False, 0, 0
+    ids = [c[0] for c in candidates if _is_uuid(c[1])]  # the history table's session id is a uuid
+    created_ids: list[int] = []
+    if ids:
+        cur.execute(_INSERT_WEB_CONVERSATIONS.format(table=f'"{table_name}"'), (ids, config.SUMMARY_WINDOW_DAYS))
+        created_ids = [r[0] for r in cur.fetchall()]
+    imported = 0
+    if created_ids:
+        cur.execute(_IMPORT_MESSAGES.format(table=f'"{table_name}"', scope="c.id = ANY(%s)"), (created_ids,))
+        imported, touched = cur.fetchone()
+        if touched:
+            cur.execute(_RECOMPUTE, (touched, touched))
+    cur.execute(
+        "UPDATE inbox_backfill_state SET last_web_chat_info_id = %s, updated_at = clock_timestamp() WHERE id = 1",
+        (candidates[-1][0],),
+    )
+    return len(candidates) == WEB_BATCH, len(created_ids), imported
+
+
+def _is_uuid(text: str | None) -> bool:
+    try:
+        uuid.UUID(str(text))
+    except ValueError:
+        return False
+    return True
+
+
+def import_legacy_web(sync_connection) -> None:
+    """
+    Bootstrap step: import the existing website chats into the inbox, in small committed batches, within a time
+    budget per start. Idempotent (the mark, ON CONFLICT on the session, legacy_history_id) and safe when two
+    instances start together (an advisory lock per batch). Never raises: a failed batch is rolled back and logged,
+    and the next start tries again.
+    """
+    started = time.monotonic()
+    created = imported = batches = 0
+    try:
+        while True:
+            with sync_connection.cursor() as cur:
+                more, made, brought = _web_batch(cur)
+            sync_connection.commit()
+            batches += 1
+            created += made
+            imported += brought
+            if not more or time.monotonic() - started > WEB_BUDGET_SECONDS:
+                break
+    except Exception:
+        logger.exception("[INBOX] web backfill failed and the batch was rolled back; it runs again at the next start")
+        try:
+            sync_connection.rollback()
+        except Exception:
+            logger.exception("[INBOX] web backfill rollback failed")
+    duration_ms = int((time.monotonic() - started) * 1000)
+    logger.info(
+        f"[INBOX] web backfill batches={batches} conversations_created={created} messages_imported={imported} "
         f"duration_ms={duration_ms}"
     )

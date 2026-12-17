@@ -15,7 +15,9 @@ Meta webhook ──POST /whatsapp/webhook/<id>──> whatsapp/service.py ──
                                                 └─ whatsapp/client (Graph API send)               wa_participants
 Browser /dashboard/inbox/ ──poll /api/inbox/*──> api/inbox.py ──> inbox/service.py ──> inbox/repository.py
                                                                          └─ whatsapp/client (human send)
-Startup ──> core/schema.py steps ──> inbox/schema.ensure_inbox_tables, inbox/backfill.import_legacy_whatsapp
+Website visitor ──POST /chat──> api/chat.py ──> chat/engine (router0) ──> inbox/web.record_exchange (after the answer)
+Startup ──> core/schema.py steps ──> inbox/schema.ensure_inbox_tables, inbox/backfill.import_legacy_whatsapp,
+                                     inbox/backfill.import_legacy_web
 ```
 
 The inbox keeps its **own** thread store (`wa_messages`): sender attribution, delivery status, events, media and
@@ -154,6 +156,36 @@ Why every start: during a deploy the old revision keeps answering until traffic 
 could not be matched is created later by `record_inbound`; the next instance start imports what was missed, and
 `live_since` keeps the inbox's own writes from being imported twice.
 
+### 5b. Web chats in the inbox (SMA-174 phase 1a, read-only)
+
+**Recording** (`api/chat.py` -> `inbox/web.record_exchange` -> `repository.record_web_exchange`). `POST /chat` takes
+`time.monotonic()` first, answers as before (the model, the busy line or the trial/plan-limit line), and only then
+records the exchange, so no connection is held while the model works and the visitor's answer does not wait on a
+second round of queries. One short transaction, about 7 round trips on one pooled connection:
+
+1. `INSERT ... ON CONFLICT (session_id) DO UPDATE ... WHERE channel = 'web' RETURNING id, (xmax = 0)`: finds or creates
+   the web conversation and locks the row in one statement. The `WHERE` means a visitor who sends a WhatsApp chat's
+   session id can never write into it (nothing is recorded; a warning is logged). Tenant is the owner of the domain
+   key, `contact_name` comes from `chat_info` in the same statement.
+2. New chat only: `import_session_history` brings in the bot history older than `live_since` (the greeting).
+3. Inserts the visitor's message (`in`/`customer`/`received`, dated `elapsed` seconds back, the time the request
+   began) and the bot's (`out`/`bot`/`sent`).
+4. Moves `last_message_*`, `last_inbound_at` and `needs_reply` (the same `_needs_reply` rule as WhatsApp).
+
+Any error is logged and swallowed: the visitor always gets their answer. A visitor message with no recorded answer
+cannot happen: the busy and limit lines are recorded as the bot's message, because that is what the visitor saw.
+
+**Backfill of web chats** (`inbox/backfill.import_legacy_web`, a bootstrap step after the WhatsApp import). Small
+committed batches (100 `chat_info` rows each, `statement_timeout` 60 s, advisory lock per batch) with their own mark
+`inbox_backfill_state.last_web_chat_info_id`, within a 60 s budget per start; what is left waits for the next start.
+Per batch: `chat_info` rows with `channel = 'web'` (or NULL) after the mark; those with a site, a UUID session id and a
+visitor (`human`) message within `SUMMARY_WINDOW_DAYS` in `chat_table` and without a conversation become web
+conversations (greeting-only sessions are skipped); their history is imported with the same `INSERT ... SELECT` as
+the WhatsApp import (`legacy_history_id`, so it never doubles), then `last_message_*` are recomputed; then the mark
+moves. A failed batch is rolled back and logged. Known small race: a live exchange stored in `chat_table` just before the
+backfill reads it but recorded just after could appear twice; it needs the first message of an old chat to land in the
+same second as the one-off start-up import.
+
 ### 6. Alerts (`inbox/alerts.py`)
 
 Posted inline (never raises, 10 s timeout as `CHATBOT0_SLACK_TIMEOUT`) to the tenant's own webhook when set and on
@@ -183,7 +215,10 @@ class Filters:
     q: str = ""                  # name or number
     connection_id: str | None = None
     domain_key: str | None = None
+    channel: str | None = None   # "whatsapp" | "web" | None (both); part of the scope of `changes`
 
+def record_web_exchange(session_id: str, domain_key: str, visitor_text: str, bot_text: str,
+                        elapsed_seconds: float) -> int | None   # conversation id; None: the session is another channel's
 def record_inbound(connection: dict, wa_id: str, profile_name: str | None, wa_message_id: str,
                    kind: str, body: str | None) -> Inbound
 def recent_context(conversation_id: int, before_id: int, limit: int = 4) -> list[dict]   # [{sender, body}] oldest first

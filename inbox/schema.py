@@ -1,5 +1,5 @@
 """
-Tables of the WhatsApp inbox (conversations, messages, participants, backfill state) and the
+Tables of the inbox, WhatsApp and web (conversations, messages, participants, backfill state) and the
 users.display_name column. Idempotent, in the same style as core/schema.py: safe on every start.
 """
 
@@ -118,6 +118,35 @@ ALTER TABLE wa_messages ADD COLUMN IF NOT EXISTS media_status TEXT;
 
 -- Bot-loop protection: when the system paused the bot because the chat looks automated.
 ALTER TABLE wa_conversations ADD COLUMN IF NOT EXISTS suspected_bot_at TIMESTAMPTZ;
+
+-- Every channel in one list (SMA-174): a web chat is a row with channel 'web' and no WhatsApp keys, keyed by its chat
+-- session id (already UNIQUE). NOT NULL / CHECK changes are guarded, so a start after the first changes nothing.
+ALTER TABLE wa_conversations ADD COLUMN IF NOT EXISTS channel TEXT NOT NULL DEFAULT 'whatsapp';
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+               WHERE table_name = 'wa_conversations' AND column_name = 'wa_id' AND is_nullable = 'NO') THEN
+        ALTER TABLE wa_conversations ALTER COLUMN connection_id DROP NOT NULL;
+        ALTER TABLE wa_conversations ALTER COLUMN phone_number_id DROP NOT NULL;
+        ALTER TABLE wa_conversations ALTER COLUMN wa_id DROP NOT NULL;
+    END IF;
+    -- NOT VALID: new rows are checked, the existing rows (all WhatsApp, all with their keys) are not scanned again.
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'wa_conversations_channel_check') THEN
+        ALTER TABLE wa_conversations ADD CONSTRAINT wa_conversations_channel_check
+            CHECK (channel IN ('whatsapp', 'web')) NOT VALID;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'wa_conversations_whatsapp_keys_check') THEN
+        ALTER TABLE wa_conversations ADD CONSTRAINT wa_conversations_whatsapp_keys_check
+            CHECK (channel <> 'whatsapp'
+                   OR (connection_id IS NOT NULL AND phone_number_id IS NOT NULL AND wa_id IS NOT NULL)) NOT VALID;
+    END IF;
+END $$;
+CREATE INDEX IF NOT EXISTS idx_wac_channel_recent ON wa_conversations (channel, last_message_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_wac_tenant_channel_recent
+    ON wa_conversations (tenant_id, channel, last_message_at DESC, id DESC);
+
+-- The web backfill's own high-water mark (the WhatsApp one is last_chat_info_id).
+ALTER TABLE inbox_backfill_state ADD COLUMN IF NOT EXISTS last_web_chat_info_id BIGINT NOT NULL DEFAULT 0;
 
 -- The Zer0 `name` claim, shown as the sender of human messages.
 ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name TEXT;

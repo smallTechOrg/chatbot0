@@ -1,8 +1,11 @@
-# Capability: WhatsApp inbox (list, thread, freshness, history)
+# Capability: Inbox (WhatsApp and website chats: list, thread, freshness, history)
 
 ## What It Does
 Shows every WhatsApp chat of the signed-in user's tenant (all tenants for admins), past and new, as a WhatsApp-like
 list and thread that stays current within a few seconds.
+
+> Since SMA-174 (phase 1a) the Inbox also lists **website chats** (the widget's `/chat`), read-only. The rest of this
+> page describes WhatsApp; the website rules are in "Website chats" at the end.
 
 ## Inputs
 | Input | Type | Source | Required |
@@ -37,6 +40,17 @@ list and thread that stays current within a few seconds.
   (counted as `unmatched` in the log).
 - Freshness by polling with incremental `changes` calls; no websockets.
 
+## Website chats (SMA-174, phase 1a)
+- Every exchange of the website widget (`POST /chat`) is recorded as a `web` conversation keyed by the chat session:
+  the visitor's message and what they were shown (the bot's answer, or the busy / limit line). Recording happens after
+  the answer, in one short transaction; a failure never affects the visitor.
+- Existing website chats whose visitor wrote within the summary window are imported in small resumable batches.
+- The list shows them with a **Web** badge and the site; the title is the visitor's name once known, else "Web
+  visitor" and the last 4 characters of the session. A channel filter (All / WhatsApp / Web) works on the list and on
+  `changes`; search, Needs reply, Mine and the site filter work for both channels.
+- The thread is read-only: no take over, hand back, reply, template or file (API: 409 `web_read_only`). The widget,
+  the bot's behaviour and its answers are unchanged. Replying to website chats comes in phase 2.
+
 ## Success Criteria
 - [ ] After a webhook text message, `GET /api/inbox/conversations` returns that chat first with the message as
       preview, and `GET .../conversations/<id>` returns the customer message with `status = "received"`.
@@ -51,5 +65,13 @@ list and thread that stays current within a few seconds.
 - [ ] Backfill: given 3 legacy WhatsApp `chat_info` rows (2 with matching mobile, 1 overwritten) and 7 history rows,
       the first run creates 2 conversations and imports exactly their history rows in order; a second run imports
       nothing new; history rows written after `live_since` are never imported.
+- [ ] After `POST /chat`, the web conversation exists with the visitor's message and the bot's answer, `channel =
+      "web"`, null number fields; a second message adds to the same conversation; recording an error does not change
+      the answer; no connection is held while the model works; a session id of a WhatsApp chat is never written to.
+- [ ] `?channel=web` returns only web chats (list and changes); a web chat answers 409 `web_read_only` to take over,
+      hand back, send, template and file.
+- [ ] Web backfill: chats older than the window, greeting-only sessions, other channels, rows without a site and
+      non-UUID sessions are skipped; a second run, or a reset mark, never doubles a message; it works in batches and
+      resumes from the mark.
 - [ ] The browser smoke (test/live) sees a new customer message appear in the open thread within 8 s without reload,
       on a 1280 px and a 390 px viewport.

@@ -43,6 +43,7 @@ function msg(over: Partial<InboxMessage> = {}): InboxMessage {
 function conv(over: Partial<InboxConversation> = {}): InboxConversation {
   return {
     id: 1,
+    channel: "whatsapp",
     session_id: "s",
     connection_id: "c",
     business_number: "+91 1",
