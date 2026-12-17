@@ -146,7 +146,7 @@ function ConnectionCard({ connection, editable, domainKeys, onChanged }: { conne
         <ConfirmDialog
           title={`Remove ${connection.display_number ?? `number ${connection.phone_number_id}`}?`}
           message={
-            "The saved access token and app secret are deleted and messages to this number are no longer answered. " +
+            "The saved access token is deleted, so nothing can be sent from this number, and its messages are no longer answered. " +
             "Its chats and enquiries stay, and the chats become read-only. " +
             "Also remove or unsubscribe this number in WhatsApp Manager (Meta), or Meta keeps sending its messages here."
           }

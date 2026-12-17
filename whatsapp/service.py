@@ -164,6 +164,9 @@ def handle_payload(connection: dict, payload: dict) -> None:
                 if not conn or conn["app_secret"] != connection["app_secret"]:
                     logger.info(f"[WHATSAPP] event for unconnected number {event['phone_number_id']}; ignoring")
                     continue
+            elif connection.get("removed_at"):
+                logger.info(f"[WHATSAPP] event for removed connection {connection['id']}; ignoring")
+                continue
             if event["kind"] == "status":
                 _handle_status(conn, event)
                 continue

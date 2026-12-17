@@ -124,6 +124,6 @@ arrived customer message in another chat moves that row to the top.
   (`chatbot0-theme`). `data-theme` on `<html>` is set before paint; tokens live in `src/styles/site.css`. The embeddable
   chat widget is not themed (it follows the customer's site).
 - `/dashboard/settings/` has tabs **Slack | WhatsApp** (`?tab=whatsapp`); `/dashboard/whatsapp/` redirects there.
-- Each WhatsApp number has **Remove number** (red) with a confirm that says the token and secret are deleted, chats stay
+- Each WhatsApp number has **Remove number** (red) with a confirm that says the access token is deleted, chats stay
   read-only, and to also remove/unsubscribe the number in WhatsApp Manager. A chat of a removed number shows "This number
   was removed" and has no composer (`connection_removed` on Conversation).

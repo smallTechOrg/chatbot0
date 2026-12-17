@@ -339,7 +339,7 @@ export const whatsapp = {
       { method: "POST", body: input },
     ),
   outbound: (id: string) => request<{ outbound: OutboundMessage[] }>(`/api/whatsapp/connections/${id}/outbound`),
-  /** Remove a number: its token and secret are deleted, webhooks for it are ignored, its chats stay (read-only). */
+  /** Remove a number: its token is deleted, its own messages are ignored, its chats stay (read-only). */
   remove: (id: string) => request<{ success: boolean }>(`/api/whatsapp/connections/${id}`, { method: "DELETE" }),
 };
 

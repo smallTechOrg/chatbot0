@@ -51,7 +51,7 @@ def receive(connection_id):
     if not config.CHATBOT0_SECRET_KEY:
         return _plain("WhatsApp is not configured", HTTPStatus.SERVICE_UNAVAILABLE)
     try:
-        connection = repository.get_connection_with_credentials(connection_id)
+        connection = repository.get_webhook_connection(connection_id)
     except crypto.InvalidToken:
         logger.info(
             f"[WHATSAPP] connection {connection_id}: stored credentials cannot be decrypted "

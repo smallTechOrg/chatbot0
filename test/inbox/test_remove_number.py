@@ -66,7 +66,8 @@ def test_removing_deletes_the_credentials_and_hides_the_number(app, setup):
     res = http.delete(f"{CONNECTIONS}/{cid}", headers=csrf)
     assert res.status_code == 200 and res.get_json() == {"success": True}
     stored = row(cid)
-    assert stored["removed_at"] is not None and stored["token"] == "" and stored["secret"] == ""
+    # The token goes; the app secret stays to verify deliveries for the app's other numbers on this URL.
+    assert stored["removed_at"] is not None and stored["token"] == "" and stored["secret"] != ""
     assert cid not in [c["id"] for c in http.get(CONNECTIONS).get_json()["connections"]]
     assert http.get(f"{CONNECTIONS}/{cid}").status_code == 404
     assert http.delete(f"{CONNECTIONS}/{cid}", headers=csrf).status_code == 404  # already gone
@@ -88,19 +89,81 @@ def test_the_tenant_rules_are_the_same_as_for_managing_numbers(app, setup):
     assert admin.delete(f"{CONNECTIONS}/{setup['conn_b']['id']}", headers=admin_csrf).status_code == 200
 
 
-def test_webhooks_for_a_removed_number_are_ignored(app, setup):
+def _real_credentials(connection_id: str, secret: str) -> None:
+    """Give a fixture connection credentials that decrypt (the fixture stores placeholders)."""
+    from core import crypto
+
+    with db_pool.get_connection() as conn:
+        conn.execute(
+            "UPDATE whatsapp_connections SET access_token_enc = %s, app_secret_enc = %s WHERE id = %s",
+            (crypto.encrypt("token-" + secret), crypto.encrypt(secret), connection_id),
+        )
+
+
+def _signed_post(client, connection_id: str, secret: str, payload: dict):
+    body = json.dumps(payload).encode()
+    signature = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    return client.post(
+        f"/whatsapp/webhook/{connection_id}",
+        data=body,
+        headers={"X-Hub-Signature-256": signature, "Content-Type": "application/json"},
+    )
+
+
+def _text_payload(phone_number_id: str, wamid: str) -> dict:
+    return {
+        "object": "whatsapp_business_account",
+        "entry": [
+            {
+                "changes": [
+                    {
+                        "field": "messages",
+                        "value": {
+                            "metadata": {"phone_number_id": phone_number_id},
+                            "contacts": [{"wa_id": "919000000002", "profile": {"name": "Y"}}],
+                            "messages": [
+                                {"from": "919000000002", "id": wamid, "type": "text", "text": {"body": "hello there"}}
+                            ],
+                        },
+                    }
+                ]
+            }
+        ],
+    }
+
+
+def test_webhooks_for_a_removed_number_are_ignored(app, setup, monkeypatch):
     cid = setup["conn_a"]["id"]
+    _real_credentials(cid, "secret-a")
     http, csrf = as_user(app, setup["asha"])
-    http.delete(f"{CONNECTIONS}/{cid}", headers=csrf)
+    assert http.delete(f"{CONNECTIONS}/{cid}", headers=csrf).status_code == 200
+    handled = []
+    monkeypatch.setattr(service, "handle_text", lambda *a, **k: handled.append(a))
     anon = app.test_client()
-    body = json.dumps({"entry": []}).encode()
-    signature = "sha256=" + hmac.new(b"", body, hashlib.sha256).hexdigest()
-    res = anon.post(f"/whatsapp/webhook/{cid}", data=body, headers={"X-Hub-Signature-256": signature})
-    assert res.status_code == 403
+    # Its own message: answered 200 (so Meta does not retry) and ignored.
+    res = _signed_post(anon, cid, "secret-a", _text_payload(setup["conn_a"]["phone_number_id"], "wamid.rm-own"))
+    assert res.status_code == 200 and handled == []
+    # A bad signature is still refused.
+    assert _signed_post(anon, cid, "wrong", _text_payload("1", "wamid.rm-bad")).status_code == 403
     with db_pool.get_connection() as conn:
         verify = conn.execute("SELECT verify_token FROM whatsapp_connections WHERE id = %s", (cid,)).fetchone()[0]
     handshake = anon.get(f"/whatsapp/webhook/{cid}?hub.mode=subscribe&hub.verify_token={verify}&hub.challenge=1")
     assert handshake.status_code == 403
+
+
+def test_a_removed_numbers_url_still_delivers_its_sibling_numbers_events(app, setup, inbox_world, monkeypatch):
+    """One Meta app, two numbers, Meta sending both to the removed number's URL: the live number keeps working."""
+    gone = setup["conn_a"]
+    sibling = inbox_world.connection(setup["a"]["key"], "+91 90000 11111")
+    _real_credentials(gone["id"], "same-app")
+    _real_credentials(sibling["id"], "same-app")
+    wa_repository.remove_connection(gone["id"])
+    handled = []
+    monkeypatch.setattr(service, "handle_text", lambda conn, *a, **k: handled.append(conn["id"]))
+    res = _signed_post(
+        app.test_client(), gone["id"], "same-app", _text_payload(sibling["phone_number_id"], "wamid.sib")
+    )
+    assert res.status_code == 200 and handled == [sibling["id"]]
 
 
 def test_an_event_for_a_removed_number_on_another_numbers_webhook_is_ignored(setup, monkeypatch):

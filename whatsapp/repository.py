@@ -70,6 +70,29 @@ def get_connection_by_number(phone_number_id: str) -> dict | None:
     return _with_plain_credentials(_credentials("phone_number_id", phone_number_id))
 
 
+@with_connection(autocommit=True)
+def get_webhook_connection(conn, connection_id: str) -> dict | None:
+    """
+    The connection a webhook URL belongs to, removed or not, with `removed_at` and its decrypted credentials, as
+    get_connection_with_credentials. A removed number has no access token (None) but keeps its app secret: one Meta
+    app can deliver its other numbers' events to this URL, and those must still be verified and routed
+    (whatsapp.service.handle_payload ignores the removed number's own events).
+    """
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            f"SELECT {_PUBLIC}, removed_at, access_token_enc, app_secret_enc FROM whatsapp_connections WHERE id = %s;",
+            (connection_id,),
+        )
+        row = cur.fetchone()
+    if row is None:
+        return None
+    row = dict(row)
+    token = row.pop("access_token_enc")
+    row["access_token"] = None if row["removed_at"] is not None else crypto.decrypt(token)
+    row["app_secret"] = crypto.decrypt(row.pop("app_secret_enc"))
+    return row
+
+
 @with_connection
 def create_connection(conn, phone_number_id: str, domain_key: str, access_token: str, app_secret: str) -> dict:
     with conn.cursor(row_factory=dict_row) as cur:
@@ -114,12 +137,16 @@ def create_connection(conn, phone_number_id: str, domain_key: str, access_token:
 
 @with_connection
 def remove_connection(conn, connection_id: str) -> bool:
-    """Remove a number: its token and secret are deleted and webhooks for it are ignored. Its chats stay."""
+    """
+    Remove a number: its access token is deleted (nothing can be sent from it) and its own messages are ignored. Its
+    chats stay. The app secret is kept only to verify webhook deliveries for the app's other numbers that Meta may
+    send to this number's URL (get_webhook_connection).
+    """
     with conn.cursor() as cur:
         cur.execute(
             """
             UPDATE whatsapp_connections
-            SET access_token_enc = '', app_secret_enc = '', removed_at = CURRENT_TIMESTAMP,
+            SET access_token_enc = '', removed_at = CURRENT_TIMESTAMP,
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = %s AND removed_at IS NULL;
             """,

@@ -181,6 +181,8 @@ type can't be sent on WhatsApp."`. The 24-hour window rule applies (409 `window_
 
 ## Removing a WhatsApp number
 `DELETE /api/whatsapp/connections/<id>` (same tenant and enabled-account rules as changing a number; CSRF) deletes the
-stored token and app secret, sets `whatsapp_connections.removed_at`, and answers `{"success": true}`. The number then
-disappears from the list, its webhook (GET and POST) answers 403 and events for it are ignored; its chats stay and
+stored access token, sets `whatsapp_connections.removed_at`, and answers `{"success": true}`. The number then
+disappears from the list and its own events are ignored. The app secret is kept: one Meta app can deliver its other
+numbers' events to this number's webhook URL, and those are still verified and routed (a signed POST answers 200; the
+GET handshake answers 403). Its chats stay and
 `Conversation.connection_removed` is true (sending answers 409 `no_connection`). Connecting the same number again reuses the row.
