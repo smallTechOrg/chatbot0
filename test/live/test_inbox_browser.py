@@ -410,7 +410,7 @@ def test_the_slim_bar_fits_and_filters_in_the_browser(page, live_world):
 
 
 @pytest.mark.parametrize("page", SIZES, indirect=True)
-def test_the_leads_page_sorts_by_last_message_and_opens_the_inbox(page, live_world):
+def test_the_overview_sorts_by_last_message_and_opens_the_inbox(page, live_world):
     import re
     import uuid
 
@@ -441,17 +441,24 @@ def test_the_leads_page_sorts_by_last_message_and_opens_the_inbox(page, live_wor
                 "SELECT id FROM wa_conversations WHERE session_id = %s", (sessions[newer],)
             ).fetchone()[0]
         page.goto(f"{live.server.url}/dashboard/")
-        names = page.get_by_role("button", name=re.compile(f"Lead (Older|Newer) {token}"))
+        names = page.get_by_role("article", name=re.compile(f"Lead (Older|Newer) {token}"))
         expect(names).to_have_count(2)
-        assert [t.strip() for t in names.all_text_contents()] == [newer, older]
+        assert [
+            re.match(r"Lead \w+ \w+", n).group(0) for n in [t.get_attribute("aria-label") for t in names.all()]
+        ] == [
+            newer,
+            older,
+        ]
 
-        page.get_by_role("button", name="WhatsApp", exact=True).click()
+        page.get_by_role("button", name=re.compile("^Filters")).click()
+        sheet = page.get_by_role("dialog", name="Filters")
+        sheet.get_by_role("button", name="WhatsApp", exact=True).click()
         expect(names).to_have_count(0)
-        page.get_by_role("button", name="Web", exact=True).click()
+        sheet.get_by_role("button", name="Web", exact=True).click()
         expect(names).to_have_count(2)
+        sheet.get_by_role("button", name="Done").click()
 
-        row = page.get_by_role("row").filter(has_text=newer)
-        row.get_by_role("link", name="Open in Inbox").click()
+        names.filter(has_text=newer).get_by_role("link", name="Open chat").click()
         page.wait_for_url(re.compile(rf"/dashboard/inbox/\?c={conversation_id}$"))
         expect(page.get_by_label("Chat", exact=True).get_by_text("Do you have a price list?")).to_be_visible()
     finally:

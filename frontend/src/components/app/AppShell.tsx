@@ -6,9 +6,10 @@ import { useCallback, useEffect, useState } from "react";
 import ThemeToggle from "@/components/site/ThemeToggle";
 import Wordmark from "@/components/site/Wordmark";
 import { usePoll } from "@/hooks/usePoll";
+import { useScrollFade } from "@/hooks/useScrollFade";
 import { useSession } from "@/hooks/useSession";
 import { auth, inbox } from "@/lib/api";
-import { trialMessage } from "@/lib/leads";
+import { trialMessage } from "@/lib/plan";
 import { btnSecondary } from "./classes";
 import { SessionProvider } from "./SessionContext";
 
@@ -52,6 +53,7 @@ export default function AppShell({
   const pathname = usePathname() ?? "";
   const ready = state.status === "signed-in" && (!adminOnly || state.me.user.is_admin);
   const attention = useAttentionCount(ready);
+  const navRef = useScrollFade<HTMLElement>();
 
   useEffect(() => {
     if (state.status === "anonymous") router.replace("/login/");
@@ -95,7 +97,7 @@ export default function AppShell({
                 Sign out
               </button>
             </div>
-            <nav aria-label="Dashboard" className="order-3 -mx-1 flex w-full gap-1 overflow-x-auto text-sm font-semibold sm:order-2 sm:mx-0 sm:w-auto">
+            <nav ref={navRef} aria-label="Dashboard" className="order-3 -mx-4 flex w-[calc(100%+2rem)] gap-1 overflow-x-auto px-3 text-sm font-semibold sm:order-2 sm:mx-0 sm:w-auto sm:px-0">
               {items.map((item) => {
                 const current = pathname === item.href || pathname === item.href.slice(0, -1);
                 return (
@@ -103,7 +105,7 @@ export default function AppShell({
                     key={item.href}
                     href={item.href}
                     aria-current={current ? "page" : undefined}
-                    className={`relative flex items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-3 focus-visible sm:px-3:outline-2 focus-visible:outline-gold ${
+                    className={`relative flex items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-gold ${
                       current ? "text-ink" : "text-muted hover:text-ink"
                     }`}
                   >

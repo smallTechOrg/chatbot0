@@ -10,7 +10,7 @@ vi.mock("@/hooks/useSession", () => ({
 }));
 const attention = vi.fn();
 vi.mock("@/lib/api", () => ({ auth: { logout: vi.fn() }, inbox: { attention: () => attention() } }));
-vi.mock("@/lib/leads", () => ({ trialMessage: () => null }));
+vi.mock("@/lib/plan", () => ({ trialMessage: () => null }));
 import AppShell from "./AppShell";
 
 beforeEach(() => attention.mockResolvedValue({ count: 0 }));

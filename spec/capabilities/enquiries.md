@@ -60,9 +60,18 @@ notified). A reply that is not the JSON marks the chat looked at (not asked agai
 `enquiry_events (id, session_id, kind, from_value, to_value, user_id, created_at)`; `user_id` NULL = AI or a rule.
 Kinds: `state`, `reopened`, `auto_archive`, `enquiry`, `enquiry_contact`, `deleted`.
 
+## The Overview page (PR C)
+The page that shows these cards is specified in [../ui.md](../ui.md) ("Overview page"). It only uses the API above: the
+tabs and counts come from `stats.counts`, "Needs action" is `attention=1`, a state change is `PATCH` (one card) or
+`bulk` (several, and Undo), "Not an enquiry" is `is_enquiry: false` (`not_enquiry` in bulk) and "Mark as enquiry" is
+`is_enquiry: true`. Undo of "Not an enquiry" sets `is_enquiry` to true (a manual yes; it was possibly undecided before).
+Delete has no Undo (there is no restore endpoint).
+
 ## Success Criteria
 - [ ] The summary call stays one per chat; a first summary and an update both classify.
 - [ ] Manual choices (enquiry mark, state) are never overridden by the AI; a customer's new message reopens.
 - [ ] The classification pass posts nothing to Slack and is capped at `CHATBOT0_SUMMARY_CLASSIFY_BATCH` (60) chats a run.
+- [ ] The Overview page shows the action, summary and update on every card, changes state with Undo, bulk actions, filters and
+      notes, at 1280 and 390 px, dark and light (`test/live/test_overview_browser.py`).
 - [ ] The Overview list is keyset-paged, tenant-scoped, one pooled connection, within the round-trip budget
       (`test/inbox/test_db_budget.py`).

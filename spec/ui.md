@@ -78,14 +78,61 @@ thread. It must work on a phone browser (390 px wide) as well as a desktop.
 - Errors: a failed action shows a red line above the composer with the server's message; polling failures show a
   small "Reconnecting…" bar at the top of the pane until a poll succeeds.
 
-## Leads page (SMA-174 phase 1b)
+## Overview page (Overview redesign, PR C)
 
-`/dashboard/` lists leads newest message first (the API sorts them). Added to the search, status and website filters:
-channel buttons (All channels / WhatsApp / Web), **Last message** (Any time / Today / 7 days / 30 days / Custom, same
-rules as the Inbox), and **Show archived** (off: archived chats' leads are hidden; deleted ones never show). A row
-shows attention badges (Asked for a person, Possible bot, Needs attention, A person has it, Archived), the time of
-the last message, and an **Open in Inbox** link to `/dashboard/inbox/?c=<id>` when the lead has a chat. The summary and
-latest update show when a row is opened. No new lead fields: enquiries come in phase 3.
+`/dashboard/` is **Overview**: where the work happens. It replaces the old Leads table (the `/api/leads` endpoints
+stay for MCP and admin; this page does not use them). A busy owner should know in two seconds, card by card, what each
+chat was about and whether they must act. Data: `GET /api/overview/enquiries`, `GET /api/overview/stats`,
+`PATCH /api/enquiries/<id>`, `POST /api/enquiries/bulk`, `GET /api/enquiries/<id>/events` (api.md, capabilities/enquiries.md).
+Code: `frontend/src/components/overview/`, pure helpers in `lib/enquiries.ts`.
+
+**Layout** (max 960 px, centred; one column on a phone): title and a keyboard "?" popover (desktop); a **stats strip** of three
+tiles (Open enquiries, Need action, New chats today), each a button that applies the matching filter; a one-line plan
+usage text with a small bar; **state tabs** Open, Closed, Archived, Not enquiries with the counts from `stats.counts`;
+a row of search, the **Needs action** toggle and a **Filters** popover (channel All / WhatsApp / Web, website when the
+account has several, last activity Any time / Today / 7 days / 30 days / Custom); the filters that are on show as removable
+chips (+ "Clear all"). Needs action means open enquiries that need a person and replaces the tab. On a phone the tab row
+scrolls sideways inside itself with an edge fade (never the page) and Filters opens as a **bottom sheet**.
+
+**Card** (12 px radius, 1 px line, calm surface): a **top strip is the action**, the most prominent element, icon + text,
+coloured by kind: possible bot (red, robot), customer asked for a person (gold, hand), reply waiting (gold, clock: "Reply
+waiting since 10:42" today, "for 2 days" older), the AI's step (ink, arrow), no action (muted, check). Closed, archived and
+not-an-enquiry cards show a muted state label instead. Then: the name (bold) with tap-to-copy phone and email chips (admins
+also see the tenant); a muted context row (channel icon, site, relative time, full date on hover); the **summary** at body
+size, up to 4 lines then an inline "Show more" (never behind a click; "Summary coming soon" when there is none); the
+**latest update** ("Update . 2 h ago", a left rule); badges (Contact left, With a person, Unclassified, Possible bot); the
+footer: **Open chat** (primary; link to `/dashboard/inbox/?c=<conversation_id>`, disabled with a tooltip when there is no
+chat yet), a **state menu** (Open / Closed / Archived / Not an enquiry / Delete..., and Mark as enquiry for a not-enquiry),
+**Notes** (inline textarea, saved on blur with a quiet "Saved") and **History** (loads the events lazily: "Closed by Una .
+3 Dec 10:42", "Reopened: new message").
+
+**Selecting and bulk:** a checkbox at the top left of every card (visible on hover or focus on desktop, always on a
+phone) and "Select all" above the list. Any selection shows a sticky bottom **bulk bar**: "N selected" with Open / Close /
+Archive / Not an enquiry (the one that equals the current tab is left out; the Not enquiries tab offers Mark as enquiry),
+Delete... and Clear. Delete (one or many) always asks first, with the count, and cannot be undone here.
+
+**Changes are optimistic:** the card slides out at once, the tab counts move, and a toast with **Undo** (5 s) puts the
+previous state back (a bulk undo restores each card's own previous state). A failed change shows an error toast and the
+list is reloaded. Delete has no Undo.
+
+**Freshness:** the list and stats refresh every 30 s while the tab is visible: the first page is merged by `session_id`
+(no flicker; expanded cards, open notes and the selection are kept); "Load more" pages with the keyset cursor.
+Search is debounced (300 ms).
+
+**States:** skeleton cards while loading; per-tab empty states ("No open enquiries", "No closed enquiries", "No archived
+enquiries", "Nothing needs you. Nice." for Needs action, "No enquiries match these filters" with Clear filters); an error
+banner with Retry.
+
+**Keyboard and accessibility:** cards are focusable articles named by who and what; j / k move between cards, x selects,
+o or Enter opens the chat, e archives, c closes, Esc clears the selection, ? lists them (disabled while typing or while a
+dialog or menu is open). Real buttons and links, labelled controls, focus rings, tabs with arrow keys, `aria-live` counts
+and toasts, `prefers-reduced-motion` turns the animations off.
+
+**App shell fix:** the top menu's row scrolls inside itself with an edge fade, so "Admin" is reachable on a 390 px phone.
+
+Tests: `OverviewPage.test.tsx`, `lib/enquiries.test.ts` (vitest) and `test/live/test_overview_browser.py` (Playwright at 1280
+and 390: card content, Open chat, state change + Undo, bulk archive and delete confirm, notes and history, filters, empty,
+loading and error states, keyboard, no sideways scroll). `OVERVIEW_SHOTS_DIR=<dir>` also saves the review screenshots.
 
 ## Template picker (phase 2)
 

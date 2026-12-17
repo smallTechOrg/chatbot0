@@ -145,7 +145,7 @@ delete also archive or delete the chat; open and close bring an archived chat ba
 `GET /api/enquiries/<session_id>/events` -> `{"events": [{"id", "kind", "from", "to", "label": "Closed by Una",
 "user": {"id", "name"} | null, "at"}]}` newest first; `user` null = the AI or a rule ("Reopened: new message").
 
-`GET /api/leads` still works (deleted enquiries are hidden from it); the Overview page replaces its use.
+`GET /api/leads` still works (deleted enquiries are hidden from it, MCP and admin use it); the Overview page (PR C) no longer calls it.
 
 ## Phase 2
 

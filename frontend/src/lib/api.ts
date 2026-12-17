@@ -168,43 +168,104 @@ export const auth = {
   logout: (everywhere = false) => request<unknown>("/api/auth/logout", { method: "POST", body: { everywhere } }),
 };
 
-export type LeadStatus = "OPEN" | "QUALIFYING" | "CLOSED";
+export type EnquiryState = "open" | "closed" | "archived";
+/** The Overview tabs: the three states, plus the chats marked "not an enquiry". */
+export type EnquiryTab = EnquiryState | "not";
+export type ActionKind = "possible_bot" | "person_requested" | "reply_waiting" | "ai" | "none";
+export type EnquiryBadge = "contact_left" | "with_team" | "unclassified";
 
-export interface Lead {
-  session_id: string;
-  name: string;
-  email: string;
-  mobile_number: string;
-  country: string;
-  status: LeadStatus;
-  remarks: string;
-  summary: string;
-  /** One sentence on what was new in the latest summary; empty for a first summary. */
-  summary_update: string;
-  summary_update_at: string | null;
-  domain: string;
-  channel: "web" | "whatsapp";
-  time: string;
-  tenant_id: number | null;
-  tenant: string | null;
-  /** The Inbox chat of this lead; null when it has none (older chats before the Inbox). */
-  conversation_id: number | null;
-  /** The latest message of the chat (the lead's creation time when there is no chat). */
-  last_message_at: string;
-  needs_reply: boolean;
-  handoff_requested_at: string | null;
-  suspected_bot_at: string | null;
-  mode: "bot" | "human";
-  archived: boolean;
+export interface EnquiryAction {
+  kind: ActionKind;
+  text: string;
+  /** When the action began (the customer's last message for a waiting reply); null when there is no time. */
+  since: string | null;
 }
 
-export const leads = {
-  list: async (tenantId?: number) =>
-    (await request<{ leads: Lead[] }>(`/api/leads${tenantId ? `?tenant_id=${tenantId}` : ""}`)).leads,
-  update: (sessionId: string, changes: { status?: LeadStatus; remarks?: string; is_active?: boolean }) =>
-    request<unknown>(`/api/leads/${encodeURIComponent(sessionId)}`, { method: "PATCH", body: changes }),
-  history: async (sessionId: string) =>
-    (await request<{ history: HistoryItem[] }>(`/api/leads/${encodeURIComponent(sessionId)}/history`)).history,
+/** One card of the Overview page (GET /api/overview/enquiries). */
+export interface Enquiry {
+  session_id: string;
+  /** The Inbox chat; null when there is none yet. */
+  conversation_id: number | null;
+  name: string;
+  contact: { email: string; phone: string; country: string };
+  channel: "web" | "whatsapp";
+  site: string;
+  last_message_at: string;
+  created_at: string;
+  summary: string;
+  update: { text: string; at: string | null } | null;
+  action: EnquiryAction;
+  badges: EnquiryBadge[];
+  state: EnquiryState;
+  state_source: string;
+  /** null: not decided yet. */
+  is_enquiry: boolean | null;
+  enquiry_source: string | null;
+  classified: boolean;
+  notes: string;
+  mode: "bot" | "human";
+  needs_reply: boolean;
+  /** Only for admins. */
+  tenant?: string | null;
+}
+
+export interface EnquiryQuery {
+  state?: EnquiryTab;
+  channel?: "" | "whatsapp" | "web";
+  site?: string;
+  from?: string;
+  to?: string;
+  attention?: boolean;
+  q?: string;
+  limit?: number;
+  cursor?: string | null;
+}
+
+export interface OverviewStats {
+  open: number;
+  needing_action: number;
+  new_today: number;
+  counts: Record<EnquiryTab, number>;
+}
+
+export interface EnquiryEvent {
+  id: number;
+  kind: string;
+  label: string;
+  user: { id: number; name: string } | null;
+  at: string;
+}
+
+export type BulkAction = "open" | "close" | "archive" | "delete" | "not_enquiry";
+export type BulkResult = "changed" | "unchanged" | "not_found";
+
+function enquiryQuery(q: EnquiryQuery): string {
+  const params = new URLSearchParams();
+  if (q.state) params.set("state", q.state);
+  if (q.channel) params.set("channel", q.channel);
+  if (q.site) params.set("site", q.site);
+  if (q.from) params.set("from", q.from);
+  if (q.to) params.set("to", q.to);
+  if (q.attention) params.set("attention", "1");
+  if (q.q) params.set("q", q.q);
+  if (q.limit) params.set("limit", String(q.limit));
+  if (q.cursor) params.set("cursor", q.cursor);
+  const text = params.toString();
+  return text ? `?${text}` : "";
+}
+
+const enquiryPath = (sessionId: string) => `/api/enquiries/${encodeURIComponent(sessionId)}`;
+
+export const enquiries = {
+  list: (query: EnquiryQuery = {}) =>
+    request<{ enquiries: Enquiry[]; next_cursor: string | null }>(`/api/overview/enquiries${enquiryQuery(query)}`),
+  stats: () => request<OverviewStats>("/api/overview/stats"),
+  /** A manual change (wins over the AI): the state, the notes, or whether this is an enquiry at all. */
+  update: async (sessionId: string, changes: { state?: EnquiryState; notes?: string; is_enquiry?: boolean }) =>
+    (await request<{ enquiry: Enquiry }>(enquiryPath(sessionId), { method: "PATCH", body: changes })).enquiry,
+  bulk: async (ids: string[], action: BulkAction) =>
+    (await request<{ results: Record<string, BulkResult> }>("/api/enquiries/bulk", { method: "POST", body: { ids, action } })).results,
+  events: async (sessionId: string) => (await request<{ events: EnquiryEvent[] }>(`${enquiryPath(sessionId)}/events`)).events,
 };
 
 export type PromptKind = "company" | "base-prompt" | "intro-message";
