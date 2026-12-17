@@ -15,7 +15,7 @@ export const PAGE_SIZE = 10;
 
 function matches(lead: Lead, query: string): boolean {
   if (!query) return true;
-  const haystack = [lead.name, lead.email, lead.mobile_number, lead.country, lead.domain, lead.summary, lead.remarks]
+  const haystack = [lead.name, lead.email, lead.mobile_number, lead.country, lead.domain, lead.summary, lead.summary_update, lead.remarks]
     .join(" ")
     .toLowerCase();
   return haystack.includes(query.trim().toLowerCase());

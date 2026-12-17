@@ -179,6 +179,9 @@ export interface Lead {
   status: LeadStatus;
   remarks: string;
   summary: string;
+  /** One sentence on what was new in the latest summary; empty for a first summary. */
+  summary_update: string;
+  summary_update_at: string | null;
   domain: string;
   channel: "web" | "whatsapp";
   time: string;

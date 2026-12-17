@@ -132,6 +132,11 @@ One row, `id = 1`: `last_chat_info_id BIGINT NOT NULL DEFAULT 0`, `last_history_
   with `additional_kwargs = {"chatbot0_sender": "human", "user_id": <id>}` (human) or `{"chatbot0_sender":
   "template"}`, so the bot has the context after a hand back.
 
+- `chat_info` (SMA-245, added in `core/schema.py`): `summary_checked_at TIMESTAMPTZ NULL` (the last message the summary
+  run looked at and skipped; the find query compares against the later of this and `summary_generated_at`),
+  `summary_update TEXT NULL` (the one-line update of the latest summary, NULL for a first summary or a plain one) and
+  `summary_update_at TIMESTAMPTZ NULL`. The leads list returns `summary_update` and `summary_update_at`.
+
 ## Lifecycle
 
 1. **Created** by the first inbound message of a sender (`record_inbound`), by a human-started chat (phase 2), by a

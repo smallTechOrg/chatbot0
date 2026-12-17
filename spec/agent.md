@@ -127,6 +127,14 @@ tenant; making it per-site is a later change (a `handoff-message` prompt type).
 alert is throttled to once per chat per 30 minutes. The bot keeps answering later messages until someone takes over
 (otherwise a customer would be stuck when nobody is on duty). > **Assumed.**
 
+## The capability: summaries give updates (SMA-245)
+
+See [capabilities/summaries.md](capabilities/summaries.md). Two prompts, both through router0 (`core/llm.py`):
+`prompts/summary_prompt.txt` (first summary of a chat, one sentence) and `prompts/summary_update_prompt.txt` (a chat
+that has a summary: previous summary, a few earlier lines for context and the new messages in, JSON
+`{"summary": ..., "update": ...}` out). Transcript labels: Visitor, Agent (the bot), Team member (AI messages tagged
+`chatbot0_sender` human or template).
+
 ## Evaluation (gate)
 
 `test/live/test_handoff_eval.py`, real router0 key, `CHATBOT0_HANDOFF_MODEL` as configured. 16 labelled cases; the gate

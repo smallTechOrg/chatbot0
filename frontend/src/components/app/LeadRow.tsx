@@ -123,6 +123,12 @@ export default function LeadRow({ lead, onChanged }: Props) {
               <div>
                 <h3 className="text-sm font-bold">Summary</h3>
                 <p className="whitespace-pre-wrap text-sm">{lead.summary}</p>
+                {lead.summary_update && (
+                  <p className="mt-1 text-sm text-muted">
+                    <span className="font-bold">Latest update{lead.summary_update_at ? ` (${when(lead.summary_update_at)})` : ""}:</span>{" "}
+                    {lead.summary_update}
+                  </p>
+                )}
               </div>
             )}
             <div>

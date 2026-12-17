@@ -120,6 +120,11 @@ def ensure_summaries_table_exists(sync_connection):
         cur.execute("ALTER TABLE chat_info ADD COLUMN IF NOT EXISTS summary TEXT;")
         cur.execute("ALTER TABLE chat_info ADD COLUMN IF NOT EXISTS summary_generated_at TIMESTAMPTZ;")
         cur.execute("ALTER TABLE chat_info ADD COLUMN IF NOT EXISTS summary_notified_at TIMESTAMPTZ;")
+        # SMA-245: the last message the summary run looked at and skipped (bot-only or trivial), the update line of
+        # the latest summary, and when it was written.
+        cur.execute("ALTER TABLE chat_info ADD COLUMN IF NOT EXISTS summary_checked_at TIMESTAMPTZ;")
+        cur.execute("ALTER TABLE chat_info ADD COLUMN IF NOT EXISTS summary_update TEXT;")
+        cur.execute("ALTER TABLE chat_info ADD COLUMN IF NOT EXISTS summary_update_at TIMESTAMPTZ;")
 
     logger.info("Table 'chat_info' created/verified successfully.")
 

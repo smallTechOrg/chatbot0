@@ -11,6 +11,8 @@ const lead = (over: Partial<Lead>): Lead => ({
   status: "OPEN",
   remarks: "",
   summary: "",
+  summary_update: "",
+  summary_update_at: null,
   domain: "ACME",
   channel: "web",
   time: "2026-01-01T00:00:00Z",
@@ -30,6 +32,11 @@ describe("filterLeads", () => {
     expect(filterLeads(all, { query: "BOB", status: "ALL", domain: "" })).toHaveLength(1);
     expect(filterLeads(all, { query: "quote", status: "ALL", domain: "" })[0].name).toBe("Bob");
     expect(filterLeads(all, { query: "xco", status: "ALL", domain: "" })[0].name).toBe("Bob");
+  });
+
+  it("also searches the latest update", () => {
+    const withUpdate = [lead({ session_id: "9", summary_update: "asked for a demo on Friday" })];
+    expect(filterLeads(withUpdate, { query: "demo", status: "ALL", domain: "" })).toHaveLength(1);
   });
 
   it("filters by status and by website together", () => {

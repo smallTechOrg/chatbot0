@@ -4,7 +4,9 @@ each with the LLM, save it on chat_info (summary, summary_generated_at,
 summary_notified_at), and post to Slack, resending until Slack has it.
 """
 
+import json
 import logging
+import re
 from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -13,6 +15,7 @@ from langchain_core.messages import HumanMessage
 from psycopg import sql
 from psycopg.rows import dict_row
 
+from chat.handover import TEAM_SENDERS
 from core import config
 from core.db_pool import with_connection
 from core.llm import get_chat_model
@@ -27,6 +30,23 @@ SUMMARY_WINDOW = timedelta(days=config.SUMMARY_WINDOW_DAYS)
 
 # Prompt template for the summary; {conversation} is replaced with the transcript.
 SUMMARY_PROMPT_FILE = PROMPTS_DIR / "summary_prompt.txt"
+
+# Prompt for a chat that already has a summary: one call returns the refreshed summary and a one-line update.
+SUMMARY_UPDATE_PROMPT_FILE = PROMPTS_DIR / "summary_update_prompt.txt"
+
+# How many messages before the new ones the update prompt sees, for context only.
+UPDATE_CONTEXT_MESSAGES = 6
+# Longest update line kept, in characters.
+UPDATE_LIMIT = 200
+
+# A customer message that is only a greeting, thanks or acknowledgement does not start a new summary. Matched
+# case-insensitively in SQL (Postgres regex): up to three of these words, with spaces and punctuation between.
+_TRIVIAL_WORDS = (
+    "hi+|hello+|hey+|hola|namaste|good (?:morning|afternoon|evening|night)|there|ok+|okay|k+|alright|"
+    "thanks|thank you|thankyou|thank u|thx|ty|so much|a lot|sure|yes|yeah|yep|yup|no|nope|fine|cool|great|"
+    "nice|noted|got it|done|bye|goodbye|please|pls|👍|🙏|👌|😊|🙂|😀|❤️"
+)
+TRIVIAL_MESSAGE_PATTERN = rf"^\s*(?:(?:{_TRIVIAL_WORDS})[\s!.,?~-]*){{1,3}}$"
 
 # Saved as the summary of a session where the visitor wrote nothing. Shown on
 # the dashboard, not sent to Slack.
@@ -46,8 +66,16 @@ def periodic_summary() -> dict[str, Any]:
     # When this run happened, in the timezone the Slack message is read in.
     run_at = datetime.now(ZoneInfo(config.PERIODIC_SUMMARY_TIMEZONE))
 
-    sessions = find_chats_needing_summary()
-    logger.info(f"[PERIODIC_SUMMARY] {len(sessions)} session(s) waiting for a summary")
+    candidates = find_summary_candidates()
+    sessions = [c for c in candidates if c["triggered"]]
+    # Chats with only bot messages or greetings since their summary: nothing to say, so move their cursor.
+    skipped = {c["session_id"]: c["last_message"] for c in candidates if not c["triggered"]}
+    if skipped:
+        try:
+            mark_summary_checked(skipped)
+        except Exception as exc:
+            logger.exception(f"[PERIODIC_SUMMARY] could not move the cursor of skipped chats: {exc}")
+    logger.info(f"[PERIODIC_SUMMARY] {len(sessions)} session(s) waiting for a summary, {len(skipped)} skipped")
 
     # One database call at a time, so pooled connections are never nested.
     for session in sessions:
@@ -59,17 +87,25 @@ def periodic_summary() -> dict[str, Any]:
                 f"{len(session['conversation'])} message(s) in full conversation"
             )
 
+            update = None
             if is_silent(session["conversation"]):
                 session["silent"] = True
                 summary = SILENT_SUMMARY
             else:
                 try:
-                    summary = summarise_conversation(session["conversation"])
+                    previous = session.get("previous_summary")
+                    since = session.get("previous_generated_at")
+                    if previous and previous != SILENT_SUMMARY and since:
+                        summary, update = summarise_update(session["conversation"], previous, since)
+                    else:
+                        summary, update = summarise_conversation(session["conversation"]), None
                 except Exception as exc:
                     session["llm_error"] = extract_llm_error_reason(exc)
                     raise
-            save_summary(session_id, summary)
+            save_summary(session_id, summary, update)
             session["summary"] = summary
+            if update:
+                session["update"] = update
         except Exception as exc:
             logger.exception(f"[PERIODIC_SUMMARY] session {session_id} failed: {exc}")
             session["error"] = str(exc)
@@ -92,6 +128,8 @@ def periodic_summary() -> dict[str, Any]:
                 "name": row["name"],
                 "resent": True,
             }
+            if row["summary_update"]:
+                entry["update"] = row["summary_update"]
             if row["summary"] == SILENT_SUMMARY:
                 # A silent session whose stamp failed. Still not for Slack.
                 entry["silent"] = True
@@ -135,16 +173,29 @@ def periodic_summary() -> dict[str, Any]:
     return result
 
 
-@with_connection
-def find_chats_needing_summary(conn, window: timedelta = SUMMARY_WINDOW) -> list[dict[str, Any]]:
+def find_chats_needing_summary(window: timedelta = SUMMARY_WINDOW) -> list[dict[str, Any]]:
     """
-    Return one row per chat with a message in *window* that has no summary yet
-    or got new messages after its summary was written, joined with its
-    chat_info details (domain, name, email, status, ...). Newest first.
+    Chats that need a (new) summary: no summary yet, or a new non-trivial customer message or a new team message
+    since the last one. See find_summary_candidates() for the rows.
+    """
+    return [row for row in find_summary_candidates(window) if row["triggered"]]
 
-    Only chats that already have a chat_info row, which the chat API creates
-    when the visitor writes. A session holding only the greeting saved by
-    /history has no row and is not a lead, so it is skipped.
+
+@with_connection
+def find_summary_candidates(conn, window: timedelta = SUMMARY_WINDOW) -> list[dict[str, Any]]:
+    """
+    Return one row per chat with a message in *window* that has no summary yet or got messages after the later of
+    its summary (summary_generated_at) and its last skip (summary_checked_at), joined with its chat_info details
+    (domain, name, email, status, ...). Newest first.
+
+    `triggered` says whether the chat needs a summary: it has none yet, or a message after that point is a
+    non-trivial customer message or a team message (an AI message tagged chatbot0_sender human or template). Bot
+    messages and greetings or thanks do not trigger. The rows that are not triggered are only there so the caller can
+    move their cursor with mark_summary_checked(). `previous_summary` and `previous_generated_at` come from
+    chat_info.
+
+    Only chats that already have a chat_info row, which the chat API creates when the visitor writes. A session
+    holding only the greeting saved by /history has no row and is not a lead, so it is skipped.
     """
     query = sql.SQL(
         """
@@ -157,36 +208,72 @@ def find_chats_needing_summary(conn, window: timedelta = SUMMARY_WINDOW) -> list
             ci.request_type                     AS request_type,
             COALESCE(ci.status, 'OPEN')         AS status,
             ci.created_at                       AS created_at,
+            ci.summary                          AS previous_summary,
+            ci.summary_generated_at             AS previous_generated_at,
             COUNT(*)                            AS message_count,
             MIN(h.created_at)                   AS first_message,
-            MAX(h.created_at)                   AS last_message
+            MAX(h.created_at)                   AS last_message,
+            (ci.summary IS NULL OR COALESCE(BOOL_OR(
+                h.created_at > GREATEST(ci.summary_generated_at, ci.summary_checked_at)
+                AND (
+                    (h.message->>'type' = 'human'
+                     AND COALESCE(h.message->'data'->>'content', '') !~* %(trivial)s)
+                    OR (h.message->>'type' = 'ai'
+                        AND COALESCE(h.message->'data'->'additional_kwargs'->>'chatbot0_sender', '')
+                            IN ('human', 'template'))
+                )
+            ), FALSE))                          AS triggered
         FROM {table} h
         JOIN chat_info ci ON ci.session_id = h.session_id::text
         WHERE h.created_at >= NOW() - %(window)s::interval
         GROUP BY
             h.session_id, ci.domain, ci.channel, ci.contact_name, ci.email, ci.request_type,
-            ci.status, ci.created_at, ci.summary, ci.summary_generated_at
+            ci.status, ci.created_at, ci.summary, ci.summary_generated_at, ci.summary_checked_at
         HAVING ci.summary IS NULL
-            OR MAX(h.created_at) > ci.summary_generated_at
+            OR MAX(h.created_at) > GREATEST(ci.summary_generated_at, ci.summary_checked_at)
         ORDER BY last_message DESC;
         """
     ).format(table=sql.Identifier(config.table_name))
     with conn.cursor(row_factory=dict_row) as cur:
-        cur.execute(query, {"window": window})
+        cur.execute(query, {"window": window, "trivial": TRIVIAL_MESSAGE_PATTERN})
         return cur.fetchall()
+
+
+@with_connection
+def mark_summary_checked(conn, checked: dict[str, datetime]) -> int:
+    """
+    Move the cursor of chats that were looked at and skipped: summary_checked_at = the time of their last message
+    seen, so the next run only looks at newer ones. Returns the number of rows updated.
+    """
+    if not checked:
+        return 0
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE chat_info ci
+            SET summary_checked_at = v.checked_at
+            FROM unnest(%s::text[], %s::timestamptz[]) AS v(session_id, checked_at)
+            WHERE ci.session_id = v.session_id;
+            """,
+            (list(checked), list(checked.values())),
+        )
+        return cur.rowcount
 
 
 @with_connection
 def fetch_full_conversation_history(conn, session_id: str) -> list[dict[str, str]]:
     """
     Return every message of one session (not just the window), oldest first,
-    as {"type": "human" | "ai", "content": "..."}. Unknown session gives [].
+    as {"type": "human" | "ai", "content": "...", "created_at": ..., "sender": "human" | "template" | ""}.
+    `sender` is the chatbot0_sender tag: set on AI messages a person wrote. Unknown session gives [].
     """
     query = sql.SQL(
         """
         SELECT
             message->>'type'                               AS type,
-            COALESCE(message->'data'->>'content', '')      AS content
+            COALESCE(message->'data'->>'content', '')      AS content,
+            created_at                                     AS created_at,
+            COALESCE(message->'data'->'additional_kwargs'->>'chatbot0_sender', '') AS sender
         FROM {table}
         WHERE session_id = %(session_id)s::uuid
         ORDER BY created_at, id;
@@ -198,13 +285,25 @@ def fetch_full_conversation_history(conn, session_id: str) -> list[dict[str, str
 
 
 def _format_conversation_transcript(conversation: list[dict[str, str]]) -> str:
-    """Render the messages as 'Visitor: ...' / 'Agent: ...' lines."""
-    label = {"human": "Visitor", "ai": "Agent"}
-    lines = [f"{label.get(m['type'], m['type'])}: {m['content']}" for m in conversation]
+    """Render the messages as 'Visitor: ...' / 'Agent: ...' / 'Team member: ...' lines."""
+    lines = [f"{_label(m)}: {m['content']}" for m in conversation]
     transcript = "\n".join(lines)
     if len(transcript) > MAX_TRANSCRIPT_CHARS:
         transcript = "[earlier messages cut]\n" + transcript[-MAX_TRANSCRIPT_CHARS:]
     return transcript
+
+
+def _label(message: dict[str, Any]) -> str:
+    if message["type"] == "human":
+        return "Visitor"
+    if message["type"] == "ai":
+        return "Team member" if message.get("sender") in TEAM_SENDERS else "Agent"
+    return message["type"]
+
+
+def _fill(template: str, **values: str) -> str:
+    """Put each {name} of *template* in one pass, so a value that contains '{other}' is left as it is."""
+    return re.sub(r"\{(\w+)\}", lambda m: values.get(m.group(1), m.group(0)), template)
 
 
 def _get_summary_prompt_template() -> str:
@@ -239,27 +338,79 @@ def summarise_conversation(conversation: list[dict[str, str]]) -> str:
         # Only the intro message was shown. No need to spend an LLM call.
         return SILENT_SUMMARY
 
-    prompt = _get_summary_prompt_template().replace("{conversation}", _format_conversation_transcript(conversation))
+    prompt = _fill(_get_summary_prompt_template(), conversation=_format_conversation_transcript(conversation))
     llm = get_chat_model()
     response = llm.invoke([HumanMessage(content=prompt)])
     return response.content.strip()
 
 
-@with_connection
-def save_summary(conn, session_id: str, summary: str) -> None:
+def parse_summary_update(text: str) -> tuple[str, str] | None:
     """
-    Set summary and summary_generated_at on the session's chat_info row. Never
-    creates the row: a chat_info row is a lead on the dashboard, and only the
-    chat API makes one.
+    Read the model's {"summary": ..., "update": ...} reply (a code fence or words around it are tolerated).
+    Returns (summary, update) with the update clipped, or None when it is not that JSON or the summary is empty.
+    """
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        data = json.loads(text[start : end + 1])
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    summary, update = data.get("summary"), data.get("update")
+    if not isinstance(summary, str) or not summary.strip():
+        return None
+    update = " ".join(update.split()) if isinstance(update, str) else ""
+    if len(update) > UPDATE_LIMIT:
+        update = update[: UPDATE_LIMIT - 1] + "…"
+    return " ".join(summary.split()), update
+
+
+def summarise_update(
+    conversation: list[dict[str, Any]], previous_summary: str, since: datetime
+) -> tuple[str, str | None]:
+    """
+    One LLM call for a chat that has a summary already: the previous summary, the messages after *since* and a few
+    before them go in; the refreshed summary and a one-line update come out. When the reply is not the expected JSON
+    this falls back to a plain full summary with no update. Raises if the LLM call fails.
+    """
+    first_new = next((i for i, m in enumerate(conversation) if m.get("created_at") and m["created_at"] > since), None)
+    if first_new is None:
+        return summarise_conversation(conversation), None
+    context = conversation[max(0, first_new - UPDATE_CONTEXT_MESSAGES) : first_new]
+    prompt = _fill(
+        SUMMARY_UPDATE_PROMPT_FILE.read_text(encoding="utf-8"),
+        previous_summary=previous_summary,
+        context=_format_conversation_transcript(context) or "(none)",
+        new_messages=_format_conversation_transcript(conversation[first_new:]),
+    )
+    response = get_chat_model().invoke([HumanMessage(content=prompt)])
+    parsed = parse_summary_update(response.content)
+    if parsed is None:
+        logger.warning("[PERIODIC_SUMMARY] update reply was not the expected JSON, making a plain summary")
+        return summarise_conversation(conversation), None
+    summary, update = parsed
+    return summary, update or None
+
+
+@with_connection
+def save_summary(conn, session_id: str, summary: str, update: str | None = None) -> None:
+    """
+    Set summary and summary_generated_at on the session's chat_info row, and the update line (cleared when there
+    is none). The new summary has not been sent to Slack yet, so summary_notified_at is cleared.
+    Never creates the row: a chat_info row is a lead on the dashboard, and only the chat API makes one.
     """
     with conn.cursor() as cur:
         cur.execute(
             """
             UPDATE chat_info
-            SET summary = %s, summary_generated_at = NOW()
+            SET summary = %s, summary_generated_at = NOW(), summary_notified_at = NULL,
+                summary_update = %s,
+                summary_update_at = CASE WHEN %s::text IS NULL THEN NULL ELSE NOW() END
             WHERE session_id = %s;
             """,
-            (summary, session_id),
+            (summary, update, update, session_id),
         )
     logger.info(f"[PERIODIC_SUMMARY] summary saved for session {session_id}")
 
@@ -301,6 +452,7 @@ def find_unnotified_summaries(conn) -> list[dict[str, Any]]:
             ci.domain,
             COALESCE(ci.channel, 'web') AS channel,
             ci.summary,
+            ci.summary_update,
             (SELECT MIN(h.created_at) FROM {table} h
              WHERE h.session_id::text = ci.session_id) AS first_message
         FROM chat_info ci

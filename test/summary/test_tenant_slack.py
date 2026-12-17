@@ -116,10 +116,12 @@ def test_the_periodic_run_still_sends_everything_to_the_global_channel(world, po
     a = world.tenant("A")
     _with_hook(a, HOOK_A)
     global_runs = []
-    monkeypatch.setattr(periodic, "find_chats_needing_summary", lambda: [_session(a["key"], "Alice")])
+    monkeypatch.setattr(
+        periodic, "find_summary_candidates", lambda: [{**_session(a["key"], "Alice"), "triggered": True}]
+    )
     monkeypatch.setattr(periodic, "fetch_full_conversation_history", lambda sid: [{"type": "human", "content": "hi"}])
     monkeypatch.setattr(periodic, "summarise_conversation", lambda conv: "wants a quote")
-    monkeypatch.setattr(periodic, "save_summary", lambda sid, summary: None)
+    monkeypatch.setattr(periodic, "save_summary", lambda sid, summary, update=None: None)
     monkeypatch.setattr(periodic, "find_unnotified_summaries", lambda: [])
     monkeypatch.setattr(periodic, "mark_summaries_notified", lambda ids: len(ids))
     monkeypatch.setattr(periodic, "send_summaries_to_slack", lambda r: global_runs.append(r) or {"sent": 1})
