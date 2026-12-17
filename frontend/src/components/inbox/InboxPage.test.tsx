@@ -82,13 +82,14 @@ describe("chat list", () => {
     renderPage();
     const items = await screen.findAllByRole("listitem");
     expect(items).toHaveLength(3);
-    expect(within(items[0]).getByText("Needs reply")).toBeTruthy();
+    expect(within(items[0]).getByText("Needs attention")).toBeTruthy();
     expect(within(items[0]).getByText("Asked for a person")).toBeTruthy();
     expect(within(items[0]).getByText("Not delivered")).toBeTruthy();
     expect(within(items[1]).getByText("Person replying")).toBeTruthy();
     expect(within(items[1]).getByText("Mina: On it")).toBeTruthy();
     expect(within(items[2]).getByText("Bot: Welcome")).toBeTruthy();
-    expect(screen.getByRole("tab", { name: "Needs reply (1)" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Needs attention (1)" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
     await screen.findByRole("option", { name: "15550001111 - Shop" });
     expect(screen.getByRole("option", { name: "shop.example" })).toBeTruthy();
   });
@@ -106,8 +107,8 @@ describe("chat list", () => {
   it("uses the exact empty-state text for each tab and for a search", async () => {
     renderPage();
     expect(await screen.findByText("No chats yet.")).toBeTruthy();
-    fireEvent.click(screen.getByRole("tab", { name: /Needs reply/ }));
-    expect(await screen.findByText("No chats need a reply.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: /Needs attention/ }));
+    expect(await screen.findByText("No chats need attention.")).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: "Mine" }));
     expect(await screen.findByText("You haven't worked on any chat yet.")).toBeTruthy();
     fireEvent.change(screen.getByPlaceholderText("Search name or number"), { target: { value: "zzz" } });

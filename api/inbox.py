@@ -86,6 +86,38 @@ def hand_back(conversation_id: int):
     return jsonify(service.hand_back(current_user(), conversation_id))
 
 
+@inbox_bp.post("/conversations/bulk")
+@_one_connection()
+@guarded
+@login_required
+def organise_many():
+    return jsonify(service.organise_many(current_user(), _body()))
+
+
+@inbox_bp.post("/conversations/<int:conversation_id>/archive")
+@_one_connection()
+@guarded
+@login_required
+def archive(conversation_id: int):
+    return jsonify(service.organise(current_user(), conversation_id, "archive"))
+
+
+@inbox_bp.post("/conversations/<int:conversation_id>/unarchive")
+@_one_connection()
+@guarded
+@login_required
+def unarchive(conversation_id: int):
+    return jsonify(service.organise(current_user(), conversation_id, "unarchive"))
+
+
+@inbox_bp.post("/conversations/<int:conversation_id>/delete")
+@_one_connection()
+@guarded
+@login_required
+def delete(conversation_id: int):
+    return jsonify(service.organise(current_user(), conversation_id, "delete"))
+
+
 @inbox_bp.post("/conversations/<int:conversation_id>/messages")
 @_one_connection()
 @guarded

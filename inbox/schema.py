@@ -148,6 +148,19 @@ CREATE INDEX IF NOT EXISTS idx_wac_tenant_channel_recent
 -- The web backfill's own high-water mark (the WhatsApp one is last_chat_info_id).
 ALTER TABLE inbox_backfill_state ADD COLUMN IF NOT EXISTS last_web_chat_info_id BIGINT NOT NULL DEFAULT 0;
 
+-- Organising (SMA-174 phase 1b): archive hides a chat from the default list (a new customer message brings it back);
+-- soft delete hides it everywhere and keeps the rows. The partial indexes serve the default list and the Archived view.
+ALTER TABLE wa_conversations ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
+ALTER TABLE wa_conversations ADD COLUMN IF NOT EXISTS archived_by INT;
+ALTER TABLE wa_conversations ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+ALTER TABLE wa_conversations ADD COLUMN IF NOT EXISTS deleted_by INT;
+CREATE INDEX IF NOT EXISTS idx_wac_active_recent ON wa_conversations (last_message_at DESC, id DESC)
+    WHERE deleted_at IS NULL AND archived_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_wac_tenant_active_recent ON wa_conversations (tenant_id, last_message_at DESC, id DESC)
+    WHERE deleted_at IS NULL AND archived_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_wac_tenant_archived_recent ON wa_conversations (tenant_id, last_message_at DESC, id DESC)
+    WHERE archived_at IS NOT NULL AND deleted_at IS NULL;
+
 -- The Zer0 `name` claim, shown as the sender of human messages.
 ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name TEXT;
 """

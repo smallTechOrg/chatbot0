@@ -187,6 +187,15 @@ export interface Lead {
   time: string;
   tenant_id: number | null;
   tenant: string | null;
+  /** The Inbox chat of this lead; null when it has none (older chats before the Inbox). */
+  conversation_id: number | null;
+  /** The latest message of the chat (the lead's creation time when there is no chat). */
+  last_message_at: string;
+  needs_reply: boolean;
+  handoff_requested_at: string | null;
+  suspected_bot_at: string | null;
+  mode: "bot" | "human";
+  archived: boolean;
 }
 
 export const leads = {
@@ -412,7 +421,7 @@ export const admin = {
 // Inbox (spec/api.md): WhatsApp and website conversations, polled with opaque `since` cursors.
 // ---------------------------------------------------------------------------------------------------------------
 
-export type InboxView = "all" | "needs_reply" | "mine";
+export type InboxView = "all" | "needs_reply" | "mine" | "archived";
 export type InboxChannel = "whatsapp" | "web";
 export type ConversationMode = "bot" | "human";
 export type MessageDirection = "in" | "out" | "event";
@@ -441,6 +450,8 @@ export interface InboxConversation {
   /** When the system stopped the bot because the chat looks automated; null when it did not. */
   suspected_bot_at: string | null;
   needs_reply: boolean;
+  /** When the chat was archived; null when it is in the list. A new customer message clears it. */
+  archived_at: string | null;
   last_inbound_at: string | null;
   /** last_inbound_at + 24 h; null when the customer never wrote. */
   window_closes_at: string | null;
@@ -486,12 +497,19 @@ export interface InboxMessage {
   updated_at: string;
 }
 
+export type InboxBulkAction = "archive" | "unarchive" | "delete";
+export type InboxBulkResult = "changed" | "unchanged" | "not_found";
+
 export interface InboxFilters {
   view?: InboxView;
   q?: string;
   channel?: InboxChannel;
   connection_id?: string;
   domain?: string;
+  /** Last message at or after this moment (ISO). */
+  from?: string;
+  /** Last message before this moment (ISO). */
+  to?: string;
   /** Admins only. */
   tenant_id?: number;
 }
@@ -533,6 +551,8 @@ function filterParams(filters: InboxFilters): Record<string, string | number | u
     channel: filters.channel,
     connection_id: filters.connection_id,
     domain: filters.domain,
+    from: filters.from,
+    to: filters.to,
     tenant_id: filters.tenant_id,
   };
 }
@@ -597,6 +617,18 @@ export const inbox = {
       body: input,
     }),
   /** Start a chat with a template. 201 for a new chat, 200 when the number already had one (the template is sent there). */
+  archive: (id: number) =>
+    request<{ conversation: InboxConversation; changed: boolean }>(`${conversationPath(id)}/archive`, { method: "POST" }),
+  unarchive: (id: number) =>
+    request<{ conversation: InboxConversation; changed: boolean }>(`${conversationPath(id)}/unarchive`, { method: "POST" }),
+  /** Hides the chat for everyone (it stays in the database). */
+  remove: (id: number) => request<{ changed: boolean }>(`${conversationPath(id)}/delete`, { method: "POST" }),
+  /** One call for up to 100 chats; the answer says what happened to each id. */
+  bulk: (ids: number[], action: InboxBulkAction) =>
+    request<{ results: Record<string, InboxBulkResult> }>("/api/inbox/conversations/bulk", {
+      method: "POST",
+      body: { ids, action },
+    }),
   startChat: (input: InboxStartChatInput) =>
     request<{ conversation: InboxConversation; message: InboxMessage }>("/api/inbox/conversations", {
       method: "POST",

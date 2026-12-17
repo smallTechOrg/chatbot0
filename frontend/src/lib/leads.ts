@@ -1,6 +1,7 @@
 // Filtering, counting and paging of the lead list, kept apart from the components so they can be tested.
 
 import type { Lead, LeadStatus } from "@/lib/api";
+import { inRange, type DateRange } from "@/lib/inbox";
 
 export type StatusFilter = "ALL" | LeadStatus;
 
@@ -9,6 +10,12 @@ export interface LeadFilter {
   status: StatusFilter;
   /** "" means every website. */
   domain: string;
+  /** Only chats on this channel; "" or missing means both. */
+  channel?: "" | "web" | "whatsapp";
+  /** Only leads whose latest message falls in this range. */
+  range?: DateRange;
+  /** Archived chats are hidden unless this is true. */
+  showArchived?: boolean;
 }
 
 export const PAGE_SIZE = 10;
@@ -23,8 +30,30 @@ function matches(lead: Lead, query: string): boolean {
 
 export function filterLeads(leads: readonly Lead[], filter: LeadFilter): Lead[] {
   return leads.filter(
-    (l) => (filter.status === "ALL" || l.status === filter.status) && (!filter.domain || l.domain === filter.domain) && matches(l, filter.query),
+    (l) =>
+      (filter.status === "ALL" || l.status === filter.status) &&
+      (!filter.domain || l.domain === filter.domain) &&
+      (!filter.channel || l.channel === filter.channel) &&
+      (filter.showArchived || !l.archived) &&
+      inRange(l.last_message_at, filter.range ?? {}) &&
+      matches(l, filter.query),
   );
+}
+
+export interface Attention {
+  label: string;
+  tone: "bad" | "gold" | "line";
+}
+
+/** The badges of a lead's chat, most urgent first: asked for a person, possible bot, needs attention, a person has it. */
+export function attentionOf(lead: Pick<Lead, "needs_reply" | "handoff_requested_at" | "suspected_bot_at" | "mode" | "archived">): Attention[] {
+  const out: Attention[] = [];
+  if (lead.handoff_requested_at) out.push({ label: "Asked for a person", tone: "bad" });
+  if (lead.suspected_bot_at) out.push({ label: "Possible bot", tone: "bad" });
+  if (lead.needs_reply) out.push({ label: "Needs attention", tone: "gold" });
+  if (lead.mode === "human") out.push({ label: "A person has it", tone: "line" });
+  if (lead.archived) out.push({ label: "Archived", tone: "line" });
+  return out;
 }
 
 export function statusCounts(leads: readonly Lead[]): Record<StatusFilter, number> {

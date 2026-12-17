@@ -215,6 +215,7 @@ def test_a_web_chat_shows_read_only_in_the_browser(page, live_world):
         expect(row.get_by_text(key)).to_be_visible()
 
         # the channel filter keeps web chats and hides the others
+        chat_list.get_by_role("button", name="Filters").click()
         chat_list.get_by_role("button", name="WhatsApp", exact=True).click()
         expect(row).to_be_hidden()
         chat_list.get_by_role("button", name="Web", exact=True).click()
@@ -343,3 +344,191 @@ def test_template_picker_stays_in_the_viewport(page, live_world, inbox_world):
             ],
         }
     ]
+
+
+def _in_viewport(page, locator) -> None:
+    box = locator.bounding_box()
+    width = page.viewport_size["width"]
+    assert box is not None and box["x"] >= 0 and box["x"] + box["width"] <= width, (box, width)
+
+
+@pytest.mark.parametrize("page", SIZES, indirect=True)
+def test_bulk_archive_restore_and_delete_in_the_browser(page, live_world):
+    """Choose chats, archive them after a confirm, find them under Archived, restore one, let a customer message
+    bring another back, and delete one from the thread menu."""
+    from playwright.sync_api import expect
+
+    live = live_world
+    people = {}
+    for name in ("Zed One", "Zed Two", "Zed Three"):
+        people[name] = live.new_customer()
+        live.customer_says(people[name], f"Hello, this is {name}", name=name)
+    page.goto(f"{live.server.url}/dashboard/inbox/")
+    chat_list = page.get_by_label("Chat list")
+    rows = {name: chat_list.get_by_role("button", name=name) for name in people}
+    for row in rows.values():
+        expect(row).to_be_visible()
+
+    # choose two and archive them
+    chat_list.get_by_role("button", name="Select", exact=True).click()
+    chat_list.get_by_label("Select Zed One").check()
+    chat_list.get_by_label("Select Zed Two").check()
+    expect(chat_list.get_by_text("2 selected")).to_be_visible()
+    toolbar = chat_list.get_by_role("toolbar", name="Chat actions")
+    toolbar.get_by_role("button", name="Archive").click()
+    dialog = page.get_by_role("dialog", name="Archive 2 chats?")
+    expect(dialog).to_be_visible()
+    _in_viewport(page, dialog)
+    dialog.get_by_role("button", name="Archive").click()
+    expect(page.get_by_text("2 chats archived.")).to_be_visible()
+    expect(rows["Zed One"]).to_be_hidden()
+    expect(rows["Zed Two"]).to_be_hidden()
+    expect(rows["Zed Three"]).to_be_visible()
+
+    # they are under Archived, where the toolbar offers Restore
+    chat_list.get_by_role("tab", name="Archived").click()
+    expect(rows["Zed One"]).to_be_visible()
+    expect(rows["Zed Two"]).to_be_visible()
+    expect(rows["Zed Three"]).to_be_hidden()
+    chat_list.get_by_label("Select Zed One").check()
+    expect(toolbar.get_by_role("button", name="Archive")).to_have_count(0)
+    toolbar.get_by_role("button", name="Restore").click()
+    page.get_by_role("dialog", name="Restore 1 chat?").get_by_role("button", name="Restore").click()
+    expect(rows["Zed One"]).to_be_hidden()
+
+    # a new customer message brings an archived chat back by itself
+    live.customer_says(people["Zed Two"], "I am back", name="Zed Two")
+    expect(rows["Zed Two"]).to_be_hidden(timeout=POLL_MS)
+    chat_list.get_by_role("tab", name="All", exact=True).click()
+    for name in people:
+        expect(rows[name]).to_be_visible()
+    toolbar.get_by_role("button", name="Cancel").click()
+
+    # delete from the thread menu: gone from the list and from the Archived view
+    rows["Zed Three"].click()
+    chat = page.get_by_label("Chat", exact=True)
+    expect(chat.get_by_text("Hello, this is Zed Three")).to_be_visible()
+    chat.get_by_role("button", name="Actions").click()
+    chat.get_by_role("menuitem", name="Delete").click()
+    confirm = page.get_by_role("dialog", name="Delete this chat?")
+    expect(confirm.get_by_text("hides the chat for everyone")).to_be_visible()
+    confirm.get_by_role("button", name="Delete").click()
+    expect(chat_list).to_be_visible()
+    expect(rows["Zed Three"]).to_be_hidden()
+    assert live.api().get(f"/api/inbox/conversations/{live.conversation_id(people['Zed Three'])}").status_code == 404
+
+
+@pytest.mark.parametrize("page", SIZES, indirect=True)
+def test_the_filter_bar_fits_and_filters_in_the_browser(page, live_world):
+    """The compact filter bar works at a phone width: nothing overflows, channel and date narrow the list."""
+    import uuid
+
+    from playwright.sync_api import expect
+
+    from core import db_pool
+    from inbox import repository
+
+    live = live_world
+    wa_id = live.new_customer()
+    live.customer_says(wa_id, "Hello on WhatsApp", name="Filter WhatsApp")
+    session_id = str(uuid.uuid4())
+    live.world.sessions.append(session_id)
+    repository.record_web_exchange(session_id, live.tenant["key"], "Hello on the web", "Hi!", 0.2)
+    try:
+        page.goto(f"{live.server.url}/dashboard/inbox/")
+        chat_list = page.get_by_label("Chat list")
+        whatsapp_row = chat_list.get_by_role("button", name="Filter WhatsApp")
+        web_row = chat_list.get_by_role("button", name=f"Web visitor {session_id[-4:]}")
+        expect(whatsapp_row).to_be_visible()
+        expect(web_row).to_be_visible()
+
+        chat_list.get_by_role("button", name="Filters").click()
+        for control in (
+            chat_list.get_by_role("group", name="Channel"),
+            chat_list.get_by_label("WhatsApp number"),
+            chat_list.get_by_label("Site"),
+            chat_list.get_by_label("Date"),
+            chat_list.get_by_role("tablist"),
+            chat_list.get_by_role("button", name="Filters"),
+        ):
+            expect(control).to_be_visible()
+            _in_viewport(page, control)
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+        chat_list.get_by_role("button", name="Web", exact=True).click()
+        expect(whatsapp_row).to_be_hidden()
+        expect(web_row).to_be_visible()
+        chat_list.get_by_role("button", name="All channels").click()
+        expect(whatsapp_row).to_be_visible()
+
+        chat_list.get_by_label("Date").select_option("today")
+        expect(chat_list.get_by_role("button", name="Filters (1)")).to_be_visible()
+        expect(whatsapp_row).to_be_visible()
+        with db_pool.get_connection() as conn:
+            conn.execute(
+                "UPDATE wa_conversations SET last_message_at = now() - interval '10 days' WHERE session_id = %s",
+                (session_id,),
+            )
+        chat_list.get_by_label("Date").select_option("any")
+        chat_list.get_by_label("Date").select_option("7d")
+        expect(web_row).to_be_hidden()
+        expect(whatsapp_row).to_be_visible()
+        chat_list.get_by_label("Date").select_option("30d")
+        expect(web_row).to_be_visible()
+        chat_list.get_by_label("Date").select_option("custom")
+        _in_viewport(page, chat_list.get_by_label("From"))
+        _in_viewport(page, chat_list.get_by_label("To"))
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    finally:
+        with db_pool.get_connection() as conn:
+            conn.execute("DELETE FROM wa_conversations WHERE session_id = %s", (session_id,))
+
+
+@pytest.mark.parametrize("page", SIZES, indirect=True)
+def test_the_leads_page_sorts_by_last_message_and_opens_the_inbox(page, live_world):
+    import re
+    import uuid
+
+    from playwright.sync_api import expect
+
+    from core import db_pool
+    from inbox import repository
+
+    live = live_world
+    key = live.tenant["key"]
+    token = uuid.uuid4().hex[:6]
+    older, newer = f"Lead Older {token}", f"Lead Newer {token}"
+    sessions = {older: live.world.lead(key, older), newer: live.world.lead(key, newer)}
+    for sid in sessions.values():
+        repository.record_web_exchange(sid, key, "Do you have a price list?", "Yes.", 0.2)
+    try:
+        with db_pool.get_connection() as conn:
+            # the older lead was created last, but its chat is two days old
+            conn.execute(
+                "UPDATE wa_conversations SET last_message_at = now() - interval '2 days' WHERE session_id = %s",
+                (sessions[older],),
+            )
+            conn.execute("UPDATE chat_info SET created_at = now() WHERE session_id = %s", (sessions[older],))
+            conn.execute(
+                "UPDATE chat_info SET created_at = now() - interval '5 days' WHERE session_id = %s", (sessions[newer],)
+            )
+            conversation_id = conn.execute(
+                "SELECT id FROM wa_conversations WHERE session_id = %s", (sessions[newer],)
+            ).fetchone()[0]
+        page.goto(f"{live.server.url}/dashboard/")
+        names = page.get_by_role("button", name=re.compile(f"Lead (Older|Newer) {token}"))
+        expect(names).to_have_count(2)
+        assert [t.strip() for t in names.all_text_contents()] == [newer, older]
+
+        page.get_by_role("button", name="WhatsApp", exact=True).click()
+        expect(names).to_have_count(0)
+        page.get_by_role("button", name="Web", exact=True).click()
+        expect(names).to_have_count(2)
+
+        row = page.get_by_role("row").filter(has_text=newer)
+        row.get_by_role("link", name="Open in Inbox").click()
+        page.wait_for_url(re.compile(rf"/dashboard/inbox/\?c={conversation_id}$"))
+        expect(page.get_by_label("Chat", exact=True).get_by_text("Do you have a price list?")).to_be_visible()
+    finally:
+        with db_pool.get_connection() as conn:
+            conn.execute("DELETE FROM wa_conversations WHERE session_id = ANY(%s)", (list(sessions.values()),))

@@ -164,8 +164,8 @@ def list_leads(conn, tenant_id: int | None = None) -> list[dict[str, Any]]:
     """Leads of one tenant (None: every tenant), each with its tenant's name. Same rows as the legacy list."""
     query = sql.SQL("""
             SELECT
-                session_id,
-                COALESCE(contact_name, '') as name,
+                chat_info.session_id,
+                COALESCE(chat_info.contact_name, '') as name,
                 COALESCE(email, '') as email,
                 COALESCE(mobile, '') as mobile_number,
                 COALESCE(country, '') as country,
@@ -174,22 +174,31 @@ def list_leads(conn, tenant_id: int | None = None) -> list[dict[str, Any]]:
                 COALESCE(summary, '') as summary,
                 COALESCE(summary_update, '') as summary_update,
                 summary_update_at,
-                domain,
-                COALESCE(channel, 'web') as channel,
-                created_at as time,
+                chat_info.domain,
+                COALESCE(chat_info.channel, 'web') as channel,
+                chat_info.created_at as time,
                 (SELECT d.tenant_id FROM domains d WHERE d.key = chat_info.domain ORDER BY d.id LIMIT 1) AS tenant_id,
                 (SELECT t.name FROM domains d JOIN tenants t ON t.id = d.tenant_id
-                  WHERE d.key = chat_info.domain ORDER BY d.id LIMIT 1) AS tenant
+                  WHERE d.key = chat_info.domain ORDER BY d.id LIMIT 1) AS tenant,
+                c.id AS conversation_id,
+                COALESCE(c.last_message_at, chat_info.created_at) AS last_message_at,
+                COALESCE(c.needs_reply, FALSE) AS needs_reply,
+                c.handoff_requested_at,
+                c.suspected_bot_at,
+                COALESCE(c.mode, 'bot') AS mode,
+                (c.archived_at IS NOT NULL) AS archived
             FROM chat_info
+            LEFT JOIN wa_conversations c ON c.session_id = chat_info.session_id
             WHERE is_active is TRUE
+              AND c.deleted_at IS NULL
               AND (%(tenant)s::int IS NULL
-                   OR domain IN (SELECT key FROM domains WHERE tenant_id = %(tenant)s::int))
+                   OR chat_info.domain IN (SELECT key FROM domains WHERE tenant_id = %(tenant)s::int))
               AND EXISTS (
                   SELECT 1 FROM {table} h
                   WHERE h.session_id::text = chat_info.session_id
                     AND h.message->>'type' = 'human'
               )
-            ORDER BY created_at DESC;
+            ORDER BY COALESCE(c.last_message_at, chat_info.created_at) DESC, chat_info.created_at DESC;
         """).format(table=sql.Identifier(config.table_name))
     with conn.cursor(row_factory=dict_row) as cur:
         cur.execute(query, {"tenant": tenant_id})

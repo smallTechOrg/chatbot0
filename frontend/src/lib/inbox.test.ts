@@ -2,8 +2,11 @@ import { describe, expect, it } from "vitest";
 import type { InboxConversation, InboxConversationChange, InboxMessage } from "./api";
 import {
   applyListChanges,
+  dateRange,
   displayName,
   formatListTime,
+  inRange,
+  matchesView,
   mergeById,
   normalizeRecipient,
   paramCount,
@@ -59,6 +62,7 @@ function conv(over: Partial<InboxConversation> = {}): InboxConversation {
     handoff_requested_at: null,
     suspected_bot_at: null,
     needs_reply: false,
+    archived_at: null,
     last_inbound_at: null,
     window_closes_at: null,
     last_message_at: "2026-12-09T10:00:00+00:00",
@@ -356,5 +360,46 @@ describe("normalizeRecipient", () => {
     expect(normalizeRecipient("1234567890123456")).toBeNull();
     expect(normalizeRecipient("98765abc43210")).toBeNull();
     expect(normalizeRecipient("")).toBeNull();
+  });
+});
+
+describe("matchesView", () => {
+  it("keeps archived chats out of every view but Archived", () => {
+    const archived = { archived_at: "2026-12-17T10:00:00Z", needs_reply: true };
+    const live = { archived_at: null, needs_reply: false };
+    expect(matchesView("all", archived)).toBe(false);
+    expect(matchesView("needs_reply", archived)).toBe(false);
+    expect(matchesView("archived", archived)).toBe(true);
+    expect(matchesView("archived", live)).toBe(false);
+    expect(matchesView("all", live)).toBe(true);
+    expect(matchesView("needs_reply", live)).toBe(false);
+    expect(matchesView("needs_reply", { archived_at: null, needs_reply: true })).toBe(true);
+  });
+});
+
+describe("dateRange", () => {
+  const now = new Date(2026, 11, 17, 15, 30); // 17 Dec 2026, local
+  it("any time has no bounds", () => {
+    expect(dateRange("any", "", "", now)).toEqual({});
+  });
+  it("today starts at local midnight; 7 and 30 days count today as the first day", () => {
+    expect(dateRange("today", "", "", now).from).toBe(new Date(2026, 11, 17).toISOString());
+    expect(dateRange("7d", "", "", now).from).toBe(new Date(2026, 11, 11).toISOString());
+    expect(dateRange("30d", "", "", now).from).toBe(new Date(2026, 10, 18).toISOString());
+  });
+  it("a custom range includes the whole last day and ignores a bad date", () => {
+    expect(dateRange("custom", "2026-12-01", "2026-12-05", now)).toEqual({
+      from: new Date(2026, 11, 1).toISOString(),
+      to: new Date(2026, 11, 6).toISOString(),
+    });
+    expect(dateRange("custom", "nonsense", "", now)).toEqual({ from: undefined, to: undefined });
+  });
+  it("inRange applies both bounds, the end exclusive", () => {
+    const range = { from: "2026-12-01T00:00:00Z", to: "2026-12-06T00:00:00Z" };
+    expect(inRange("2026-12-03T10:00:00Z", range)).toBe(true);
+    expect(inRange("2026-11-30T23:59:59Z", range)).toBe(false);
+    expect(inRange("2026-12-06T00:00:00Z", range)).toBe(false);
+    expect(inRange(null, range)).toBe(false);
+    expect(inRange(null, {})).toBe(true);
   });
 });

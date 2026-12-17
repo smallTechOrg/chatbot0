@@ -167,6 +167,10 @@ second round of queries. One short transaction, about 7 round trips on one poole
    the web conversation and locks the row in one statement. The `WHERE` means a visitor who sends a WhatsApp chat's
    session id can never write into it (nothing is recorded; a warning is logged). Tenant is the owner of the domain
    key, `contact_name` comes from `chat_info` in the same statement.
+   The same `RETURNING` also says whether the chat was archived (read from the row as it was before the statement): if
+   so, the chat is un-archived and an event line "Un-archived: new message" is added before the visitor's message (one
+   extra statement, only then). A deleted chat is not un-archived and stays deleted (SMA-174 phase 1b). WhatsApp does
+   the same in `record_inbound`, using the row it already locks.
 2. New chat only: `import_session_history` brings in the bot history older than `live_since` (the greeting).
 3. Inserts the visitor's message (`in`/`customer`/`received`, dated `elapsed` seconds back, the time the request
    began) and the bot's (`out`/`bot`/`sent`).

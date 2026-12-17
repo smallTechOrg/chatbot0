@@ -2,14 +2,20 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiError, leads as leadsApi, type Lead } from "@/lib/api";
+import { DATE_PRESETS, dateRange, type DatePreset } from "@/lib/inbox";
 import { PAGE_SIZE, domainsOf, filterLeads, paginate, planUsageMessage, planUsagePercent, statusCounts, type StatusFilter } from "@/lib/leads";
 import { alertError, btnSecondary, card, input } from "./classes";
 import LeadRow from "./LeadRow";
 import { useMe } from "./SessionContext";
 
 const FILTERS: StatusFilter[] = ["ALL", "OPEN", "QUALIFYING", "CLOSED"];
+const CHANNELS: { value: "" | "whatsapp" | "web"; label: string }[] = [
+  { value: "", label: "All channels" },
+  { value: "whatsapp", label: "WhatsApp" },
+  { value: "web", label: "Web" },
+];
 
-/** The leads of the signed-in account: search, status and website filters, pages, and each lead's chat. */
+/** The leads of the signed-in account, newest message first: search, status, channel, website and date filters, pages, and each lead's chat. */
 export default function LeadsDashboard() {
   const { me } = useMe();
   const usage = planUsageMessage({ ...me.tenant });
@@ -19,6 +25,11 @@ export default function LeadsDashboard() {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<StatusFilter>("ALL");
   const [domain, setDomain] = useState("");
+  const [channel, setChannel] = useState<"" | "whatsapp" | "web">("");
+  const [preset, setPreset] = useState<DatePreset>("any");
+  const [customFrom, setCustomFrom] = useState("");
+  const [customTo, setCustomTo] = useState("");
+  const [showArchived, setShowArchived] = useState(false);
   const [page, setPage] = useState(1);
 
   const load = useCallback(async () => {
@@ -36,7 +47,11 @@ export default function LeadsDashboard() {
 
   const counts = useMemo(() => statusCounts(leads ?? []), [leads]);
   const domains = useMemo(() => domainsOf(leads ?? []), [leads]);
-  const filtered = useMemo(() => filterLeads(leads ?? [], { query, status, domain }), [leads, query, status, domain]);
+  const range = dateRange(preset, customFrom, customTo, Date.now());
+  const filtered = useMemo(
+    () => filterLeads(leads ?? [], { query, status, domain, channel, showArchived, range: { from: range.from, to: range.to } }),
+    [leads, query, status, domain, channel, showArchived, range.from, range.to],
+  );
   const shown = paginate(filtered, page);
 
   if (error) {
@@ -90,6 +105,51 @@ export default function LeadsDashboard() {
             </select>
           </div>
         )}
+        <div role="group" aria-label="Filter by channel" className="flex gap-2">
+          {CHANNELS.map((c) => (
+            <button
+              key={c.value}
+              type="button"
+              aria-pressed={channel === c.value}
+              onClick={() => { setChannel(c.value); setPage(1); }}
+              className={`min-h-10 rounded-full border px-3 text-xs font-bold ${channel === c.value ? "border-ink bg-ink text-readme" : "border-line bg-surface"}`}
+            >
+              {c.label}
+            </button>
+          ))}
+        </div>
+        <div>
+          <label htmlFor="date" className="mb-1 block text-sm font-semibold">
+            Last message
+          </label>
+          <select id="date" className={input} value={preset} onChange={(e) => { setPreset(e.target.value as DatePreset); setPage(1); }}>
+            {DATE_PRESETS.map((p) => (
+              <option key={p.value} value={p.value}>
+                {p.label}
+              </option>
+            ))}
+          </select>
+        </div>
+        {preset === "custom" && (
+          <>
+            <div>
+              <label htmlFor="date-from" className="mb-1 block text-sm font-semibold">
+                From
+              </label>
+              <input id="date-from" type="date" className={input} value={customFrom} onChange={(e) => { setCustomFrom(e.target.value); setPage(1); }} />
+            </div>
+            <div>
+              <label htmlFor="date-to" className="mb-1 block text-sm font-semibold">
+                To
+              </label>
+              <input id="date-to" type="date" className={input} value={customTo} onChange={(e) => { setCustomTo(e.target.value); setPage(1); }} />
+            </div>
+          </>
+        )}
+        <label className="flex min-h-10 items-center gap-2 text-sm font-semibold">
+          <input type="checkbox" className="h-4 w-4 accent-ink" checked={showArchived} onChange={(e) => { setShowArchived(e.target.checked); setPage(1); }} />
+          Show archived
+        </label>
         <div role="group" aria-label="Filter by status" className="flex gap-2">
           {FILTERS.map((f) => (
             <button
@@ -116,7 +176,7 @@ export default function LeadsDashboard() {
                 <th scope="col" className="px-3 py-3">Visitor</th>
                 <th scope="col" className="px-3 py-3">Where</th>
                 <th scope="col" className="px-3 py-3">Status</th>
-                <th scope="col" className="px-3 py-3">When</th>
+                <th scope="col" className="px-3 py-3">Last message</th>
               </tr>
             </thead>
             <tbody>

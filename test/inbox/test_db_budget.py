@@ -120,6 +120,9 @@ BUDGETS = {
     "send": (2, 24),
     "send_template": (3, 26),  # two Graph calls here: the template list (cache is cold) and the send
     "handback": (1, 12),
+    "archive": (1, 9),  # measured 9: sign-in 3, tenant check, BEGIN + lock + update + event line + COMMIT, read back
+    "bulk_unarchive": (1, 8),  # measured 8: the same without the read back, for any number of chats
+    "bulk_delete": (1, 8),
 }
 
 
@@ -148,6 +151,13 @@ def test_inbox_requests_stay_within_their_database_budget(app, meta, world_, mon
             headers=headers,
         ),
         "handback": lambda: http.post(f"{BASE}/conversations/{cid}/handback", headers=headers),
+        "archive": lambda: http.post(f"{BASE}/conversations/{cid}/archive", headers=headers),
+        "bulk_unarchive": lambda: http.post(
+            f"{BASE}/conversations/bulk", json={"ids": [cid], "action": "unarchive"}, headers=headers
+        ),
+        "bulk_delete": lambda: http.post(
+            f"{BASE}/conversations/bulk", json={"ids": [cid], "action": "delete"}, headers=headers
+        ),
     }
     db_pool.max_borrow_depth_seen = 0
     seen = {}
