@@ -289,6 +289,25 @@ def test_a_test_panel_send_appears_in_the_inbox_as_a_system_message_and_keeps_th
     assert inbox_repo.thread(conversation["id"], None, 10)[0]["status"] == "delivered"
 
 
+def test_a_send_to_a_number_without_country_code_uses_metas_wa_id_everywhere(app, setup, graph):
+    from inbox import repository as inbox_repo
+
+    c = setup["connection"](setup["a"])
+    graph["send"] = GraphResult(
+        True, {"messages": [{"id": "wamid.TEST2"}], "contacts": [{"input": "9876543210", "wa_id": TO}]}
+    )
+    client, csrf = as_user(app, "a@outreach-test.invalid")
+    out = send(client, csrf, c["id"], to="9876543210").get_json()["result"]
+    assert out["ok"] and out["to"] == f"+{TO}"
+    rows = client.get(f"/api/whatsapp/connections/{c['id']}/outbound").get_json()["outbound"]
+    assert rows[0]["to"] == TO
+    assert inbox_repo.get_conversation(out["conversation_id"])["wa_id"] == TO
+    assert read_history(session_id_for(c["phone_number_id"], TO))[0]["type"] == "ai"
+    # the customer's reply (webhook `from` is the full ID) joins the same chat
+    reply = inbox_repo.record_inbound(c, TO, None, "wamid.REPLY", "text", "yes")
+    assert reply.conversation_id == out["conversation_id"]
+
+
 def test_a_refused_test_panel_send_is_in_the_inbox_as_failed(app, setup, graph):
     from inbox import repository as inbox_repo
 
