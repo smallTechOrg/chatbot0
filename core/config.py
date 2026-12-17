@@ -117,6 +117,8 @@ BOT_LOOP_ENABLED = os.getenv("CHATBOT0_BOT_LOOP_ENABLED", "true").lower() == "tr
 # The same customer text this many times within this many minutes.
 BOT_LOOP_REPEAT_COUNT = int(os.getenv("CHATBOT0_BOT_LOOP_REPEAT_COUNT", "3"))
 BOT_LOOP_REPEAT_MINUTES = int(os.getenv("CHATBOT0_BOT_LOOP_REPEAT_MINUTES", "10"))
+# Shorter texts never count as repeats: a waiting customer may send "hi" or "ok" several times; auto-replies are long.
+BOT_LOOP_REPEAT_MIN_CHARS = int(os.getenv("CHATBOT0_BOT_LOOP_REPEAT_MIN_CHARS", "20"))
 # More than this many customer messages within this many seconds.
 BOT_LOOP_BURST_COUNT = int(os.getenv("CHATBOT0_BOT_LOOP_BURST_COUNT", "10"))
 BOT_LOOP_BURST_SECONDS = int(os.getenv("CHATBOT0_BOT_LOOP_BURST_SECONDS", "120"))

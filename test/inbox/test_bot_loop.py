@@ -23,9 +23,18 @@ def test_normalise_ignores_case_spaces_and_digits():
 
 def test_the_same_text_three_times_in_ten_minutes_is_a_repeat():
     rows = newest_first(
-        row("customer", 0, "Order 123"), row("customer", 200, "order 456"), row("customer", 500, "ORDER 7")
+        row("customer", 0, "Thanks for your message, order 123"),
+        row("customer", 200, "thanks for your message, order 456"),
+        row("customer", 500, "THANKS FOR YOUR MESSAGE, ORDER 7"),
     )
     assert bot_loop.check(rows) == "repeat"
+
+
+def test_short_texts_never_count_as_repeats():
+    """A waiting customer who sends "hi" or "ok?" again and again is a person, not a loop."""
+    for text in ("hi", "ok?", "hello are you there"):
+        rows = newest_first(*(row("customer", i * 60, text) for i in range(5)))
+        assert bot_loop.check(rows) is None
 
 
 def test_the_same_text_twice_or_spread_over_more_than_ten_minutes_is_not():

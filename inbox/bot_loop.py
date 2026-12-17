@@ -3,7 +3,8 @@ Bot-loop detection: does this WhatsApp chat look like two bots talking to each o
 
 Deterministic and cheap: no LLM, one query over the chat's recent messages (inbox_repo.recent_for_loop), then plain
 counting here. Two signals (limits in core/config.py, BOT_LOOP_*):
-  repeat: the same customer text (case, spaces and digits ignored) several times within a few minutes.
+  repeat: the same customer text (case, spaces and digits ignored; at least BOT_LOOP_REPEAT_MIN_CHARS long)
+          several times within a few minutes.
   fast:   too many customer messages in a short time, or a run of bot replies each answered within seconds.
 A redelivered message is never recorded twice, so it never counts. Also holds BOT_LOOP_REPLY, the fixed closing
 line sent when a loop is found.
@@ -56,7 +57,8 @@ def _repeat(customer: list[dict], newest) -> str | None:
     texts = Counter(
         normalise(r["body"]) for r in customer if r["kind"] == "text" and r["body"] and r["created_at"] >= since
     )
-    texts.pop("", None)
+    for text in [t for t in texts if len(t) < config.BOT_LOOP_REPEAT_MIN_CHARS]:
+        del texts[text]  # "hi", "ok", "?" sent again by a waiting person are not a loop
     return "repeat" if texts and max(texts.values()) >= config.BOT_LOOP_REPEAT_COUNT else None
 
 

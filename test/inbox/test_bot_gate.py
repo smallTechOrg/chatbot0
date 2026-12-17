@@ -662,18 +662,23 @@ def _age(env: Env, conversation_id: int, seconds: int) -> None:
         )
 
 
+AUTO = "Thanks for your message, we will get back to you soon."  # an auto-reply
+AUTO_2 = "This is an automated message. Our office is closed."
+
+
 def _loop_texts(env: Env) -> list[str]:
     return [r["body"] for r in env.rows(env.conversation()["id"]) if r["sender"] == "bot"]
 
 
 def test_the_same_text_three_times_stops_the_bot_pauses_the_chat_and_alerts_once(env):
-    env.text("Your code is 4821")
-    env.text("your code is 77")
+    env.text("Your verification code is 4821")
+    env.text("your verification code is 77")
     assert env.sent == ["Bot answer", "Bot answer"]
-    env.text("YOUR CODE IS 9")
+    env.text("YOUR VERIFICATION CODE IS 9")
     conv = env.conversation()
     assert env.sent[-1] == bot_loop.BOT_LOOP_REPLY and len(env.sent) == 3
-    assert env.drafts == ["Your code is 4821", "your code is 77"]  # no LLM call was spent on the third
+    # no LLM call was spent on the third
+    assert env.drafts == ["Your verification code is 4821", "your verification code is 77"]
     assert conv["mode"] == "human" and conv["mode_changed_by"] is None and conv["suspected_bot_at"] is not None
     assert conv["needs_reply"] is True and conv["handoff_requested_at"] is None
     events = [r for r in env.rows(conv["id"]) if r["direction"] == "event"]
@@ -690,7 +695,7 @@ def test_the_same_text_three_times_stops_the_bot_pauses_the_chat_and_alerts_once
 
 
 def test_after_the_pause_the_bot_stays_silent_and_the_waiting_alert_applies(env):
-    for text in ("same", "same", "same"):
+    for text in (AUTO, AUTO, AUTO):
         env.text(text)
     sent, drafts, posts = list(env.sent), list(env.drafts), len(env.posts)
     env.text("anyone there?")
@@ -735,22 +740,22 @@ def test_more_than_ten_messages_in_two_minutes_stops_the_bot(env, monkeypatch):
 
 
 def test_the_closing_line_goes_through_the_gate_when_a_person_took_over_first(env):
-    env.text("again")
-    env.text("again")
+    env.text(AUTO)
+    env.text(AUTO)
     conv = env.conversation()
     inbox_repo.set_mode(conv["id"], "human", _staff(env), "button")
-    env.text("again")  # human mode: not even the loop check runs
+    env.text(AUTO)  # human mode: not even the loop check runs
     assert env.sent == ["Bot answer", "Bot answer"] and len(env.rows(conv["id"])) > 0
     assert env.conversation()["suspected_bot_at"] is None
 
 
 def test_a_takeover_landing_before_the_pause_leaves_the_person_in_charge(env):
-    env.text("again")
-    env.text("again")
+    env.text(AUTO)
+    env.text(AUTO)
     conv = env.conversation()
     staff = _staff(env)
     env.on_send = lambda: inbox_repo.set_mode(conv["id"], "human", staff, "button")
-    env.text("again")
+    env.text(AUTO)
     after = env.conversation()
     assert after["mode"] == "human" and after["suspected_bot_at"] is None and after["mode_changed_by"] == staff["id"]
     assert env.posts == []  # the pause did not happen, so no alert
@@ -758,7 +763,7 @@ def test_a_takeover_landing_before_the_pause_leaves_the_person_in_charge(env):
 
 def test_hand_back_clears_the_possible_bot_flag(env):
     for _ in range(3):
-        env.text("same")
+        env.text(AUTO)
     conv = env.conversation()
     assert conv["suspected_bot_at"] is not None
     inbox_repo.set_mode(conv["id"], "bot", _staff(env), "button")
@@ -768,7 +773,7 @@ def test_hand_back_clears_the_possible_bot_flag(env):
 
 def test_a_person_reply_clears_the_flag_and_needs_reply(env):
     for _ in range(3):
-        env.text("same")
+        env.text(AUTO)
     conv = env.conversation()
     inbox_repo.claim_human_message(conv["id"], _staff(env), "text", "Hello, a person here")
     after = env.conversation()
@@ -777,12 +782,12 @@ def test_a_person_reply_clears_the_flag_and_needs_reply(env):
 
 def test_the_alert_is_throttled_per_chat(env):
     for _ in range(3):
-        env.text("same")
+        env.text(AUTO)
     assert len(env.posts) == 1
     conv = env.conversation()
     inbox_repo.set_mode(conv["id"], "bot", _staff(env), "button")
     for _ in range(3):
-        env.text("again and again")  # a second loop in the same chat within 30 minutes: no second @channel post
+        env.text(AUTO_2)  # a second loop in the same chat within 30 minutes: no second @channel post
     assert env.conversation()["mode"] == "human"
     assert [p["text"] for p in env.posts if p["text"].startswith("<!channel>")].__len__() == 1
 
@@ -793,5 +798,5 @@ def test_a_failure_of_the_loop_check_never_blocks_the_reply(env, monkeypatch):
 
     monkeypatch.setattr(inbox_repo, "recent_for_loop", boom)
     for _ in range(4):
-        env.text("same")
+        env.text(AUTO)
     assert env.sent == ["Bot answer"] * 4 and env.conversation()["mode"] == "bot"

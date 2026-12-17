@@ -13,7 +13,7 @@ recorded twice, so it never counts. Two signals, the second in two forms; the li
 
 | Signal | Fires when | Settings (default) |
 |---|---|---|
-| repeat | The same customer text (case, spaces ignored; each run of digits is `#`) appears 3 or more times within 10 minutes. | `CHATBOT0_BOT_LOOP_REPEAT_COUNT` (3), `CHATBOT0_BOT_LOOP_REPEAT_MINUTES` (10) |
+| repeat | The same customer text (case, spaces ignored; each run of digits is `#`) appears 3 or more times within 10 minutes. Texts shorter than 20 characters never count (a waiting person may send "hi" again). | `CHATBOT0_BOT_LOOP_REPEAT_COUNT` (3), `CHATBOT0_BOT_LOOP_REPEAT_MINUTES` (10), `CHATBOT0_BOT_LOOP_REPEAT_MIN_CHARS` (20) |
 | too fast (burst) | More than 10 customer messages within 2 minutes. | `CHATBOT0_BOT_LOOP_BURST_COUNT` (10), `CHATBOT0_BOT_LOOP_BURST_SECONDS` (120) |
 | too fast (run) | 4 bot replies in a row, each answered by the customer within 3 seconds (a person's message ends the run). | `CHATBOT0_BOT_LOOP_FAST_REPLIES` (4), `CHATBOT0_BOT_LOOP_FAST_SECONDS` (3) |
 
