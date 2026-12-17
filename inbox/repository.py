@@ -20,6 +20,7 @@ from typing import Any
 from psycopg.rows import dict_row
 
 from core.db_pool import with_connection
+from enquiries.reopen import reopen_on_message
 from inbox.backfill import import_session_history
 
 #: Incremental reads re-send rows changed this long before `since`: it covers a transaction that committed after a
@@ -280,6 +281,7 @@ def record_inbound(
         if inserted:
             if locked["archived_at"] is not None and locked["deleted_at"] is None:
                 _unarchive_for_new_message(cur, conversation_id)
+            reopen_on_message(cur, session_id, body)
             cur.execute(
                 f"""
                 UPDATE wa_conversations SET
@@ -368,6 +370,7 @@ def record_web_exchange(
                 import_session_history(plain, conversation_id)
         if row["was_archived"]:
             _unarchive_for_new_message(cur, conversation_id)
+        reopen_on_message(cur, session_id, visitor_text)
         visitor_id, _ = _insert_message(
             cur, conversation_id, "in", "customer", "text", visitor_text, "received", age_seconds=age
         )
@@ -881,39 +884,47 @@ def organise(conn, tenant_id: int | None, ids: list[int], action: str, user: dic
     Rows are locked in id order, so two bulk calls cannot deadlock. Every changed chat gets an event line and moves
     in the incremental reads (`updated_at`). *tenant_id* None: every tenant (admins).
     """
+    with conn.cursor(row_factory=dict_row) as cur:
+        return organise_with(cur, tenant_id, ids, action, user)
+
+
+def organise_with(cur, tenant_id: int | None, ids: list[int], action: str, user: dict) -> dict[int, str]:
+    """organise() on the caller's cursor (dict rows, inside its transaction): an enquiry archives or deletes its chat
+    in the same transaction as its own change."""
     column, event, text, wants_set = _ORGANISE_ACTIONS[action]
     line = f"{_user_name(user) or 'Someone'} {text}"
-    with conn.cursor(row_factory=dict_row) as cur:
+    if not ids:
+        return {}
+    cur.execute(
+        """
+        SELECT id, archived_at IS NOT NULL AS archived FROM wa_conversations
+        WHERE id = ANY(%(ids)s) AND deleted_at IS NULL AND (%(t)s::int IS NULL OR tenant_id = %(t)s::int)
+        ORDER BY id FOR UPDATE
+        """,
+        {"ids": ids, "t": tenant_id},
+    )
+    found = {row["id"]: row["archived"] for row in cur.fetchall()}
+    todo = [i for i, archived in found.items() if action == "delete" or archived == wants_set]
+    if todo:
+        cur.execute(
+            f"""
+            UPDATE wa_conversations SET
+                {column}_at = {"NULL" if action == "unarchive" else "clock_timestamp()"},
+                {column}_by = {"NULL" if action == "unarchive" else "%(user)s"}, updated_at = clock_timestamp()
+            WHERE id = ANY(%(todo)s)
+            """,
+            {"todo": todo, "user": user["id"]},
+        )
         cur.execute(
             """
-            SELECT id, archived_at IS NOT NULL AS archived FROM wa_conversations
-            WHERE id = ANY(%(ids)s) AND deleted_at IS NULL AND (%(t)s::int IS NULL OR tenant_id = %(t)s::int)
-            ORDER BY id FOR UPDATE
+            INSERT INTO wa_messages (conversation_id, direction, sender, sender_user_id, sender_name, kind, body,
+                                     event, created_at, updated_at)
+            SELECT t, 'event', 'system', %(user)s, %(name)s, 'event', %(line)s, %(event)s,
+                   clock_timestamp(), clock_timestamp()
+            FROM unnest(%(todo)s::bigint[]) AS t
             """,
-            {"ids": ids, "t": tenant_id},
+            {"todo": todo, "user": user["id"], "name": _user_name(user), "line": line, "event": event},
         )
-        found = {row["id"]: row["archived"] for row in cur.fetchall()}
-        todo = [i for i, archived in found.items() if action == "delete" or archived == wants_set]
-        if todo:
-            cur.execute(
-                f"""
-                UPDATE wa_conversations SET
-                    {column}_at = {"NULL" if action == "unarchive" else "clock_timestamp()"},
-                    {column}_by = {"NULL" if action == "unarchive" else "%(user)s"}, updated_at = clock_timestamp()
-                WHERE id = ANY(%(todo)s)
-                """,
-                {"todo": todo, "user": user["id"]},
-            )
-            cur.execute(
-                """
-                INSERT INTO wa_messages (conversation_id, direction, sender, sender_user_id, sender_name, kind, body,
-                                         event, created_at, updated_at)
-                SELECT t, 'event', 'system', %(user)s, %(name)s, 'event', %(line)s, %(event)s,
-                       clock_timestamp(), clock_timestamp()
-                FROM unnest(%(todo)s::bigint[]) AS t
-                """,
-                {"todo": todo, "user": user["id"], "name": _user_name(user), "line": line, "event": event},
-            )
     changed = set(todo)
     return {i: "not_found" if i not in found else "changed" if i in changed else "unchanged" for i in ids}
 

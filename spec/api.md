@@ -100,6 +100,52 @@ Leads (`GET /api/leads`): each lead also has `conversation_id` (null when it has
 chat's latest message, else the lead's creation time), `needs_reply`, `handoff_requested_at`, `suspected_bot_at`,
 `mode` and `archived`. Sorted by `last_message_at` newest first. Leads whose chat is deleted are not returned.
 
+## Enquiries (Overview, PR B)
+
+Signed-in users, same tenant rule as the inbox (admins see all and may pass `tenant_id`; a tenant that is not enabled is
+read-only: writes are 403). One pooled connection per request. Errors are `{"success": false, "error": "..."}`.
+Capability: [capabilities/enquiries.md](capabilities/enquiries.md).
+
+`GET /api/overview/enquiries?state=open|closed|archived|not&channel=whatsapp|web&site=<domain key>&from=&to=&attention=1&q=&limit=&cursor=`
+- `state` (default `open`; `not` = marked not an enquiry), `attention=1` (open enquiries that need a person; implies
+  `state=open`), `site` (a domain key), `from`/`to` (last activity; a date `2026-12-01` is the day in the business
+  timezone, `to` inclusive of that day, or a full ISO moment), `q` (name, email, phone or summary, at most 100
+  characters), `limit` 1-100 (default 30). Newest activity first, keyset-paged by an opaque `cursor`.
+```json
+{"enquiries": [{
+  "session_id": "5f0c...", "conversation_id": 812, "name": "Priya Shah",
+  "contact": {"email": "priya@example.com", "phone": "+919876543210", "country": "India"},
+  "channel": "web", "site": "ACME", "last_message_at": "2026-12-17T10:42:11+00:00", "created_at": "2026-12-17T10:30:00+00:00",
+  "summary": "Asked the price of the pro plan for 5 users and wants a demo on Friday.",
+  "update": {"text": "Now wants a demo on Friday.", "at": "2026-12-17T10:40:00+00:00"},
+  "action": {"kind": "ai", "text": "Send the quote for 5 users", "since": "2026-12-17T10:40:00+00:00"},
+  "badges": ["contact_left", "with_team"], "state": "open", "state_source": "ai",
+  "is_enquiry": true, "enquiry_source": "contact", "classified": true,
+  "notes": "Called, will visit Friday", "mode": "bot", "needs_reply": false
+}], "next_cursor": "W1si..."}
+```
+`action.kind`: `possible_bot` | `person_requested` | `reply_waiting` (`since` = the customer's last message; the client
+shows "Reply waiting since 10:42") | `ai` | `none` (`text` "No action needed"). `update` is null when there is none.
+`badges` among `contact_left`, `with_team`, `unclassified`. `is_enquiry` null = not decided. Admins also get `tenant`.
+`conversation_id` (null when there is no Inbox chat yet) opens the Inbox thread.
+
+`GET /api/overview/stats` -> `{"open": 12, "needing_action": 3, "new_today": 5, "counts": {"open": 12, "closed": 40,
+"archived": 9, "not": 21}}` (`new_today`: chats started today in the business timezone; `counts` feed the state tabs).
+
+`PATCH /api/enquiries/<session_id>` body any of `{"state": "open"|"closed"|"archived", "notes": "<=5000 chars",
+"is_enquiry": bool}` (manual: wins over the AI) -> `{"enquiry": <card>}`. 400 for nothing to change or a bad value, 404
+for another tenant's or unknown.
+
+`POST /api/enquiries/bulk` body `{"ids": ["<session_id>", ...] (1-100), "action": "open"|"close"|"archive"|"delete"|
+"not_enquiry"}` -> `{"results": {"<session_id>": "changed"|"unchanged"|"not_found"}}`, one transaction. Archive and
+delete also archive or delete the chat; open and close bring an archived chat back. Another tenant's ids are
+`not_found`.
+
+`GET /api/enquiries/<session_id>/events` -> `{"events": [{"id", "kind", "from", "to", "label": "Closed by Una",
+"user": {"id", "name"} | null, "at"}]}` newest first; `user` null = the AI or a rule ("Reopened: new message").
+
+`GET /api/leads` still works (deleted enquiries are hidden from it); the Overview page replaces its use.
+
 ## Phase 2
 
 | Method + path | Body | Response |

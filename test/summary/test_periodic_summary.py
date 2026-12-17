@@ -109,6 +109,12 @@ def summarised_sessions():
 
 
 @pytest.fixture(autouse=True)
+def no_classification_pass(monkeypatch):
+    """The pass over older chats would touch every unclassified chat of the test database: off unless asked."""
+    monkeypatch.setattr(periodic, "CLASSIFY_BATCH", 0)
+
+
+@pytest.fixture(autouse=True)
 def fake_slack(monkeypatch):
     """Never reach Slack from the tests. Records what would have been sent."""
 
@@ -379,18 +385,18 @@ class TestPeriodicSummary:
         from summary import periodic
 
         recent, _ = sessions
-        real_summarise = periodic.summarise_conversation
+        real_analyse = periodic.analyse_conversation
 
-        def boom(conversation):
+        def boom(*args, **kwargs):
             raise RuntimeError("llm down")
 
-        monkeypatch.setattr(periodic, "summarise_conversation", boom)
+        monkeypatch.setattr(periodic, "analyse_conversation", boom)
         first = periodic.periodic_summary()
         assert "error" in {s["session_id"]: s for s in first["sessions"]}[recent]
         # Nothing was saved, so nothing was stamped.
         assert _chat_info_row(recent)["summary"] is None
 
-        monkeypatch.setattr(periodic, "summarise_conversation", real_summarise)
+        monkeypatch.setattr(periodic, "analyse_conversation", real_analyse)
         second = periodic.periodic_summary()
 
         by_id = {s["session_id"]: s for s in second["sessions"]}
@@ -402,10 +408,10 @@ class TestPeriodicSummary:
 
         recent, _ = sessions
 
-        def boom(conversation):
+        def boom(*args, **kwargs):
             raise RuntimeError("llm down")
 
-        monkeypatch.setattr(periodic, "summarise_conversation", boom)
+        monkeypatch.setattr(periodic, "analyse_conversation", boom)
         result = periodic.periodic_summary()
 
         by_id = {s["session_id"]: s for s in result["sessions"]}
@@ -475,7 +481,7 @@ class TestPeriodicSummary:
 
         recent, _ = sessions
 
-        def boom(session_id, summary, update=None):
+        def boom(session_id, summary, update=None, classification=None):
             raise RuntimeError("db down")
 
         monkeypatch.setattr(periodic, "save_summary", boom)
@@ -757,3 +763,152 @@ class TestParseSummaryUpdate:
         assert periodic.parse_summary_update('{"summary": "S."}') == ("S.", "")
         _, update = periodic.parse_summary_update('{"summary": "S.", "update": "%s"}' % ("w" * 500))
         assert len(update) == periodic.UPDATE_LIMIT
+
+
+def _classification_of(session_id):
+    with db_pool.get_connection() as conn:
+        with conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(
+                "SELECT is_enquiry, enquiry_source, enquiry_state, state_source, action_needed, classified_at, "
+                "summary, summary_notified_at FROM chat_info WHERE session_id = %s;",
+                (session_id,),
+            )
+            return cur.fetchone()
+
+
+def _events(session_id):
+    with db_pool.get_connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT kind, from_value, to_value FROM enquiry_events WHERE session_id = %s ORDER BY id", (session_id,)
+        )
+        return cur.fetchall()
+
+
+FIRST_JSON = (
+    '{"summary": "Asked the price of the pro plan.", "is_enquiry": true, "state": "open", '
+    '"action": "Send the quote for 5 users"}'
+)
+
+
+class TestClassificationInTheSummaryCall:
+    def test_first_summary_is_one_call_and_saves_the_classification(self, sessions, json_llm, fake_slack):
+        json_llm["reply"] = FIRST_JSON
+        recent, _ = sessions
+        result = periodic.periodic_summary()
+
+        assert len(json_llm["calls"]) == 1
+        entry = {s["session_id"]: s for s in result["sessions"]}[recent]
+        assert entry["summary"] == "Asked the price of the pro plan." and "update" not in entry
+        row = _classification_of(recent)
+        assert (row["is_enquiry"], row["enquiry_source"], row["enquiry_state"]) == (True, "ai", "open")
+        assert row["action_needed"] == "Send the quote for 5 users" and row["classified_at"] is not None
+        # Slack gets what it always got: the summary
+        assert fake_slack[0]["sessions"][0]["summary"] == "Asked the price of the pro plan."
+
+    def test_an_update_classifies_too_and_the_ai_may_close_but_not_a_manual_state(self, summarised_chat, json_llm):
+        json_llm["reply"] = (
+            '{"summary": "Asked the price.", "update": "Said thanks.", "is_enquiry": true, '
+            '"state": "closed", "action": ""}'
+        )
+        _insert_message(summarised_chat, timedelta(minutes=5), content="Great, that answers it, I will buy online")
+        periodic.periodic_summary()
+        row = _classification_of(summarised_chat)
+        assert (row["enquiry_state"], row["state_source"], row["is_enquiry"]) == ("closed", "ai", True)
+        assert _events(summarised_chat) == [("enquiry", None, "true"), ("state", "open", "closed")]
+
+        with db_pool.get_connection() as conn:
+            conn.execute(
+                "UPDATE chat_info SET enquiry_state = 'open', state_source = 'manual' WHERE session_id = %s",
+                (summarised_chat,),
+            )
+        _insert_message(summarised_chat, timedelta(minutes=1), content="Actually one more question about warranty")
+        periodic.periodic_summary()
+        assert _classification_of(summarised_chat)["enquiry_state"] == "open"
+
+    def test_plain_text_reply_keeps_todays_behaviour_and_classifies_nothing(self, sessions, fake_llm):
+        recent, _ = sessions
+        periodic.periodic_summary()
+        row = _classification_of(recent)
+        assert row["summary"] == "Visitor asked about pricing."
+        assert row["is_enquiry"] is None and row["classified_at"] is None
+
+    def test_a_broken_json_reply_is_not_saved_as_the_summary(self, sessions, json_llm):
+        json_llm["reply"] = '{"summary": "Asked the pri'
+        recent, _ = sessions
+        result = periodic.periodic_summary()
+        assert _classification_of(recent)["summary"] is None
+        assert "error" in {s["session_id"]: s for s in result["sessions"]}[recent]
+
+    def test_unusable_fields_are_dropped_not_guessed(self):
+        analysis = periodic.parse_analysis('{"summary": "S.", "is_enquiry": "yes", "state": "maybe", "action": ["x"]}')
+        assert analysis.summary == "S." and analysis.classification is None
+        long_action = "w " * 100
+        analysis = periodic.parse_analysis(
+            '{"summary": "S.", "is_enquiry": false, "state": " Closed ", "action": "%s"}' % long_action
+        )
+        assert analysis.classification.is_enquiry is False and analysis.classification.state == "closed"
+        assert len(analysis.classification.action) == 120
+
+
+class TestClassifyingOlderChats:
+    @pytest.fixture
+    def old_chats(self, monkeypatch):
+        """Chats from before enquiries: a summary already sent to Slack, never classified."""
+        monkeypatch.setattr(periodic, "CLASSIFY_BATCH", 20)
+        made = []
+        for _ in range(3):
+            sid = str(uuid.uuid4())
+            _insert_message(sid, timedelta(days=60), content="What does it cost?")
+            _mark_summarised(sid, timedelta(days=59))
+            made.append(sid)
+        yield made
+        _cleanup(made)
+
+    def test_old_chats_are_classified_with_one_call_each_and_nothing_goes_to_slack(
+        self, old_chats, json_llm, fake_slack
+    ):
+        json_llm["reply"] = FIRST_JSON
+        result = periodic.periodic_summary()
+
+        assert result["classified_count"] >= 3
+        assert sum(1 for c in json_llm["calls"] if "What does it cost?" in c) == 3
+        for sid in old_chats:
+            row = _classification_of(sid)
+            assert row["is_enquiry"] is True and row["classified_at"] is not None
+            assert row["summary"] == "Asked the price of the pro plan."
+            assert row["summary_notified_at"] is not None  # still stamped as sent: no Slack post
+        mine = set(old_chats)
+        assert mine.isdisjoint({s["session_id"] for s in result["sessions"]})
+        assert mine.isdisjoint({s["session_id"] for call in fake_slack for s in call["sessions"]})
+        # the next run finds nothing more to classify
+        json_llm["calls"].clear()
+        periodic.periodic_summary()
+        assert not [c for c in json_llm["calls"] if "What does it cost?" in c]
+
+    def test_the_batch_limits_one_run(self, old_chats, json_llm, monkeypatch):
+        json_llm["reply"] = FIRST_JSON
+        monkeypatch.setattr(periodic, "CLASSIFY_BATCH", 2)
+        assert periodic.classify_existing([]) == 2
+
+    def test_an_unreadable_reply_is_marked_looked_at_and_a_failure_is_retried(self, old_chats, json_llm, monkeypatch):
+        json_llm["reply"] = "not json at all"
+        keep = old_chats[0]
+        monkeypatch.setattr(periodic.enquiry_repository, "find_unclassified", lambda n, ex: [{"session_id": keep}])
+        assert periodic.classify_existing([]) == 0
+        row = _classification_of(keep)
+        assert row["classified_at"] is not None and row["is_enquiry"] is None and row["summary"] == "old summary"
+
+        again = old_chats[1]
+        monkeypatch.setattr(periodic.enquiry_repository, "find_unclassified", lambda n, ex: [{"session_id": again}])
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("router0 down")
+
+        monkeypatch.setattr(periodic, "analyse_conversation", boom)
+        assert periodic.classify_existing([]) == 0
+        assert _classification_of(again)["classified_at"] is None
+
+    def test_chats_summarised_in_this_run_are_left_out(self, old_chats, json_llm):
+        json_llm["reply"] = FIRST_JSON
+        periodic.classify_existing(old_chats)
+        assert all(_classification_of(sid)["classified_at"] is None for sid in old_chats)

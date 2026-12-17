@@ -11,6 +11,7 @@ from chat.prompts import get_prompt
 from core.config import agent_type
 from core.db_pool import with_connection
 from core.llm import get_chat_model
+from enquiries.repository import mark_contact
 
 logger = logging.getLogger(__name__)
 
@@ -225,6 +226,9 @@ def _save_info_to_database(conn, session_id, info_data, original_message, reques
                 datetime.now(),
             ),
         )
+
+        # Contact details make the chat an enquiry (Overview), unless a person said it is not.
+        mark_contact(cur, session_id)
 
         # Which fields changed is routine; their values are personal data, so those are DEBUG only.
         saved = {"contact_name": contact_name, "email": email, "country": country, "mobile": mobile}

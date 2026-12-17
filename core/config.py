@@ -242,6 +242,8 @@ SUMMARY_WINDOW_DAYS = int(os.getenv("CHATBOT0_SUMMARY_WINDOW_DAYS", "7"))
 # When the periodic summary job runs, as a five-field cron pattern
 # (minute hour day month weekday). Default: at the start of every hour.
 PERIODIC_SUMMARY_CRON = os.getenv("CHATBOT0_PERIODIC_SUMMARY_CRON", "0 * * * *")
+# How many older chats (from before enquiries) one summary run classifies, one LLM call each, newest first.
+SUMMARY_CLASSIFY_BATCH = int(os.getenv("CHATBOT0_SUMMARY_CLASSIFY_BATCH", "60"))
 # Timezone the pattern is read in. Without this a server running in UTC
 # would fire at the wrong local time.
 PERIODIC_SUMMARY_TIMEZONE = os.getenv("CHATBOT0_PERIODIC_SUMMARY_TIMEZONE", "Asia/Kolkata")

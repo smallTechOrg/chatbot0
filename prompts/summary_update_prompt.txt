@@ -1,4 +1,4 @@
-You are updating the summary of a chat between a website visitor and a sales assistant, for an internal Slack report. The chat already has a summary. New messages have come in since.
+You are updating the summary of a chat between a visitor (a website visitor or a WhatsApp customer) and a business's AI sales assistant, for an internal report. The chat already has a summary. New messages have come in since. You also say whether the business should follow this chat up as an enquiry.
 
 Previous summary:
 {previous_summary}
@@ -9,15 +9,18 @@ Earlier messages, for context only:
 New messages:
 {new_messages}
 
-Lines marked "Team member" were written by a person from the business. "Agent" is the AI assistant.
+Lines marked "Team member" were written by a person from the business. "Agent" is the AI assistant. "Visitor" is the customer.
 
 Reply with JSON only, no code fence, in this form:
-{"summary": "...", "update": "..."}
+{"summary": "...", "update": "...", "is_enquiry": true, "state": "open", "action": "..."}
 
 - "summary": the refreshed summary of the whole chat. One sentence, at most 25 words, saying what the visitor wanted or asked about, and the next step only if one was asked for or agreed.
 - "update": one sentence, at most 20 words, on only what is new in the new messages. Do not repeat the previous summary.
+- "is_enquiry": true only when the visitor shows real buying or service intent: asking about a price, a service or product, a quote, a booking or demo, availability, or a problem with an order. false for a bare greeting, small talk, spam, advertising, a test message, an automated bot, a wrong number, or someone selling something to the business.
+- "state": "open" when the business still has something to do or the visitor is still waiting for something. "closed" when the matter is finished: the question was fully answered and nothing is pending, the visitor said they are done, a booking was confirmed, or the chat is not an enquiry.
+- "action": the next concrete step for the business, as a short instruction of at most 15 words, for example "Send the quote for 5 users" or "Call back to confirm Friday at 4 pm". Use "" when the business has nothing to do: the assistant already answered everything, a team member already handled it, the state is "closed", or it is not an enquiry.
 
 Rules:
-- Plain text in both values, no markdown, no line breaks
+- Plain text in every value, no markdown, no line breaks
 - Do not repeat the visitor's name or contact details; they are shown separately
 - Only state what is in the conversation; do not guess

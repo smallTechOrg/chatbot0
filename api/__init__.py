@@ -3,6 +3,7 @@
 from .admin import admin_api_bp
 from .auth import auth_bp
 from .chat import chat_bp
+from .enquiries import enquiries_bp
 from .health import health_bp
 from .inbox import inbox_bp
 from .jobs import jobs_bp
@@ -25,6 +26,7 @@ def register_blueprints(app):
     app.register_blueprint(whatsapp_bp)
     app.register_blueprint(auth_bp)
     app.register_blueprint(leads_bp)
+    app.register_blueprint(enquiries_bp)
     app.register_blueprint(sites_bp)
     app.register_blueprint(slack_bp)
     app.register_blueprint(admin_api_bp)
