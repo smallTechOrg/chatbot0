@@ -40,6 +40,12 @@ export default function ConversationItem({
           {showTenant && <span className="block truncate text-xs text-muted">{conversation.tenant_name}</span>}
           <span className="block truncate text-sm text-muted">{preview}</span>
           <span className="mt-1 flex flex-wrap items-center gap-1">
+            {conversation.channel === "web" && (
+              <>
+                <span className={`${chip} bg-ink text-readme`}>Web</span>
+                <span className="max-w-[10rem] truncate text-xs text-muted">{conversation.domain_key}</span>
+              </>
+            )}
             {conversation.needs_reply && <span className={`${chip} bg-gold text-ink`}>Needs reply</span>}
             {conversation.mode === "human" && <span className={`${chip} bg-line text-ink`}>Person replying</span>}
             {conversation.handoff_requested_at && <span className={`${chip} bg-bad text-white`}>Asked for a person</span>}

@@ -409,10 +409,11 @@ export const admin = {
 };
 
 // ---------------------------------------------------------------------------------------------------------------
-// Inbox (spec/api.md): WhatsApp conversations, polled with opaque `since` cursors.
+// Inbox (spec/api.md): WhatsApp and website conversations, polled with opaque `since` cursors.
 // ---------------------------------------------------------------------------------------------------------------
 
 export type InboxView = "all" | "needs_reply" | "mine";
+export type InboxChannel = "whatsapp" | "web";
 export type ConversationMode = "bot" | "human";
 export type MessageDirection = "in" | "out" | "event";
 export type MessageSender = "customer" | "bot" | "human" | "system";
@@ -420,15 +421,17 @@ export type MessageStatus = "received" | "pending" | "accepted" | "sent" | "deli
 
 export interface InboxConversation {
   id: number;
+  /** Where the chat happens. Web chats have no WhatsApp number fields (null) and are read-only for now. */
+  channel: InboxChannel;
   session_id: string;
-  connection_id: string;
-  business_number: string;
+  connection_id: string | null;
+  business_number: string | null;
   domain_key: string;
   tenant_id: number;
   tenant_name: string;
-  wa_id: string;
+  wa_id: string | null;
   contact_name: string | null;
-  /** The contact name, else "+" and the number. */
+  /** The contact name, else "+" and the number (WhatsApp) or "Web visitor" and the session tail (web). */
   display_name: string;
   mode: ConversationMode;
   mode_changed_at: string | null;
@@ -486,6 +489,7 @@ export interface InboxMessage {
 export interface InboxFilters {
   view?: InboxView;
   q?: string;
+  channel?: InboxChannel;
   connection_id?: string;
   domain?: string;
   /** Admins only. */
@@ -526,6 +530,7 @@ function filterParams(filters: InboxFilters): Record<string, string | number | u
   return {
     view: filters.view && filters.view !== "all" ? filters.view : undefined,
     q: filters.q?.trim() || undefined,
+    channel: filters.channel,
     connection_id: filters.connection_id,
     domain: filters.domain,
     tenant_id: filters.tenant_id,

@@ -280,6 +280,7 @@ export default function Thread({
     );
   }
 
+  const web = conversation.channel === "web";
   const win = windowState(conversation.last_inbound_at, now);
   const forcedClosed = closedAt !== null && closedAt.inbound === conversation.last_inbound_at;
   const all = [...messages, ...local];
@@ -295,14 +296,20 @@ export default function Thread({
           <div className="min-w-0 flex-1">
             <h2 className="truncate text-base font-bold">{displayName(conversation)}</h2>
             <p className="truncate text-xs text-muted">
-              +{conversation.wa_id} · {conversation.domain_key} · {conversation.business_number}
+              {web
+                ? `Website chat · ${conversation.domain_key}`
+                : `+${conversation.wa_id} · ${conversation.domain_key} · ${conversation.business_number}`}
             </p>
           </div>
-          <div className="shrink-0 text-right">
-            <WindowTimer lastInboundAt={conversation.last_inbound_at} now={now} />
-          </div>
+          {!web && (
+            <div className="shrink-0 text-right">
+              <WindowTimer lastInboundAt={conversation.last_inbound_at} now={now} />
+            </div>
+          )}
         </div>
-        <ModeBar conversation={conversation} busy={busy} handingBack={handingBack} onTakeover={() => void takeover("button")} onHandback={() => void handback()} />
+        {!web && (
+          <ModeBar conversation={conversation} busy={busy} handingBack={handingBack} onTakeover={() => void takeover("button")} onHandback={() => void handback()} />
+        )}
       </header>
       {reconnecting && (
         <div role="status" className="bg-gold/20 px-3 py-1 text-center text-xs font-semibold">
@@ -336,17 +343,21 @@ export default function Thread({
           );
         })}
       </div>
-      <Composer
-        mode={conversation.mode}
-        windowOpen={win.canSend && !forcedClosed}
-        connectionId={conversation.connection_id}
-        error={actionError}
-        notice={conversation.mode === "human" ? notice : null}
-        onTyping={() => void takeover("typing")}
-        onSend={send}
-        onSendTemplate={sendTemplate}
-        onSendMedia={sendMedia}
-      />
+      {web ? (
+        <p className="border-t border-line px-4 py-3 text-sm text-muted">Replying to website chats is coming soon.</p>
+      ) : (
+        <Composer
+          mode={conversation.mode}
+          windowOpen={win.canSend && !forcedClosed}
+          connectionId={conversation.connection_id ?? ""}
+          error={actionError}
+          notice={conversation.mode === "human" ? notice : null}
+          onTyping={() => void takeover("typing")}
+          onSend={send}
+          onSendTemplate={sendTemplate}
+          onSendMedia={sendMedia}
+        />
+      )}
     </div>
   );
 }

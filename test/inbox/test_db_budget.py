@@ -10,6 +10,7 @@ behind the inbox's own polls for the two pooled connections. These tests keep th
 - the round trips per request stay within a budget (reads run in autocommit: no BEGIN / COMMIT).
 """
 
+import time
 import uuid
 
 import psycopg
@@ -186,3 +187,46 @@ def test_a_hand_back_that_answers_a_waiting_message_holds_no_connection_during_t
     assert held_during_draft == [0], "a connection was held while the bot's reply was drafted"
     assert meta and meta[-1]["url"].endswith("/messages") and all(call["held"] == 0 for call in meta)
     assert (checkouts, round_trips) <= HANDBACK_REPLY_BUDGET, (checkouts, round_trips)
+
+
+# (pool checkouts, round trips at most) of recording one web exchange: BEGIN, upsert, history import (new chat),
+# the two messages, the conversation update, COMMIT. Measured 1 and 7.
+WEB_RECORD_BUDGET = (1, 8)
+
+
+def test_recording_a_web_exchange_is_one_short_transaction_and_holds_nothing_during_the_answer(
+    app, meta, world_, world, monkeypatch
+):
+    from inbox import web as inbox_web
+
+    key = world_["conversation"]["domain_key"]
+    with db_pool.get_connection() as conn:
+        address = conn.execute("SELECT address FROM domains WHERE key = %s", (key,)).fetchone()[0]
+    held_during_answer = []
+
+    def answer(text, session_id, request_type, domain):
+        held_during_answer.append(db_pool.held_connections())
+        return "Budget answer"
+
+    monkeypatch.setattr("api.chat.get_bot_response", answer)
+    session_id = str(uuid.uuid4())
+    world.sessions.append(session_id)
+    try:
+        response = app.test_client().post(
+            "/chat",
+            json={"input": "Hello", "session_id": session_id, "request_type": "sales"},
+            headers={"Origin": f"http://{address}"},
+        )
+        assert response.status_code == 200 and held_during_answer == [0]
+
+        trips = RoundTrips(monkeypatch)
+        db_pool.max_borrow_depth_seen = 0
+        for label, session in (("new chat", str(uuid.uuid4())), ("next message", session_id)):
+            world.sessions.append(session)
+            before, trips.count = _acquisitions(), 0
+            inbox_web.record_exchange(session, key, "Hello again", "Budget answer", time.monotonic() - 1.5)
+            assert (_acquisitions() - before, trips.count) <= WEB_RECORD_BUDGET, label
+        assert db_pool.max_borrow_depth_seen == 1
+    finally:
+        with db_pool.get_connection() as conn:
+            conn.execute("DELETE FROM wa_conversations WHERE session_id = ANY(%s)", (world.sessions,))

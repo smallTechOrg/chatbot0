@@ -1,4 +1,8 @@
-# Data: WhatsApp inbox (SMA-158)
+# Data: Inbox (SMA-158; website chats SMA-174)
+
+> **Naming.** The tables keep their `wa_` prefix for history; they now hold every channel (WhatsApp and website
+> chats). A `channel` column tells them apart. Renaming them would be a risky migration on the shared database for no
+> gain.
 
 Only the entities this capability adds or touches. The rest of the database is unchanged (see `core/schema.py`).
 All new tables are created idempotently by `inbox/schema.py::ensure_inbox_tables` (one step of the schema bootstrap,
@@ -10,18 +14,19 @@ the same `CREATE ... IF NOT EXISTS` / `ADD COLUMN IF NOT EXISTS` style as `core/
 > `whatsapp/outreach.py`, `repository.update_outbound_status` and the `"status"` events of
 > `whatsapp.service.iter_events` exist exactly as on branch `feature/wa-template-outreach`.
 
-## wa_conversations: one row per WhatsApp chat (business number + customer)
+## wa_conversations: one row per chat (a WhatsApp number + customer, or a website chat session)
 
 | Column | Type | Notes |
 |---|---|---|
 | id | BIGSERIAL PK | The conversation id used in URLs and the API. |
-| session_id | TEXT UNIQUE NOT NULL | `whatsapp.service.session_id_for(phone_number_id, wa_id)`; the same id as `chat_info.session_id` and the bot's history (`chat_table.session_id`, a UUID). |
-| connection_id | TEXT NOT NULL | `whatsapp_connections.id`. No foreign key (as `whatsapp_outbound`). |
-| phone_number_id | TEXT NOT NULL | The business number's Meta id. |
-| wa_id | TEXT NOT NULL | The customer's number, digits only, as Meta sends it. |
+| channel | TEXT NOT NULL DEFAULT 'whatsapp' | `whatsapp` or `web` (CHECK, added `NOT VALID`: new rows are checked, old rows are not scanned). |
+| session_id | TEXT UNIQUE NOT NULL | WhatsApp: `whatsapp.service.session_id_for(phone_number_id, wa_id)`. Web: the widget's chat session id (a UUID the visitor's browser made). Either way the same id as `chat_info.session_id` and the bot's history (`chat_table.session_id`, a UUID). |
+| connection_id | TEXT NULL | `whatsapp_connections.id`. No foreign key (as `whatsapp_outbound`). NULL for web chats. |
+| phone_number_id | TEXT NULL | The business number's Meta id. NULL for web chats. |
+| wa_id | TEXT NULL | The customer's number, digits only, as Meta sends it. NULL for web chats. |
 | tenant_id | INT NULL | Owner of `domain_key` (first `domains` row of the key, as `tenancy.repository.domain_key_tenant`). NULL: no tenant owns the key (admins only see it). Kept in sync, see "Tenant sync". |
-| domain_key | TEXT NOT NULL | The connection's domain key (the "site"). |
-| contact_name | TEXT NULL | WhatsApp profile name from the latest inbound webhook; NULL: unknown. |
+| domain_key | TEXT NOT NULL | The site: the connection's domain key (WhatsApp) or the domain key of the page the widget runs on (web). |
+| contact_name | TEXT NULL | WhatsApp: profile name from the latest inbound webhook. Web: `chat_info.contact_name` once lead capture learns it (copied on every recorded exchange). NULL: unknown. |
 | mode | TEXT NOT NULL DEFAULT 'bot' | CHECK `mode IN ('bot','human')`. |
 | mode_version | INT NOT NULL DEFAULT 0 | +1 on every mode change. The bot's send guard compares it (architecture.md, "Bot gate"). |
 | mode_changed_at | TIMESTAMPTZ NULL | |
@@ -29,7 +34,7 @@ the same `CREATE ... IF NOT EXISTS` / `ADD COLUMN IF NOT EXISTS` style as `core/
 | handoff_requested_at | TIMESTAMPTZ NULL | Set when the customer asked for a person; cleared by a takeover, a hand back or any human send. |
 | suspected_bot_at | TIMESTAMPTZ NULL | Set when the system paused the bot because the chat looks automated (capabilities/bot-loop.md); cleared by a takeover, a hand back or any human send. Added with `ADD COLUMN IF NOT EXISTS`. |
 | needs_reply | BOOLEAN NOT NULL DEFAULT FALSE | Maintained by every write, rule below. |
-| last_inbound_at | TIMESTAMPTZ NULL | The customer's latest message: the 24-hour window closes at `last_inbound_at + 24h`. |
+| last_inbound_at | TIMESTAMPTZ NULL | The customer's latest message: the 24-hour window closes at `last_inbound_at + 24h` (WhatsApp only; web chats have no window). |
 | last_message_at | TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() | Latest customer, bot or human message (events do not count). List order. |
 | last_message_preview | TEXT NULL | First 120 characters of that message (media: `[Photo]`, `[Document] name.pdf`, ...; template: the rendered text). |
 | last_message_sender | TEXT NULL | `customer`, `bot`, `human` or `system`. |
@@ -41,7 +46,11 @@ the same `CREATE ... IF NOT EXISTS` / `ADD COLUMN IF NOT EXISTS` style as `core/
 
 Constraints and indexes:
 
-- `UNIQUE (phone_number_id, wa_id)`
+- `UNIQUE (phone_number_id, wa_id)` (NULLs never collide, so web rows are unaffected)
+- `CHECK (channel <> 'whatsapp' OR (connection_id IS NOT NULL AND phone_number_id IS NOT NULL AND wa_id IS NOT NULL))`
+  (`wa_conversations_whatsapp_keys_check`, `NOT VALID`; every existing row satisfies it)
+- `idx_wac_channel_recent (channel, last_message_at DESC, id DESC)` and `idx_wac_tenant_channel_recent (tenant_id,
+  channel, last_message_at DESC, id DESC)` (the channel filter)
 - `idx_wac_tenant_recent (tenant_id, last_message_at DESC, id DESC)`
 - `idx_wac_recent (last_message_at DESC, id DESC)` (admin "all tenants")
 - `idx_wac_tenant_needs_reply (tenant_id, last_message_at DESC, id DESC) WHERE needs_reply`
@@ -68,6 +77,17 @@ needs_reply = (mode = 'human' AND last_message_sender = 'customer') OR handoff_r
 clock_timestamp() WHERE domain_key = %s`; `whatsapp.repository.update_credentials(...)` with a new `domain_key` also
 runs `UPDATE wa_conversations SET domain_key = %s, tenant_id = (owner of the new key), updated_at = clock_timestamp()
 WHERE connection_id = %s`. Both in the same transaction as their existing statement.
+
+**Migration (additive, idempotent, cheap).** `ADD COLUMN IF NOT EXISTS channel ... DEFAULT 'whatsapp'` (a constant
+default: no table rewrite), `DROP NOT NULL` on the three WhatsApp keys (only when `wa_id` is still `NOT NULL`, so a
+later start takes no lock), the two checks added `NOT VALID` when missing, and the two indexes. One advisory lock keeps
+two instances starting together from racing.
+
+**Web conversations.** Created by `record_web_exchange` (api/chat.py, see architecture.md "Web chats in the inbox") or by
+the web backfill. Always `mode = 'bot'` in this phase (nothing can take a web chat over yet, so `needs_reply` stays
+false, by the same rule below). `live_since` of a web chat created live is the moment its first request started: the
+bot history older than that (the greeting, earlier messages from before the inbox) is imported, the exchange the
+engine stored for the same request is not.
 
 ## wa_messages: the thread (every customer, bot and human message, and the mode-change lines)
 
@@ -121,7 +141,8 @@ may reply (shared inbox).
 ## inbox_backfill_state: high-water marks of the history import
 
 One row, `id = 1`: `last_chat_info_id BIGINT NOT NULL DEFAULT 0`, `last_history_id BIGINT NOT NULL DEFAULT 0`,
-`updated_at TIMESTAMPTZ`. See architecture.md, "Backfill".
+`last_web_chat_info_id BIGINT NOT NULL DEFAULT 0` (the website chats' own mark, SMA-174), `updated_at TIMESTAMPTZ`.
+See architecture.md, "Backfill".
 
 ## Changed existing tables
 
@@ -145,3 +166,6 @@ One row, `id = 1`: `last_chat_info_id BIGINT NOT NULL DEFAULT 0`, `last_history_
 2. **bot -> human**: the "Take over" button, the first keystroke in the reply box, or any human send.
 3. **human -> bot**: only "Hand back to bot". Nothing else ever returns a chat to the bot.
 4. Conversations and messages are never deleted by this capability.
+5. A **web chat** is created by the visitor's first message that the bot answers (or the busy / limit line), or by the
+   web backfill. Its messages are the visitor's text (`in`/`customer`/`received`) and the bot's (`out`/`bot`/`sent`,
+   including the busy and trial/plan-limit lines the visitor saw).

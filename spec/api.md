@@ -11,7 +11,7 @@ user whose tenant is not enabled: 403.
 
 ```json
 {
-  "id": 123, "session_id": "uuid", "connection_id": "uuid", "business_number": "+91 91878 78068",
+  "id": 123, "channel": "whatsapp", "session_id": "uuid", "connection_id": "uuid", "business_number": "+91 91878 78068",
   "domain_key": "SMALLTECH", "tenant_id": 1, "tenant_name": "smallTech",
   "wa_id": "919876543210", "contact_name": "Asha", "display_name": "Asha",
   "mode": "bot", "mode_changed_at": null, "mode_changed_by_name": null,
@@ -22,7 +22,9 @@ user whose tenant is not enabled: 403.
 }
 ```
 
-`display_name` = `contact_name`, else `"+" + wa_id`. `business_number` = the connection's `display_number`, else its
+`channel` is `whatsapp` or `web`. A **web** chat has `connection_id`, `business_number`, `wa_id` and `window_closes_at`
+null (no number, no 24-hour window); `domain_key` is the site. `display_name` = `contact_name`, else `"+" + wa_id`
+(WhatsApp) or `"Web visitor " + last 4 characters of session_id` (web). `business_number` = the connection's `display_number`, else its
 `phone_number_id`. `window_closes_at` = `last_inbound_at + 24h` or null. Times are ISO 8601 with offset.
 
 `Message`:
@@ -45,7 +47,7 @@ Cursors are opaque strings; clients pass back exactly what they got.
 
 | Method + path | Query / body | 200 response |
 |---|---|---|
-| `GET /conversations` | `view=all\|needs_reply\|mine` (default all), `q`, `connection_id`, `domain`, `tenant_id` (admins), `cursor`, `limit` (1–50, default 30) | `{"conversations": [Conversation], "next_cursor": str\|null, "since": str}`; order `last_message_at DESC, id DESC` |
+| `GET /conversations` | `view=all\|needs_reply\|mine` (default all), `q`, `channel=whatsapp\|web` (default both; other value: 400), `connection_id`, `domain`, `tenant_id` (admins), `cursor`, `limit` (1–50, default 30) | `{"conversations": [Conversation], "next_cursor": str\|null, "since": str}`; order `last_message_at DESC, id DESC` |
 | `GET /conversations/changes` | `since` (required) + the same filters | `{"conversations": [Conversation + "matches": bool], "since": str}`; max 200 rows |
 | `GET /conversations/<id>` | – | `{"conversation": Conversation, "messages": [Message] (newest 50, oldest first), "has_more": bool, "since": str}` |
 | `GET /conversations/<id>/messages` | `before` (message id, required), `limit` (1–100, default 50) | `{"messages": [Message] oldest first, "has_more": bool}` |
@@ -53,19 +55,24 @@ Cursors are opaque strings; clients pass back exactly what they got.
 | `POST /conversations/<id>/takeover` | `{"reason": "button"\|"typing"}` | `{"conversation": Conversation, "changed": bool}` |
 | `POST /conversations/<id>/handback` | `{}` | `{"conversation": Conversation, "changed": bool, "bot_replied": bool}` (waits while the bot answers a waiting customer message) |
 | `POST /conversations/<id>/messages` | `{"text": str}` 1–4096 chars after trim | **201** `{"message": Message, "conversation": Conversation}` |
-| `GET /filters` | – | `{"connections": [{"id", "business_number", "verified_name", "domain_key"}], "domain_keys": [str]}` (only what the user may see) |
+| `GET /filters` | – | `{"connections": [{"id", "business_number", "verified_name", "domain_key"}], "domain_keys": [str]}` (only what the user may see; `domain_keys` are all the tenant's sites, so web-only sites are listed too) |
 
 Rules:
 
 - `q`: trimmed, max 100 chars. With 3+ digits (after removing `+`, spaces, `-`) it matches `wa_id` containing those
   digits; otherwise `lower(contact_name)` containing `lower(q)`. `%` and `_` are escaped.
 - `view=mine`: conversations where the user is in `wa_participants`.
-- `changes` returns every changed row of the scope (tenant, connection, domain filters applied) with `matches`
+- `changes` returns every changed row of the scope (tenant, connection, domain and channel filters applied) with `matches`
   telling whether it still fits `view` and `q`; the client removes rows with `matches: false`.
 - `POST .../messages` errors: 400 `"Type a message."` / `"A message can be at most 4096 characters."`; 409 code
   `window_closed` `"The 24-hour window is closed. Only an approved template can be sent."`; 409 code
   `no_connection` when the connection was removed or its credentials cannot be decrypted. A Meta refusal is a 201
   with `message.status = "failed"`, `error`, `error_code`, `hint`.
+- **Web chats are read-only for now (SMA-174 phase 1a):** `takeover`, `handback`, `POST .../messages`, `.../template` and
+  `.../media` on a web conversation answer 409 code `web_read_only` `"Replying to website chats is coming soon."` (after
+  the tenant check, so another tenant's chat is still 404). Reads, search and `changes` work as for WhatsApp.
+- `channel` is part of the scope of `changes` (like `connection_id` and `domain`): a row of the other channel is not
+  returned at all.
 - `takeover`/`handback` on a chat already in that mode: 200, `changed: false`, no new event line.
 
 ## Phase 2

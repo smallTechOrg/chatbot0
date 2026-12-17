@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useMe } from "@/components/app/SessionContext";
 import { usePoll } from "@/hooks/usePoll";
-import { inbox, type InboxConnectionOption, type InboxConversation, type InboxFilters, type InboxView } from "@/lib/api";
+import { inbox, type InboxChannel, type InboxConnectionOption, type InboxConversation, type InboxFilters, type InboxView } from "@/lib/api";
 import { applyListChanges } from "@/lib/inbox";
 import ConversationList from "./ConversationList";
 import NewChatDialog from "./NewChatDialog";
@@ -29,6 +29,7 @@ export default function InboxPage() {
   const [q, setQ] = useState("");
   const [connectionId, setConnectionId] = useState("");
   const [domain, setDomain] = useState("");
+  const [channel, setChannel] = useState<InboxChannel | "">("");
   const [rows, setRows] = useState<InboxConversation[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -45,6 +46,7 @@ export default function InboxPage() {
   const filters: InboxFilters = {
     view,
     q,
+    channel: channel || undefined,
     connection_id: connectionId || undefined,
     domain: domain || undefined,
   };
@@ -74,7 +76,10 @@ export default function InboxPage() {
     setLoading(true);
     setError(null);
     inbox
-      .conversations({ view, q, connection_id: connectionId || undefined, domain: domain || undefined }, { limit: PAGE_LIMIT })
+      .conversations(
+        { view, q, channel: channel || undefined, connection_id: connectionId || undefined, domain: domain || undefined },
+        { limit: PAGE_LIMIT },
+      )
       .then((result) => {
         if (mine !== generation.current) return;
         setRows(result.conversations);
@@ -88,7 +93,7 @@ export default function InboxPage() {
         setError(message(e, "Couldn't load the chats."));
         setLoading(false);
       });
-  }, [view, q, connectionId, domain]);
+  }, [view, q, channel, connectionId, domain]);
 
   const loadMore = async () => {
     if (!nextCursor || loadingMore) return;
@@ -167,13 +172,15 @@ export default function InboxPage() {
           view={view}
           onView={setView}
           onSearch={setQ}
-          searching={q.trim() !== "" || connectionId !== "" || domain !== ""}
+          searching={q.trim() !== "" || channel !== "" || connectionId !== "" || domain !== ""}
           connections={connections}
           domainKeys={domainKeys}
           connectionId={connectionId}
           domain={domain}
+          channel={channel}
           onConnection={setConnectionId}
           onDomain={setDomain}
+          onChannel={setChannel}
           onNewChat={() => setNewChat(true)}
         />
       </section>
