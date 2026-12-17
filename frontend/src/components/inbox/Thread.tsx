@@ -5,6 +5,7 @@ import { usePoll } from "@/hooks/usePoll";
 import { ApiError, inbox, type InboxConversation, type InboxMessage, type InboxTemplateInput, type User } from "@/lib/api";
 import { displayName, mergeById, windowState } from "@/lib/inbox";
 import { btnSecondary } from "@/components/app/classes";
+import ConfirmDialog from "./ConfirmDialog";
 import Composer from "./Composer";
 import { isImageFile } from "./media";
 import EventLine from "./EventLine";
@@ -26,11 +27,14 @@ export default function Thread({
   me,
   onBack,
   onConversation,
+  onDeleted,
 }: {
   conversationId: number;
   me: User;
   onBack: () => void;
   onConversation: (conversation: InboxConversation) => void;
+  /** The chat was deleted from here: the page drops it and goes back to the list. */
+  onDeleted?: (id: number) => void;
 }) {
   const [conversation, setConversation] = useState<InboxConversation | null>(null);
   const [messages, setMessages] = useState<InboxMessage[]>([]);
@@ -46,6 +50,8 @@ export default function Thread({
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [closedAt, setClosedAt] = useState<{ inbound: string | null } | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   const sinceRef = useRef<string | null>(null);
   const takingOver = useRef(false);
@@ -94,6 +100,11 @@ export default function Thread({
       if (result.messages.length > 0) setMessages((current) => mergeById(current, result.messages));
       setReconnecting(false);
     } catch (e) {
+      if (e instanceof ApiError && e.status === 404) {
+        // Deleted (here or by a colleague): the chat is gone for everyone.
+        setLoadError("This chat is no longer available.");
+        return;
+      }
       setReconnecting(true);
       throw e;
     }
@@ -166,6 +177,26 @@ export default function Thread({
       setActionError(errorText(e, "Couldn't hand the chat back."));
     } finally {
       setHandingBack(false);
+      setBusy(false);
+    }
+  };
+
+  const organise = async (action: "archive" | "unarchive" | "delete") => {
+    setMenuOpen(false);
+    setBusy(true);
+    setActionError(null);
+    try {
+      if (action === "delete") {
+        await inbox.remove(conversationId);
+        setConfirmDelete(false);
+        onDeleted?.(conversationId);
+      } else {
+        const result = await (action === "archive" ? inbox.archive(conversationId) : inbox.unarchive(conversationId));
+        apply(result.conversation);
+      }
+    } catch (e) {
+      setActionError(errorText(e, "Couldn't change this chat."));
+    } finally {
       setBusy(false);
     }
   };
@@ -288,6 +319,17 @@ export default function Thread({
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-readme">
+      {confirmDelete && (
+        <ConfirmDialog
+          title="Delete this chat?"
+          message="This hides the chat for everyone on your team. It cannot be brought back from the Inbox."
+          confirmLabel="Delete"
+          busy={busy}
+          error={actionError}
+          onConfirm={() => void organise("delete")}
+          onCancel={() => setConfirmDelete(false)}
+        />
+      )}
       <header className="border-b border-line">
         <div className="flex items-center gap-3 px-4 py-3">
           <button type="button" onClick={onBack} aria-label="Chats" className="text-sm font-semibold md:hidden">
@@ -306,7 +348,52 @@ export default function Thread({
               <WindowTimer lastInboundAt={conversation.last_inbound_at} now={now} />
             </div>
           )}
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              className={btnSecondary}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              disabled={busy}
+              onClick={() => setMenuOpen(!menuOpen)}
+            >
+              Actions
+            </button>
+            {menuOpen && (
+              <div role="menu" aria-label="Chat actions" className="absolute right-0 z-20 mt-1 w-40 rounded-md border border-line bg-readme py-1 shadow-lg">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="block w-full px-3 py-2 text-left text-sm hover:bg-surface"
+                  onClick={() => void organise(conversation.archived_at ? "unarchive" : "archive")}
+                >
+                  {conversation.archived_at ? "Restore" : "Archive"}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="block w-full px-3 py-2 text-left text-sm text-bad hover:bg-surface"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setConfirmDelete(true);
+                  }}
+                >
+                  Delete
+                </button>
+              </div>
+            )}
+          </div>
         </div>
+        {conversation.archived_at && (
+          <p className="bg-surface px-4 py-1.5 text-sm text-muted">
+            This chat is archived. A new message from the customer brings it back to the list.
+          </p>
+        )}
+        {web && actionError && (
+          <p role="alert" className="px-4 py-1.5 text-sm font-medium text-bad">
+            {actionError}
+          </p>
+        )}
         {!web && (
           <ModeBar conversation={conversation} busy={busy} handingBack={handingBack} onTakeover={() => void takeover("button")} onHandback={() => void handback()} />
         )}

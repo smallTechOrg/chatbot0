@@ -1,6 +1,6 @@
 // Pure helpers for the inbox pages: the 24-hour reply window, delivery status text, merging polled
 // changes into lists, and the chat list's labels and times. No React, no fetching (see lib/api.ts).
-import type { InboxConversation, InboxConversationChange, InboxMessage } from "./api";
+import type { InboxConversation, InboxConversationChange, InboxMessage, InboxView } from "./api";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -228,3 +228,74 @@ export const RECIPIENT_ERROR = "Enter the number with its country code: 7 to 15 
 export const MARKETING_NOTE =
   "Marketing template: Meta may refuse it if the person got many marketing messages lately. " +
   "It usually works once the customer has written to you in the last 24 hours, or use a Utility template.";
+
+/** Whether a chat belongs in a view: archived chats only in "archived", the others never there. */
+export function matchesView(view: InboxView, conversation: Pick<InboxConversation, "archived_at" | "needs_reply">): boolean {
+  const archived = Boolean(conversation.archived_at);
+  if (view === "archived") return archived;
+  if (archived) return false;
+  return view === "needs_reply" ? conversation.needs_reply : true;
+}
+
+export type DatePreset = "any" | "today" | "7d" | "30d" | "custom";
+
+export const DATE_PRESETS: { value: DatePreset; label: string }[] = [
+  { value: "any", label: "Any time" },
+  { value: "today", label: "Today" },
+  { value: "7d", label: "7 days" },
+  { value: "30d", label: "30 days" },
+  { value: "custom", label: "Custom" },
+];
+
+export interface DateRange {
+  /** Start moment (ISO), inclusive. */
+  from?: string;
+  /** End moment (ISO), exclusive. */
+  to?: string;
+}
+
+function startOfDay(ms: number): Date {
+  const d = new Date(ms);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate());
+}
+
+/** A yyyy-mm-dd value of a date input as local midnight, or null when it is not a date. */
+function localDay(value: string): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null;
+}
+
+/** The moments a date choice stands for. Days are local: "today" starts at local midnight, "7 days" is today and the six before. */
+export function dateRange(preset: DatePreset, customFrom: string, customTo: string, now: Date | number): DateRange {
+  const nowMs = typeof now === "number" ? now : now.getTime();
+  const today = startOfDay(nowMs);
+  switch (preset) {
+    case "today":
+      return { from: today.toISOString() };
+    case "7d":
+      return { from: new Date(today.getFullYear(), today.getMonth(), today.getDate() - 6).toISOString() };
+    case "30d":
+      return { from: new Date(today.getFullYear(), today.getMonth(), today.getDate() - 29).toISOString() };
+    case "custom": {
+      const from = localDay(customFrom);
+      const to = localDay(customTo);
+      return {
+        from: from?.toISOString(),
+        // The chosen last day counts whole.
+        to: to ? new Date(to.getFullYear(), to.getMonth(), to.getDate() + 1).toISOString() : undefined,
+      };
+    }
+    default:
+      return {};
+  }
+}
+
+/** Whether a moment (ISO) falls inside a range (no bound: always). */
+export function inRange(iso: string | null | undefined, range: DateRange): boolean {
+  if (!range.from && !range.to) return true;
+  const ms = toMs(iso);
+  if (ms === null) return false;
+  if (range.from && ms < Date.parse(range.from)) return false;
+  if (range.to && ms >= Date.parse(range.to)) return false;
+  return true;
+}

@@ -34,6 +34,8 @@ the same `CREATE ... IF NOT EXISTS` / `ADD COLUMN IF NOT EXISTS` style as `core/
 | handoff_requested_at | TIMESTAMPTZ NULL | Set when the customer asked for a person; cleared by a takeover, a hand back or any human send. |
 | suspected_bot_at | TIMESTAMPTZ NULL | Set when the system paused the bot because the chat looks automated (capabilities/bot-loop.md); cleared by a takeover, a hand back or any human send. Added with `ADD COLUMN IF NOT EXISTS`. |
 | needs_reply | BOOLEAN NOT NULL DEFAULT FALSE | Maintained by every write, rule below. |
+| archived_at, archived_by | TIMESTAMPTZ NULL, INT NULL | Archived (SMA-174 phase 1b): hidden from the default list and its counts, shown by the Archived view. `archived_by` is the `users.id`. A new customer or visitor message clears both (event line "Un-archived: new message"). |
+| deleted_at, deleted_by | TIMESTAMPTZ NULL, INT NULL | Soft delete: hidden everywhere (list, `changes`, open, Leads), rows kept. No restore in the app: an admin clears the column. A new WhatsApp message in a deleted chat is still recorded and the bot still answers as before; the chat stays deleted. |
 | last_inbound_at | TIMESTAMPTZ NULL | The customer's latest message: the 24-hour window closes at `last_inbound_at + 24h` (WhatsApp only; web chats have no window). |
 | last_message_at | TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp() | Latest customer, bot or human message (events do not count). List order. |
 | last_message_preview | TEXT NULL | First 120 characters of that message (media: `[Photo]`, `[Document] name.pdf`, ...; template: the rendered text). |
@@ -55,6 +57,10 @@ Constraints and indexes:
 - `idx_wac_recent (last_message_at DESC, id DESC)` (admin "all tenants")
 - `idx_wac_tenant_needs_reply (tenant_id, last_message_at DESC, id DESC) WHERE needs_reply`
 - `idx_wac_needs_reply (last_message_at DESC, id DESC) WHERE needs_reply`
+- `idx_wac_active_recent (last_message_at DESC, id DESC) WHERE deleted_at IS NULL AND archived_at IS NULL` and
+  `idx_wac_tenant_active_recent (tenant_id, ...)` (the default list), `idx_wac_tenant_archived_recent (tenant_id,
+  last_message_at DESC, id DESC) WHERE archived_at IS NOT NULL AND deleted_at IS NULL` (the Archived view). The list
+  queries always filter `deleted_at IS NULL` and `archived_at IS [NOT] NULL`, so these partial indexes serve them.
 - `idx_wac_connection_recent (connection_id, last_message_at DESC, id DESC)`
 - `idx_wac_domain_recent (domain_key, last_message_at DESC, id DESC)`
 - `idx_wac_tenant_updated (tenant_id, updated_at)` and `idx_wac_updated (updated_at)` (incremental fetch)
@@ -82,6 +88,11 @@ WHERE connection_id = %s`. Both in the same transaction as their existing statem
 default: no table rewrite), `DROP NOT NULL` on the three WhatsApp keys (only when `wa_id` is still `NOT NULL`, so a
 later start takes no lock), the two checks added `NOT VALID` when missing, and the two indexes. One advisory lock keeps
 two instances starting together from racing.
+
+**Organising columns (phase 1b).** Four `ADD COLUMN IF NOT EXISTS` (nullable, no default: no table rewrite) and the three
+partial indexes above. Archive, restore and delete write `archived_*` / `deleted_*`, bump `updated_at` (so `changes`
+reports the row, with `matches` false once it left the view) and add an event line to `wa_messages` (event `archived`,
+`restored`, `deleted`; `unarchived` for the automatic one). Bulk does it for up to 100 ids in one transaction.
 
 **Web conversations.** Created by `record_web_exchange` (api/chat.py, see architecture.md "Web chats in the inbox") or by
 the web backfill. Always `mode = 'bot'` in this phase (nothing can take a web chat over yet, so `needs_reply` stays

@@ -15,7 +15,7 @@ user whose tenant is not enabled: 403.
   "domain_key": "SMALLTECH", "tenant_id": 1, "tenant_name": "smallTech",
   "wa_id": "919876543210", "contact_name": "Asha", "display_name": "Asha",
   "mode": "bot", "mode_changed_at": null, "mode_changed_by_name": null,
-  "handoff_requested_at": null, "suspected_bot_at": null, "needs_reply": false,
+  "handoff_requested_at": null, "suspected_bot_at": null, "needs_reply": false, "archived_at": null,
   "last_inbound_at": "2026-12-09T10:00:00+00:00", "window_closes_at": "2026-12-10T10:00:00+00:00",
   "last_message_at": "...", "last_message_preview": "Thanks!", "last_message_sender": "bot", "last_message_sender_name": null,
   "last_outbound_failed": false, "updated_at": "..."
@@ -47,7 +47,7 @@ Cursors are opaque strings; clients pass back exactly what they got.
 
 | Method + path | Query / body | 200 response |
 |---|---|---|
-| `GET /conversations` | `view=all\|needs_reply\|mine` (default all), `q`, `channel=whatsapp\|web` (default both; other value: 400), `connection_id`, `domain`, `tenant_id` (admins), `cursor`, `limit` (1–50, default 30) | `{"conversations": [Conversation], "next_cursor": str\|null, "since": str}`; order `last_message_at DESC, id DESC` |
+| `GET /conversations` | `view=all\|needs_reply\|mine\|archived` (default all; every view but `archived` hides archived chats, every view hides deleted ones), `q`, `from` / `to` (ISO moments: last message at or after `from`, before `to`; invalid: 400), `channel=whatsapp\|web` (default both; other value: 400), `connection_id`, `domain`, `tenant_id` (admins), `cursor`, `limit` (1–50, default 30) | `{"conversations": [Conversation], "next_cursor": str\|null, "since": str}`; order `last_message_at DESC, id DESC` |
 | `GET /conversations/changes` | `since` (required) + the same filters | `{"conversations": [Conversation + "matches": bool], "since": str}`; max 200 rows |
 | `GET /conversations/<id>` | – | `{"conversation": Conversation, "messages": [Message] (newest 50, oldest first), "has_more": bool, "since": str}` |
 | `GET /conversations/<id>/messages` | `before` (message id, required), `limit` (1–100, default 50) | `{"messages": [Message] oldest first, "has_more": bool}` |
@@ -74,6 +74,31 @@ Rules:
 - `channel` is part of the scope of `changes` (like `connection_id` and `domain`): a row of the other channel is not
   returned at all.
 - `takeover`/`handback` on a chat already in that mode: 200, `changed: false`, no new event line.
+- `view=needs_reply` is the "Needs attention" tab: `needs_reply` already covers asked-for-a-person and possible bot.
+- `from`/`to`, `view` and `q` are what `matches` is computed from in `changes`: an archived, deleted or out-of-range
+  row comes back with `matches: false` so clients drop it.
+
+## Organising (SMA-174 phase 1b)
+
+Anyone who can see a chat may archive, restore or delete it (the same tenant rule as reading; an inactive tenant is
+403 like every write). Works for both channels. Each change adds an event line to the thread ("<name> archived this
+chat", "<name> restored this chat", "<name> deleted this chat") and moves `updated_at`.
+
+| Method + path | Body | 200 response |
+|---|---|---|
+| `POST /conversations/<id>/archive` | `{}` | `{"conversation": Conversation, "changed": bool}` (`changed: false` when already archived: no new line) |
+| `POST /conversations/<id>/unarchive` | `{}` | same |
+| `POST /conversations/<id>/delete` | `{}` | `{"changed": true}`; soft delete. A deleted chat is 404 on every read and write afterwards |
+| `POST /conversations/bulk` | `{"ids": [int] (1-100), "action": "archive"\|"unarchive"\|"delete"}` | `{"results": {"<id>": "changed"\|"unchanged"\|"not_found"}}` |
+
+`bulk` is one transaction for all ids (rows locked in id order); another tenant's, unknown and deleted ids are
+`not_found`, never an error. 400 for a bad action, an empty or longer-than-100 list, or a non-integer id. Starting a
+chat (`POST /conversations`) with the number of a deleted chat answers 409 code `deleted`. A new customer message
+un-archives a chat by itself (event line "Un-archived: new message"); a deleted chat stays deleted.
+
+Leads (`GET /api/leads`): each lead also has `conversation_id` (null when it has no Inbox chat), `last_message_at` (the
+chat's latest message, else the lead's creation time), `needs_reply`, `handoff_requested_at`, `suspected_bot_at`,
+`mode` and `archived`. Sorted by `last_message_at` newest first. Leads whose chat is deleted are not returned.
 
 ## Phase 2
 

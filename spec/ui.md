@@ -14,18 +14,24 @@ thread. It must work on a phone browser (390 px wide) as well as a desktop.
 
 ## Chat list
 
-- Top: tabs **All | Needs reply | Mine**, channel buttons **All channels | WhatsApp | Web** (SMA-174; one pressed at a
-  time, sent as `channel`) (Needs reply shows a count of the loaded rows), a search box ("Search name
-  or number"), and two selects: **WhatsApp number** (`business_number` - `verified_name`) and **Site** (domain key).
-  Admins see the tenant name on each row.
+- Top, kept small so it fits a phone: the title with **Select** and **New chat**; tabs **All | Needs attention | Mine |
+  Archived** (Needs attention is the `needs_reply` view and shows a count of the loaded rows); a search box ("Search
+  name or number") and a **Filters** button (with the number of active filters). Filters opens a panel: channel
+  buttons **All channels | WhatsApp | Web** (one pressed at a time, sent as `channel`), the selects **WhatsApp number**
+  and **Site**, and **Date** (Any time / Today / 7 days / 30 days / Custom with From and To dates; sent as `from` /
+  `to`; days are local, 7 days is today and the six before). Admins see the tenant name on each row.
+- **Select** turns on choosing: each row gets a checkbox (a tap on the row chooses it instead of opening it) and a
+  toolbar appears: "N selected", "Select all", **Archive** (**Restore** in the Archived view), **Delete**, Cancel.
+  Every action asks first in a dialog that names the count; Delete says it hides the chats for everyone. After it
+  the rows leave the list and a short note says what happened.
 - Web rows carry a dark **Web** chip and the site (`domain_key`) before the other chips; the title is the contact name,
   else "Web visitor" and the last 4 characters of the session.
 - Row: initials avatar; `display_name`; the time of the last message (today: `10:42`; this week: weekday; older:
   `9 Dec`); the preview prefixed `<last_message_sender_name>:` (a person), `Bot:` (the bot), nothing (the customer); chips: **Needs
-  reply** (gold), **Person replying** (mode human), **Asked for a person** (red, `handoff_requested_at`), **Possible bot** (red, `suspected_bot_at`), and a red
+  attention** (gold), **Person replying** (mode human), **Asked for a person** (red, `handoff_requested_at`), **Possible bot** (red, `suspected_bot_at`), and a red
   "!" with "Not delivered" when `last_outbound_failed`.
 - Infinite scroll: "Load more" at the bottom while `next_cursor` is set.
-- Empty states: "No chats yet." / "No chats need a reply." / "You haven't worked on any chat yet." / "No chats match."
+- Empty states: "No chats yet." / "No chats need attention." / "No archived chats." / "You haven't worked on any chat yet." / "No chats match."
 - **New chat** button at the top. Phase 1: shown disabled, labelled "Start a chat with a template — coming next".
   Phase 2: opens the New chat dialog.
 
@@ -35,6 +41,11 @@ thread. It must work on a phone browser (390 px wide) as well as a desktop.
   there is no mode bar, no window timer, no composer, no template picker and no attach button. One muted line sits where
   the composer would be: "Replying to website chats is coming soon." Messages show as for WhatsApp (visitor left, bot
   right with its "Bot" label; the delivery line shows "Sent").
+- **Actions menu** in the header (both channels): **Archive** (**Restore** when archived) and **Delete** (asks first).
+  An archived chat shows a note under the header: "This chat is archived. A new message from the customer brings it
+  back to the list." Delete returns to the list; a chat deleted by a colleague shows "This chat is no longer
+  available." Event lines: "<name> archived this chat", "<name> restored this chat", "<name> deleted this chat",
+  "Un-archived: new message".
 - **Header:** back arrow (phone), `display_name`, `+wa_id`, site and business number in small text; the **mode bar**:
   - bot mode: "The bot is replying" + button **Take over**;
   - human mode: "A person is replying — taken over by <name>, <time>" + button **Hand back to bot** (reads
@@ -71,6 +82,15 @@ thread. It must work on a phone browser (390 px wide) as well as a desktop.
     **template picker**.
 - Errors: a failed action shows a red line above the composer with the server's message; polling failures show a
   small "Reconnecting…" bar at the top of the pane until a poll succeeds.
+
+## Leads page (SMA-174 phase 1b)
+
+`/dashboard/` lists leads newest message first (the API sorts them). Added to the search, status and website filters:
+channel buttons (All channels / WhatsApp / Web), **Last message** (Any time / Today / 7 days / 30 days / Custom, same
+rules as the Inbox), and **Show archived** (off: archived chats' leads are hidden; deleted ones never show). A row
+shows attention badges (Asked for a person, Possible bot, Needs attention, A person has it, Archived), the time of
+the last message, and an **Open in Inbox** link to `/dashboard/inbox/?c=<id>` when the lead has a chat. The summary and
+latest update show when a row is opened. No new lead fields: enquiries come in phase 3.
 
 ## Template picker (phase 2)
 

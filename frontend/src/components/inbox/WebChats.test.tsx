@@ -85,6 +85,7 @@ describe("web chats in the list", () => {
   it("asks the API for one channel when a channel button is pressed", async () => {
     renderPage();
     await waitFor(() => expect(inbox.conversations).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
     fireEvent.click(screen.getByRole("button", { name: "Web" }));
     await waitFor(() => expect(inbox.conversations).toHaveBeenCalledTimes(2));
     expect(vi.mocked(inbox.conversations).mock.calls[1][0]).toMatchObject({ channel: "web" });

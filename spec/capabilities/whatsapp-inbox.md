@@ -4,6 +4,9 @@
 Shows every WhatsApp chat of the signed-in user's tenant (all tenants for admins), past and new, as a WhatsApp-like
 list and thread that stays current within a few seconds.
 
+> Since SMA-174 (phase 1b) chats can be **archived** and **deleted** (one or in bulk), and the list filters by date.
+> See "Organising" at the end.
+>
 > Since SMA-174 (phase 1a) the Inbox also lists **website chats** (the widget's `/chat`), read-only. The rest of this
 > page describes WhatsApp; the website rules are in "Website chats" at the end.
 
@@ -11,7 +14,8 @@ list and thread that stays current within a few seconds.
 | Input | Type | Source | Required |
 |---|---|---|---|
 | Signed-in user | session (Zer0 staff: admin or editor) | browser cookie | yes |
-| View | all / needs reply / mine | list tabs | no (all) |
+| View | all / needs attention / mine / archived | list tabs | no (all) |
+| Date range | from / to moments | Filters panel | no |
 | Search | name or number text | search box | no |
 | WhatsApp number, site | connection id, domain key | selects | no |
 | Cursor / since | opaque strings | previous response | no |
@@ -51,7 +55,31 @@ list and thread that stays current within a few seconds.
 - The thread is read-only: no take over, hand back, reply, template or file (API: 409 `web_read_only`). The widget,
   the bot's behaviour and its answers are unchanged. Replying to website chats comes in phase 2.
 
+## Organising (SMA-174 phase 1b)
+- **Archive** hides a chat from the default list, from Needs attention, Mine and their counts; the **Archived** tab
+  shows it. A new customer or visitor message brings it back by itself, with the event line "Un-archived: new
+  message". **Restore** does the same by hand.
+- **Delete** is a soft delete: the chat is hidden for everyone (list, `changes`, open answers 404, Leads), its rows stay in
+  the database, and there is no restore in the app (an admin clears `deleted_at`). If the customer writes again on
+  WhatsApp the message is still recorded and the bot still answers as before, and the chat stays deleted.
+- Anyone who can see a chat may archive, restore or delete it, one at a time or up to 100 at once (a checkbox
+  toolbar with a confirm that names the count). Each change leaves an event line with the person's name.
+- Filters: channel, needs attention, site, WhatsApp number, date range (`from` / `to` on the last message). Newest
+  message first.
+- Leads page: sorted by the last message, channel and date filters, "Open in Inbox", attention badges (ui.md).
+
 ## Success Criteria
+- [ ] Archive hides a chat from the default list, Needs attention and Mine and shows it under `view=archived`;
+      `changes` returns it with `matches: false` for the default view; archiving twice adds one event line.
+- [ ] A new WhatsApp or web message un-archives the chat with one "Un-archived: new message" line; a deleted chat
+      stays deleted (and archived) when the customer writes, and the message is recorded.
+- [ ] Delete makes the chat 404 for read and write, hides it from list, `changes` and Leads; another tenant's chat
+      is `not_found` in bulk and 404 alone; bulk takes 1-100 ids and reports each one.
+- [ ] `from` / `to` narrow the list and `changes`; a bad value is 400.
+- [ ] Leads come back newest message first with `conversation_id`, attention fields and `archived`.
+- [ ] The browser test chooses chats on a 1280 and a 390 px viewport, archives them after a confirm, finds them under
+      Archived, restores one, sees a customer message bring one back, deletes one from the Actions menu, and the
+      filter bar fits at 390 px.
 - [ ] After a webhook text message, `GET /api/inbox/conversations` returns that chat first with the message as
       preview, and `GET .../conversations/<id>` returns the customer message with `status = "received"`.
 - [ ] A user of tenant A gets 404 for a chat of tenant B; an admin gets 200; tenant A's list never contains B's chats.

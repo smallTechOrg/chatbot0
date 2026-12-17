@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Lead } from "@/lib/api";
-import { domainsOf, filterLeads, paginate, planUsageMessage, planUsagePercent, statusCounts, trialMessage } from "./leads";
+import { attentionOf, domainsOf, filterLeads, paginate, planUsageMessage, planUsagePercent, statusCounts, trialMessage } from "./leads";
 
 const lead = (over: Partial<Lead>): Lead => ({
   session_id: "s",
@@ -18,6 +18,13 @@ const lead = (over: Partial<Lead>): Lead => ({
   time: "2026-01-01T00:00:00Z",
   tenant_id: 1,
   tenant: "smallTech",
+  conversation_id: null,
+  last_message_at: "2026-01-01T00:00:00Z",
+  needs_reply: false,
+  handoff_requested_at: null,
+  suspected_bot_at: null,
+  mode: "bot",
+  archived: false,
   ...over,
 });
 
@@ -94,5 +101,30 @@ describe("planUsageMessage", () => {
     expect(planUsageMessage(pro)).toBe("Pro plan: 42 conversations this month, no limit.");
     expect(planUsagePercent(pro)).toBeNull();
     expect(planUsageMessage({ ...t, enabled: false })).toBeNull();
+  });
+});
+
+describe("organising leads", () => {
+  const mixed = [
+    lead({ session_id: "a", name: "Web one", channel: "web", last_message_at: "2026-12-10T10:00:00Z" }),
+    lead({ session_id: "b", name: "WA one", channel: "whatsapp", last_message_at: "2026-12-16T10:00:00Z" }),
+    lead({ session_id: "c", name: "Old archived", channel: "web", archived: true, last_message_at: "2026-12-16T11:00:00Z" }),
+  ];
+  const base = { query: "", status: "ALL" as const, domain: "" };
+
+  it("hides archived leads unless asked", () => {
+    expect(filterLeads(mixed, base).map((l) => l.name)).toEqual(["Web one", "WA one"]);
+    expect(filterLeads(mixed, { ...base, showArchived: true })).toHaveLength(3);
+  });
+
+  it("filters by channel and by the latest message", () => {
+    expect(filterLeads(mixed, { ...base, channel: "whatsapp" }).map((l) => l.name)).toEqual(["WA one"]);
+    expect(filterLeads(mixed, { ...base, range: { from: "2026-12-15T00:00:00Z" } }).map((l) => l.name)).toEqual(["WA one"]);
+  });
+
+  it("lists the attention badges, most urgent first", () => {
+    const badges = attentionOf({ needs_reply: true, handoff_requested_at: "x", suspected_bot_at: "y", mode: "human", archived: false });
+    expect(badges.map((b) => b.label)).toEqual(["Asked for a person", "Possible bot", "Needs attention", "A person has it"]);
+    expect(attentionOf({ needs_reply: false, handoff_requested_at: null, suspected_bot_at: null, mode: "bot", archived: false })).toEqual([]);
   });
 });

@@ -12,22 +12,40 @@ export default function ConversationItem({
   showTenant,
   now,
   onSelect,
+  selecting = false,
+  checked = false,
+  onToggle,
 }: {
   conversation: InboxConversation;
   selected: boolean;
   showTenant: boolean;
   now: number;
   onSelect: (id: number) => void;
+  /** Choosing chats for a bulk action: a checkbox shows and a click on the row chooses it instead of opening it. */
+  selecting?: boolean;
+  checked?: boolean;
+  onToggle?: (id: number) => void;
 }) {
   const name = displayName(conversation);
   const preview = previewText(conversation);
   return (
-    <li>
+    <li className="flex items-stretch border-b border-line hover:bg-surface">
+      {selecting && (
+        <label className="flex shrink-0 items-center pl-4">
+          <input
+            type="checkbox"
+            className="h-5 w-5 accent-ink"
+            checked={checked}
+            onChange={() => onToggle?.(conversation.id)}
+            aria-label={`Select ${name}`}
+          />
+        </label>
+      )}
       <button
         type="button"
-        onClick={() => onSelect(conversation.id)}
-        aria-current={selected ? "true" : undefined}
-        className={`flex w-full items-start gap-3 border-b border-line px-4 py-3 text-left hover:bg-surface ${selected ? "bg-surface" : ""}`}
+        onClick={() => (selecting ? onToggle?.(conversation.id) : onSelect(conversation.id))}
+        aria-current={selected && !selecting ? "true" : undefined}
+        className={`flex min-w-0 flex-1 items-start gap-3 px-4 py-3 text-left ${selected ? "bg-surface" : ""}`}
       >
         <span aria-hidden="true" className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-line text-sm font-bold">
           {initials(name)}
@@ -46,7 +64,7 @@ export default function ConversationItem({
                 <span className="max-w-[10rem] truncate text-xs text-muted">{conversation.domain_key}</span>
               </>
             )}
-            {conversation.needs_reply && <span className={`${chip} bg-gold text-ink`}>Needs reply</span>}
+            {conversation.needs_reply && <span className={`${chip} bg-gold text-ink`}>Needs attention</span>}
             {conversation.mode === "human" && <span className={`${chip} bg-line text-ink`}>Person replying</span>}
             {conversation.handoff_requested_at && <span className={`${chip} bg-bad text-white`}>Asked for a person</span>}
             {conversation.suspected_bot_at && <span className={`${chip} bg-bad text-white`}>Possible bot</span>}

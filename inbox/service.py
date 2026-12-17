@@ -155,7 +155,7 @@ def _visible(user: dict, conversation_id: int) -> dict:
     if not 1 <= conversation_id <= MAX_ID:  # no such id can exist (and BIGINT would overflow)
         raise _no_chat()
     row = repository.get_conversation(conversation_id)
-    if row is None:
+    if row is None or row["deleted_at"] is not None:  # a deleted chat is gone for everyone
         raise _no_chat()
     if not user["is_admin"] and row["tenant_id"] != user.get("tenant_id"):
         raise _no_chat()
@@ -199,6 +199,7 @@ def conversation_json(row: dict) -> dict:
         "handoff_requested_at": _iso(row["handoff_requested_at"]),
         "suspected_bot_at": _iso(row.get("suspected_bot_at")),
         "needs_reply": row["needs_reply"],
+        "archived_at": _iso(row.get("archived_at")),
         "last_inbound_at": _iso(inbound),
         "window_closes_at": _iso(inbound + WINDOW) if inbound and whatsapp else None,
         "last_message_at": _iso(row["last_message_at"]),
@@ -258,9 +259,14 @@ def _int_param(params: Mapping[str, str], name: str, default: int, low: int, hig
         raise InboxError(f"Invalid {name}.", 400) from exc
 
 
+def _range_bound(params: Mapping[str, str], name: str) -> datetime | None:
+    raw = (params.get(name) or "").strip()
+    return _moment(raw, name) if raw else None
+
+
 def _filters(user: dict, params: Mapping[str, str]) -> repository.Filters:
     view = (params.get("view") or "all").strip()
-    if view not in ("all", "needs_reply", "mine"):
+    if view not in ("all", "needs_reply", "mine", "archived"):
         raise InboxError("Unknown view.", 400)
     channel = (params.get("channel") or "").strip()
     if channel not in ("", "whatsapp", "web"):
@@ -268,6 +274,8 @@ def _filters(user: dict, params: Mapping[str, str]) -> repository.Filters:
     return repository.Filters(
         view=view,
         channel=channel or None,
+        date_from=_range_bound(params, "from"),
+        date_to=_range_bound(params, "to"),
         user_id=user["id"],
         q=(params.get("q") or "").strip()[:100],
         connection_id=(params.get("connection_id") or "").strip() or None,
@@ -579,6 +587,49 @@ def send_template(user: dict, conversation_id: int, data: Mapping[str, Any]) -> 
     return _send_template_into(user, conversation, connection, data, started, "send_template")
 
 
+ORGANISE_ACTIONS = ("archive", "unarchive", "delete")
+BULK_MAX = 100
+
+
+def organise(user: dict, conversation_id: int, action: str) -> dict:
+    """Archive, restore or delete one chat (anyone who can see it may). Returns {"changed", "conversation"?}."""
+    started = time.monotonic()
+    _require_active(user)
+    check_id(conversation_id, "conversation")
+    result = repository.organise(_tenant_scope(user), [conversation_id], action, user)[conversation_id]
+    if result == "not_found":
+        raise _no_chat()
+    logger.info(
+        "[INBOX] action=%s conversation=%s user=%s outcome=%s latency_ms=%d",
+        action, conversation_id, user["id"], result, (time.monotonic() - started) * 1000,
+    )  # fmt: skip
+    payload: dict[str, Any] = {"changed": result == "changed"}
+    if action != "delete":
+        payload["conversation"] = conversation_json(repository.get_conversation(conversation_id))
+    return payload
+
+
+def organise_many(user: dict, data: Mapping[str, Any]) -> dict:
+    """Bulk archive / restore / delete: {ids, action} -> {results: {id: changed | unchanged | not_found}}."""
+    started = time.monotonic()
+    _require_active(user)
+    action, raw = data.get("action"), data.get("ids")
+    if action not in ORGANISE_ACTIONS:
+        raise InboxError("Unknown action.", 400)
+    if not isinstance(raw, list) or not raw:
+        raise InboxError("Choose at least one chat.", 400)
+    if len(raw) > BULK_MAX:
+        raise InboxError(f"Choose at most {BULK_MAX} chats at a time.", 400)
+    ids = list(dict.fromkeys(check_id(i, "ids") for i in raw))
+    results = repository.organise(_tenant_scope(user), ids, action, user)
+    logger.info(
+        "[INBOX] action=bulk_%s count=%d user=%s changed=%d latency_ms=%d",
+        action, len(ids), user["id"], sum(r == "changed" for r in results.values()),
+        (time.monotonic() - started) * 1000,
+    )  # fmt: skip
+    return {"results": {str(i): r for i, r in results.items()}}
+
+
 def start_chat(user: dict, data: Mapping[str, Any]) -> tuple[dict, bool]:
     """Start (or continue) the chat with a number by template. Returns ({conversation, message}, created)."""
     import uuid
@@ -603,6 +654,8 @@ def start_chat(user: dict, data: Mapping[str, Any]) -> tuple[dict, bool]:
     _template_fields(data)
     existing = repository.find_conversation(connection["phone_number_id"], to)
     if existing is not None:
+        if existing["deleted_at"] is not None and (user["is_admin"] or existing["tenant_id"] == user.get("tenant_id")):
+            raise InboxError("The chat with this number was deleted, so a new chat cannot start here.", 409, "deleted")
         conversation, created = _visible(user, existing["id"]), False
     else:
         # Validate before creating anything, so a bad request leaves no empty chat behind.

@@ -26,6 +26,8 @@ from inbox.backfill import import_session_history
 #: later one. Clients merge by id, so a repeat is harmless.
 CHANGES_OVERLAP = timedelta(seconds=15)
 
+UNARCHIVED_LINE = "Un-archived: new message"
+
 PREVIEW_CHARS = 120
 ERROR_CHARS = 500
 
@@ -63,12 +65,14 @@ class Inbound:
 
 @dataclass(frozen=True)
 class Filters:
-    view: str = "all"  # "all" | "needs_reply" | "mine"
+    view: str = "all"  # "all" | "needs_reply" | "mine" | "archived" (every view hides deleted chats)
     user_id: int | None = None  # required for "mine"
     q: str = ""  # name or number
     connection_id: str | None = None
     domain_key: str | None = None
     channel: str | None = None  # "whatsapp" | "web" | None (both)
+    date_from: datetime | None = None  # last_message_at >= date_from
+    date_to: datetime | None = None  # last_message_at < date_to
 
 
 # -- small helpers ---------------------------------------------------------------------------------------------
@@ -103,7 +107,7 @@ def _escape_like(text: str) -> str:
 def _lock(cur, conversation_id: int) -> dict:
     """Lock the conversation row and read what the gate and the writes decide on."""
     cur.execute(
-        "SELECT id, mode, mode_version, last_message_sender, handoff_requested_at "
+        "SELECT id, mode, mode_version, last_message_sender, handoff_requested_at, archived_at, deleted_at "
         "FROM wa_conversations WHERE id = %s FOR UPDATE",
         (conversation_id,),
     )
@@ -171,6 +175,12 @@ def _insert_message(
         return row["id"], True
     cur.execute("SELECT id FROM wa_messages WHERE wa_message_id = %s", (wa_message_id,))
     return cur.fetchone()["id"], False
+
+
+def _unarchive_for_new_message(cur, conversation_id: int) -> None:
+    """A customer wrote in an archived chat: it comes back to the list, with an event line (no person did it)."""
+    cur.execute("UPDATE wa_conversations SET archived_at = NULL, archived_by = NULL WHERE id = %s", (conversation_id,))
+    _insert_message(cur, conversation_id, "event", "system", "event", UNARCHIVED_LINE, None, event="unarchived")
 
 
 def _touch_participant(cur, conversation_id: int, user: dict) -> None:
@@ -256,7 +266,7 @@ def record_inbound(
             (connection["phone_number_id"], wa_id),
         )
         conversation_id = cur.fetchone()["id"]
-        _lock(cur, conversation_id)
+        locked = _lock(cur, conversation_id)
         if is_new:
             # A sender the backfill could not match (or a brand-new one): bring in the bot's older history now, before
             # the live message so it gets the lower ids. whatsapp.service adds the user message to chat_table only
@@ -268,6 +278,8 @@ def record_inbound(
             cur, conversation_id, "in", "customer", kind, body, "received", wa_message_id=wa_message_id, media=media
         )
         if inserted:
+            if locked["archived_at"] is not None and locked["deleted_at"] is None:
+                _unarchive_for_new_message(cur, conversation_id)
             cur.execute(
                 f"""
                 UPDATE wa_conversations SET
@@ -338,7 +350,10 @@ def record_web_exchange(
                 live_since = COALESCE(wa_conversations.live_since, EXCLUDED.live_since),
                 updated_at = clock_timestamp()
             WHERE wa_conversations.channel = 'web'
-            RETURNING id, (xmax = 0) AS created
+            RETURNING id, (xmax = 0) AS created,
+                -- the subquery reads the row as it was before this statement: was it archived (and not deleted)?
+                COALESCE((SELECT w.archived_at IS NOT NULL AND w.deleted_at IS NULL
+                          FROM wa_conversations w WHERE w.id = wa_conversations.id), FALSE) AS was_archived
             """,
             {"session": session_id, "domain": domain_key, "age": age},
         )
@@ -351,6 +366,8 @@ def record_web_exchange(
             # rows, up to live_since, so the exchange the engine just stored in chat_table is not imported twice.
             with conn.cursor() as plain:  # the shared import reads its result by position
                 import_session_history(plain, conversation_id)
+        if row["was_archived"]:
+            _unarchive_for_new_message(cur, conversation_id)
         visitor_id, _ = _insert_message(
             cur, conversation_id, "in", "customer", "text", visitor_text, "received", age_seconds=age
         )
@@ -848,6 +865,59 @@ def set_mode(conn, conversation_id: int, mode: str, user: dict, reason: str) -> 
         return True
 
 
+_ORGANISE_ACTIONS = {
+    # action -> (column, event name, "<name> ..." line, applies when the column is currently set)
+    "archive": ("archived", "archived", "archived this chat", False),
+    "unarchive": ("archived", "restored", "restored this chat", True),
+    "delete": ("deleted", "deleted", "deleted this chat", False),
+}
+
+
+@with_connection
+def organise(conn, tenant_id: int | None, ids: list[int], action: str, user: dict) -> dict[int, str]:
+    """
+    Archive, restore or soft-delete chats, as one transaction for all *ids* (at most 100). Returns {id: result}:
+    `changed`, `unchanged` (already in that state) or `not_found` (no such chat, another tenant's, or deleted).
+    Rows are locked in id order, so two bulk calls cannot deadlock. Every changed chat gets an event line and moves
+    in the incremental reads (`updated_at`). *tenant_id* None: every tenant (admins).
+    """
+    column, event, text, wants_set = _ORGANISE_ACTIONS[action]
+    line = f"{_user_name(user) or 'Someone'} {text}"
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            """
+            SELECT id, archived_at IS NOT NULL AS archived FROM wa_conversations
+            WHERE id = ANY(%(ids)s) AND deleted_at IS NULL AND (%(t)s::int IS NULL OR tenant_id = %(t)s::int)
+            ORDER BY id FOR UPDATE
+            """,
+            {"ids": ids, "t": tenant_id},
+        )
+        found = {row["id"]: row["archived"] for row in cur.fetchall()}
+        todo = [i for i, archived in found.items() if action == "delete" or archived == wants_set]
+        if todo:
+            cur.execute(
+                f"""
+                UPDATE wa_conversations SET
+                    {column}_at = {"NULL" if action == "unarchive" else "clock_timestamp()"},
+                    {column}_by = {"NULL" if action == "unarchive" else "%(user)s"}, updated_at = clock_timestamp()
+                WHERE id = ANY(%(todo)s)
+                """,
+                {"todo": todo, "user": user["id"]},
+            )
+            cur.execute(
+                """
+                INSERT INTO wa_messages (conversation_id, direction, sender, sender_user_id, sender_name, kind, body,
+                                         event, created_at, updated_at)
+                SELECT t, 'event', 'system', %(user)s, %(name)s, 'event', %(line)s, %(event)s,
+                       clock_timestamp(), clock_timestamp()
+                FROM unnest(%(todo)s::bigint[]) AS t
+                """,
+                {"todo": todo, "user": user["id"], "name": _user_name(user), "line": line, "event": event},
+            )
+    changed = set(todo)
+    return {i: "not_found" if i not in found else "changed" if i in changed else "unchanged" for i in ids}
+
+
 # -- reads -----------------------------------------------------------------------------------------------------
 
 _CONVERSATION_SELECT = """
@@ -917,8 +987,14 @@ def _scope_clauses(tenant_id: int | None, filters: Filters, params: dict[str, An
 
 
 def _view_clauses(filters: Filters, params: dict[str, Any]) -> list[str]:
-    """What the tabs and the search box select: `changes` reports whether a row still fits these."""
-    clauses = []
+    """
+    What the tabs, the date range and the search box select (and that a chat is not deleted or archived out of the
+    view): `changes` reports whether a row still fits these.
+    """
+    clauses = [
+        "c.deleted_at IS NULL",
+        "c.archived_at IS NOT NULL" if filters.view == "archived" else "c.archived_at IS NULL",
+    ]
     if filters.view == "needs_reply":
         clauses.append("c.needs_reply")
     elif filters.view == "mine":
@@ -926,8 +1002,14 @@ def _view_clauses(filters: Filters, params: dict[str, Any]) -> list[str]:
             raise ValueError("view 'mine' needs user_id")
         clauses.append("EXISTS (SELECT 1 FROM wa_participants p WHERE p.conversation_id = c.id AND p.user_id = %(me)s)")
         params["me"] = filters.user_id
-    elif filters.view != "all":
+    elif filters.view not in ("all", "archived"):
         raise ValueError(f"unknown view {filters.view!r}")
+    if filters.date_from is not None:
+        clauses.append("c.last_message_at >= %(date_from)s")
+        params["date_from"] = filters.date_from
+    if filters.date_to is not None:
+        clauses.append("c.last_message_at < %(date_to)s")
+        params["date_to"] = filters.date_to
     q = (filters.q or "").strip()[:100]
     if q:
         digits = re.sub(r"[+\s-]", "", q)
@@ -970,7 +1052,7 @@ def changed_conversations(conn, tenant_id: int | None, filters: Filters, since: 
     """
     params: dict[str, Any] = {"limit": limit, "since": since - CHANGES_OVERLAP}
     scope = [*_scope_clauses(tenant_id, filters, params), "c.updated_at > %(since)s"]
-    matches = " AND ".join(_view_clauses(filters, params)) or "TRUE"
+    matches = " AND ".join(_view_clauses(filters, params))
     with conn.cursor(row_factory=dict_row) as cur:
         cur.execute(
             f"{_conversation_select(f', ({matches}) AS matches')} WHERE {' AND '.join(scope)} "

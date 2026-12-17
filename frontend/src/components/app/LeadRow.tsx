@@ -1,10 +1,14 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
+import { attentionOf } from "@/lib/leads";
 import { ApiError, leads as leadsApi, type HistoryItem, type Lead, type LeadStatus } from "@/lib/api";
 import { alertError, btnSecondary, input } from "./classes";
 
 const STATUSES: LeadStatus[] = ["OPEN", "QUALIFYING", "CLOSED"];
+
+const BADGE_STYLE = { bad: "bg-bad text-white", gold: "bg-gold text-ink", line: "bg-line text-ink" } as const;
 
 const STATUS_STYLE: Record<LeadStatus, string> = {
   OPEN: "border-gold text-gold-60",
@@ -70,6 +74,7 @@ export default function LeadRow({ lead, onChanged }: Props) {
     }
   };
 
+  const attention = attentionOf(lead);
   const contact = [lead.email, lead.mobile_number].filter(Boolean).join(" · ");
   return (
     <>
@@ -85,6 +90,20 @@ export default function LeadRow({ lead, onChanged }: Props) {
             {lead.name || "Unknown visitor"}
           </button>
           <div className="text-xs text-muted">{contact || "No contact details yet"}</div>
+          {attention.length > 0 && (
+            <div className="mt-1 flex flex-wrap gap-1">
+              {attention.map((a) => (
+                <span key={a.label} className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${BADGE_STYLE[a.tone]}`}>
+                  {a.label}
+                </span>
+              ))}
+            </div>
+          )}
+          {lead.conversation_id !== null && (
+            <Link href={`/dashboard/inbox/?c=${lead.conversation_id}`} className="mt-1 inline-block text-xs font-semibold underline decoration-gold decoration-2 underline-offset-2">
+              Open in Inbox
+            </Link>
+          )}
         </td>
         <td className="px-3 py-3 text-sm">
           <span className="mr-2 rounded-full border border-line px-2 py-0.5 text-xs font-semibold">
@@ -109,7 +128,7 @@ export default function LeadRow({ lead, onChanged }: Props) {
             ))}
           </select>
         </td>
-        <td className="px-3 py-3 text-sm text-muted">{when(lead.time)}</td>
+        <td className="px-3 py-3 text-sm text-muted">{when(lead.last_message_at)}</td>
       </tr>
       {open && (
         <tr id={`lead-${lead.session_id}`} className="bg-readme">
