@@ -410,3 +410,8 @@ progress::-moz-progress-bar { background: var(--gold); border-radius: 999px; }
 /* the supplied smallTech lockup is dark ink: on the dark theme it is shown in the light text colour */
 :root:not([data-theme="light"]) .pub-footer__logo img { filter: brightness(0) invert(0.93); }
 .theme-toggle { white-space: nowrap; }
+
+/* a horizontally scrolling row (menu, tabs, bulk bar) fades the edge that has more behind it: see hooks/useScrollFade.ts */
+[data-fade="end"] { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent); }
+[data-fade="start"] { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 32px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 32px), transparent); }
+[data-fade="both"] { -webkit-mask-image: linear-gradient(to right, transparent, #000 32px, #000 calc(100% - 32px), transparent); mask-image: linear-gradient(to right, transparent, #000 32px, #000 calc(100% - 32px), transparent); }

@@ -66,7 +66,7 @@ list and thread that stays current within a few seconds.
   toolbar with a confirm that names the count). Each change leaves an event line with the person's name.
 - Filters: channel, needs attention, site, WhatsApp number, date range (`from` / `to` on the last message). Newest
   message first.
-- Leads page: sorted by the last message, channel and date filters, "Open in Inbox", attention badges (ui.md).
+- Leads page (replaced by the Overview page in PR C, ui.md): sorted by the last message, channel and date filters, "Open in Inbox", attention badges (ui.md).
 
 ## Success Criteria
 - [ ] Archive hides a chat from the default list, Needs attention and Mine and shows it under `view=archived`;
