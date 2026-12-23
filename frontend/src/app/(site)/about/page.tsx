@@ -47,7 +47,7 @@ export default function Page() {
               </p>
               <span className="pub-link">zer0.smalltech.in</span>
             </a>
-            <a className="pub-card pub-card--link" href="https://smalltech.in">
+            <a className="pub-card pub-card--link" href="https://smalltech.in/?utm_source=st-chatbot0">
               <p className="pub-card__num">smallTech</p>
               <h2 className="pub-subheading">The company</h2>
               <p className="pub-body">The team behind Zer0 and chatbot0, building AI for Everyone.</p>

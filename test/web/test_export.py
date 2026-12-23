@@ -44,7 +44,7 @@ def test_paths_work_without_the_trailing_slash(client, path):
 @pytest.mark.parametrize(
     "path,title",
     [
-        ("/", "chatbot0, the AI chat agent for business websites"),
+        ("/", "chatbot0, the AI chat agent for business websites and WhatsApp"),
         ("/pricing/", "Pricing, chatbot0"),
         ("/sales/", "AI sales agent for your website, chatbot0"),
         ("/support/", "AI customer support agent for your website, chatbot0"),
