@@ -10,7 +10,7 @@ export default function SiteFooter() {
         <div className="pub-footer__brand">
           <Wordmark />
           <span className="pub-footer__by">by</span>
-          <a href="https://smalltech.in" className="pub-footer__logo" aria-label="smallTech">
+          <a href="https://smalltech.in/?utm_source=st-chatbot0" className="pub-footer__logo" aria-label="smallTech">
             {/* eslint-disable-next-line @next/next/no-img-element -- a static SVG lockup; next/image is not used in the static export */}
             <img src="/logo-smalltech.svg" alt="smallTech" width={416} height={92} />
           </a>

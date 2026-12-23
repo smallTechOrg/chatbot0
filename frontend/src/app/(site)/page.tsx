@@ -8,9 +8,9 @@ import { pageMetadata } from "@/lib/seo";
 
 export const metadata = pageMetadata({
   path: "/",
-  title: "chatbot0, the AI chat agent for business websites",
+  title: "chatbot0, the AI chat agent for business websites and WhatsApp",
   description:
-    "chatbot0 sits on your website, answers visitors, captures leads and hands you the warm conversation. " +
+    "chatbot0 sits on your website and your WhatsApp number, answers customers, captures leads and hands you the warm conversation. " +
     "Free plan with 200 conversations a month. No code. By smallTech.",
 });
 
@@ -22,7 +22,7 @@ const JSON_LD = {
   operatingSystem: "Web Browser",
   url: `${SITE_URL}/`,
   description:
-    "An AI chat agent for business websites: answers visitors, captures leads and hands over the warm conversation. No code required.",
+    "An AI chat agent for business websites and WhatsApp: answers customers, captures leads and hands over the warm conversation. No code required.",
   offers: {
     "@type": "Offer",
     price: "0",
@@ -50,6 +50,12 @@ const HOW = [
   ["03", "Hands over the warm conversation", "When a visitor is ready to buy, you pick it up with the whole conversation in hand."],
 ] as const;
 
+const WHATSAPP = [
+  ["Same agent, on your WhatsApp number", "Your WhatsApp Business number answers with the same knowledge, lead capture and Slack summaries as your website chat. Every WhatsApp lead comes with a phone number."],
+  ["One inbox, with human takeover", "See every WhatsApp chat and the bot's replies with delivery status. Take any chat over and answer as a person, from your laptop or your phone."],
+  ["Follow up with approved templates", "Outside WhatsApp's 24-hour window, send a Meta-approved template. When the customer replies, the agent already has the context."],
+] as const;
+
 export default function Page() {
   return (
     <>
@@ -59,11 +65,11 @@ export default function Page() {
           <div className="pub-hero__copy">
             <p className="pub-label">chatbot0 by Zer0</p>
             <h1 className="pub-title">
-              The AI chat agent for your website, built for the <span className="pub-accent">agentic age.</span>
+              The AI chat agent for your website and WhatsApp, built for the <span className="pub-accent">agentic age.</span>
             </h1>
             <p className="pub-lead">
-              Contact forms lose customers. chatbot0 sits on your site, answers visitors&apos; questions, captures their
-              details and hands you the warm conversation. You make the calls.
+              Contact forms lose customers. chatbot0 sits on your site and your WhatsApp number, answers customers&apos;
+              questions, captures their details and hands you the warm conversation. You make the calls.
             </p>
             <div className="pub-actions">
               <a className="pub-btn pub-btn--primary" href={mailto("Getting started with chatbot0")}>
@@ -112,6 +118,32 @@ export default function Page() {
                 <p className="pub-body">{body}</p>
               </article>
             ))}
+          </div>
+        </div>
+      </section>
+
+      <section className="pub-section" id="whatsapp">
+        <div className="pub-wrap">
+          <div className="pub-section__head">
+            <p className="pub-label">Also on WhatsApp</p>
+            <h2 className="pub-heading">Answer customers where they already are.</h2>
+            <p className="pub-body">
+              Many customers would rather message you on WhatsApp than fill in a form. chatbot0 answers there too, through
+              the official WhatsApp Business Platform, and we connect your number for you.
+            </p>
+          </div>
+          <div className="pub-cards pub-cards--3">
+            {WHATSAPP.map(([title, body]) => (
+              <article key={title} className="pub-card">
+                <h3 className="pub-subheading">{title}</h3>
+                <p className="pub-body">{body}</p>
+              </article>
+            ))}
+          </div>
+          <div className="pub-actions">
+            <a className="pub-btn pub-btn--secondary" href={mailto("chatbot0 on WhatsApp")}>
+              Put chatbot0 on WhatsApp
+            </a>
           </div>
         </div>
       </section>

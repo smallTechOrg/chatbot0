@@ -11,7 +11,7 @@ export interface PageSeo {
 }
 
 const OG_IMAGE = `${SITE_URL}/og-chatbot0.png`;
-const OG_ALT = "chatbot0, the AI chat agent for business websites, by smallTech";
+const OG_ALT = "chatbot0, the AI chat agent for business websites and WhatsApp, by smallTech";
 
 /** The canonical URL of a page. It ends in a slash, like every URL of the export (`trailingSlash: true`). */
 export function canonicalUrl(path: string): string {
