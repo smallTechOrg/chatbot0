@@ -185,7 +185,7 @@ def test_new_chat_in_the_browser(page, live_world):
 
 @pytest.mark.parametrize("page", SIZES, indirect=True)
 def test_a_web_chat_has_the_takeover_controls_in_the_browser(page, live_world):
-    """A visitor chats through the real POST /chat (real router0); the chat is in the Inbox with the takeover controls."""
+    """A visitor chats through the real POST /chat (real router0); the Inbox chat has the takeover controls."""
     import uuid
 
     import requests
