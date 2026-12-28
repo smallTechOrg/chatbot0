@@ -35,8 +35,8 @@ export default function Page() {
               <p className="pub-card__num">chatbot0</p>
               <h2 className="pub-subheading">The AI chat agent</h2>
               <p className="pub-body">
-                Sits on your website, answers visitors, captures leads and hands you the warm conversation. Free to start,
-                live in minutes, no code.
+                Sits on your website, answers visitors, captures leads and hands you the warm conversation. Custom-built
+                for your business, live in minutes.
               </p>
             </article>
             <a className="pub-card pub-card--link" href={ZER0_URL}>
@@ -57,8 +57,8 @@ export default function Page() {
         </div>
       </section>
 
-      <CtaPanel heading="Talk to a person." subject="chatbot0">
-        Questions, custom setups or partnerships: write to us and someone from the team will reply.
+      <CtaPanel heading="Talk to a person.">
+        Questions, custom setups or partnerships: chat with us or write to us and someone from the team will reply.
       </CtaPanel>
     </>
   );

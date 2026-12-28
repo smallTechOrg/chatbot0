@@ -1,66 +1,40 @@
-import PlansGrid from "@/components/site/PlansGrid";
-import { FREE_CONVERSATIONS, LOWEST_PAID_MONTHLY, MAX_YEARLY_SAVING_PCT } from "@/content/plans";
-import { mailto } from "@/content/site";
+import { ChatButton, WhatsAppButton } from "@/components/site/ChatCtas";
+import { CONTACT_EMAIL, mailto } from "@/content/site";
 import { pageMetadata } from "@/lib/seo";
 
-export const metadata = pageMetadata({
-  path: "/pricing",
-  title: "Pricing, chatbot0",
-  description:
-    `Simple pricing for chatbot0. Start free with ${FREE_CONVERSATIONS} conversations a month, ` +
-    `upgrade from $${LOWEST_PAID_MONTHLY} a month. No hidden fees.`,
-});
+// Pricing is on request. The route stays for old links; it is out of the nav and the sitemap and not indexed.
+export const metadata = {
+  ...pageMetadata({
+    path: "/pricing",
+    title: "Pricing on request, chatbot0",
+    description:
+      "chatbot0 is tailored to your channels and volume, so pricing is on request. Chat with us here or on WhatsApp.",
+  }),
+  robots: { index: false, follow: true },
+};
 
 export default function Page() {
   return (
-    <>
-      <section className="pub-hero pub-hero--short">
-        <div className="pub-wrap">
-          <div className="pub-section__head">
-            <p className="pub-label">Pricing</p>
-            <h1 className="pub-title">
-              Flexible plans for <span className="pub-accent">every scale.</span>
-            </h1>
-            <p className="pub-lead">
-              Start free and upgrade as the conversations grow. Save up to {MAX_YEARLY_SAVING_PCT}% when you pay yearly. No
-              hidden fees.
-            </p>
+    <section className="pub-hero pub-hero--short">
+      <div className="pub-wrap">
+        <div className="pub-section__head">
+          <p className="pub-label">Pricing</p>
+          <h1 className="pub-title">
+            Pricing on <span className="pub-accent">request.</span>
+          </h1>
+          <p className="pub-lead">
+            We build custom agents and do AI consulting, so pricing is tailored to your channels and volume. Tell us what you
+            need and we will come back with a clear number.
+          </p>
+          <div className="pub-actions">
+            <ChatButton />
+            <WhatsAppButton />
           </div>
+          <p className="pub-caption">
+            Or email <a className="pub-link" href={mailto("chatbot0 pricing")}>{CONTACT_EMAIL}</a>.
+          </p>
         </div>
-      </section>
-
-      <section className="pub-section pub-section--flush">
-        <div className="pub-wrap">
-          <PlansGrid />
-        </div>
-      </section>
-
-      <section className="pub-section">
-        <div className="pub-wrap pub-split">
-          <div>
-            <p className="pub-label">Every plan includes</p>
-            <h2 className="pub-heading">One agent, ready for your site.</h2>
-            <p className="pub-body">
-              An embeddable chat agent that answers visitors and captures leads, a built-in dashboard where every lead
-              lands, and setup in minutes with one line of code.
-            </p>
-          </div>
-          <div className="pub-card">
-            <h3 className="pub-subheading">Questions about plans</h3>
-            <p className="pub-body">
-              Need a custom setup, a backend integration or help choosing a plan? Write to us and a person will reply.
-            </p>
-            <div className="pub-actions pub-actions--flush">
-              <a className="pub-btn pub-btn--primary" href={mailto("Getting started with chatbot0")}>
-                Get in touch
-              </a>
-              <a className="pub-btn pub-btn--secondary" href={mailto("chatbot0 pricing")}>
-                Email us
-              </a>
-            </div>
-          </div>
-        </div>
-      </section>
-    </>
+      </div>
+    </section>
   );
 }

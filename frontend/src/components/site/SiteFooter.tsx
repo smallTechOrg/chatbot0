@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { GITHUB_URL, LINKEDIN_URL, ZER0_URL, mailto } from "@/content/site";
+import { GITHUB_URL, LINKEDIN_URL, WHATSAPP_DISPLAY, ZER0_URL, mailto, whatsappUrl } from "@/content/site";
 import ThemeToggle from "./ThemeToggle";
 import Wordmark from "./Wordmark";
 
@@ -22,6 +22,9 @@ export default function SiteFooter() {
             <Link href="/industries/">industries</Link>
             <Link href="/about/">about</Link>
             <a href={ZER0_URL}>Zer0</a>
+            <a href={whatsappUrl()} target="_blank" rel="noreferrer" title={`WhatsApp ${WHATSAPP_DISPLAY}`}>
+              Chat on WhatsApp
+            </a>
             <a href={mailto("chatbot0")}>contact</a>
             <a href={GITHUB_URL} target="_blank" rel="noreferrer">
               github

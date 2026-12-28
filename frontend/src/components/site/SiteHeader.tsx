@@ -2,14 +2,14 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { CONTACT_EMAIL, mailto } from "@/content/site";
+import { CONTACT_EMAIL } from "@/content/site";
+import { ChatButton, WhatsAppButton } from "./ChatCtas";
 import Wordmark from "./Wordmark";
 
 export const NAV_PAGES = [
   { path: "/sales", label: "Sales agent" },
   { path: "/support", label: "Support agent" },
   { path: "/industries", label: "Industries" },
-  { path: "/pricing", label: "Pricing" },
   { path: "/about", label: "About" },
 ] as const;
 
@@ -30,9 +30,7 @@ export default function SiteHeader() {
             </Link>
           ))}
         </nav>
-        <a className="pub-btn pub-btn--primary pub-header__cta" href={mailto("Getting started with chatbot0")}>
-          Get in touch
-        </a>
+        <WhatsAppButton className="pub-btn pub-btn--primary pub-header__cta" />
         <details className="pub-menu">
           <summary className="pub-menu__toggle" aria-label="Menu">
             Menu
@@ -45,9 +43,8 @@ export default function SiteHeader() {
               </Link>
             ))}
             <a href={`mailto:${CONTACT_EMAIL}`}>Contact</a>
-            <a className="pub-btn pub-btn--primary" href={mailto("Getting started with chatbot0")}>
-              Get in touch
-            </a>
+            <WhatsAppButton className="pub-btn pub-btn--primary" />
+            <ChatButton className="pub-btn pub-btn--secondary" />
           </div>
         </details>
       </div>

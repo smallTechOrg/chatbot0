@@ -25,3 +25,9 @@ export const WIDGET_COLOURS = [
 
 export const mailto = (subject?: string): string =>
   subject ? `mailto:${CONTACT_EMAIL}?subject=${encodeURIComponent(subject)}` : `mailto:${CONTACT_EMAIL}`;
+
+/** smallTech's own WhatsApp number: it runs chatbot0, so it is also the live demo. */
+export const WHATSAPP_DISPLAY = "+91 91878 78068";
+export const WHATSAPP_GREETING = "Hi, I'd like to know more about chatbot0";
+export const whatsappUrl = (text: string = WHATSAPP_GREETING): string =>
+  `https://wa.me/919187878068?text=${encodeURIComponent(text)}`;
