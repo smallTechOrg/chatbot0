@@ -327,54 +327,68 @@ def record_inbound(
 _MAX_WEB_AGE_SECONDS = 600.0
 
 
+def _web_visitor_message(
+    conn, cur, session_id: str, domain_key: str, visitor_text: str, age: float
+) -> tuple[int, int] | None:
+    """
+    The part of every web recording that is the same: find or create the web conversation of the chat session (the
+    upsert also takes the row lock), bring in the chat's older history when it is new, un-archive, reopen the
+    enquiry and insert the visitor's message (dated *age* seconds back). Returns (conversation id, message id); None
+    when *session_id* belongs to a chat of another channel (a visitor must never write into a WhatsApp chat).
+    """
+    cur.execute(
+        """
+        INSERT INTO wa_conversations (channel, session_id, tenant_id, domain_key, contact_name, live_since)
+        VALUES ('web', %(session)s,
+                (SELECT tenant_id FROM domains WHERE key = %(domain)s ORDER BY id LIMIT 1), %(domain)s,
+                (SELECT NULLIF(btrim(contact_name), '') FROM chat_info WHERE session_id = %(session)s),
+                clock_timestamp() - make_interval(secs => %(age)s))
+        ON CONFLICT (session_id) DO UPDATE SET
+            contact_name = COALESCE(EXCLUDED.contact_name, wa_conversations.contact_name),
+            live_since = COALESCE(wa_conversations.live_since, EXCLUDED.live_since),
+            updated_at = clock_timestamp()
+        WHERE wa_conversations.channel = 'web'
+        RETURNING id, (xmax = 0) AS created,
+            -- the subquery reads the row as it was before this statement: was it archived (and not deleted)?
+            COALESCE((SELECT w.archived_at IS NOT NULL AND w.deleted_at IS NULL
+                      FROM wa_conversations w WHERE w.id = wa_conversations.id), FALSE) AS was_archived
+        """,
+        {"session": session_id, "domain": domain_key, "age": age},
+    )
+    row = cur.fetchone()
+    if row is None:
+        return None
+    conversation_id = row["id"]
+    if row["created"]:
+        # Older bot history (the greeting, earlier messages from before the inbox): imported before the live
+        # rows, up to live_since, so what the engine stores in chat_table next is not imported twice.
+        with conn.cursor() as plain:  # the shared import reads its result by position
+            import_session_history(plain, conversation_id)
+    if row["was_archived"]:
+        _unarchive_for_new_message(cur, conversation_id)
+    reopen_on_message(cur, session_id, visitor_text)
+    visitor_id, _ = _insert_message(
+        cur, conversation_id, "in", "customer", "text", visitor_text, "received", age_seconds=age
+    )
+    return conversation_id, visitor_id
+
+
 @with_connection
 def record_web_exchange(
     conn, session_id: str, domain_key: str, visitor_text: str, bot_text: str, elapsed_seconds: float
 ) -> int | None:
     """
-    Record one web exchange: what the visitor wrote and what the bot answered (or the busy / blocked line they saw),
-    after the answer is known, so no connection is held while the model works. One transaction: find or create the
-    web conversation of the chat session (the upsert also takes the row lock), bring in the chat's older history when
-    it is new, insert both messages (the visitor's dated `elapsed_seconds` back) and move the latest-message fields
-    and `needs_reply` by the same rule as WhatsApp. Returns the conversation id; None when *session_id* belongs to
-    a chat of another channel (a visitor must never write into a WhatsApp chat).
+    Record one finished web exchange in one transaction: what the visitor wrote (dated `elapsed_seconds` back) and
+    what the bot answered, with the latest-message fields and `needs_reply` by the same rule as WhatsApp. Returns the
+    conversation id; None when *session_id* belongs to a chat of another channel. POST /chat records in two steps
+    (record_web_message, then the bot gate) so a takeover can interleave; this is the one-step form for seeding.
     """
     age = max(0.0, min(float(elapsed_seconds), _MAX_WEB_AGE_SECONDS))
     with conn.cursor(row_factory=dict_row) as cur:
-        cur.execute(
-            """
-            INSERT INTO wa_conversations (channel, session_id, tenant_id, domain_key, contact_name, live_since)
-            VALUES ('web', %(session)s,
-                    (SELECT tenant_id FROM domains WHERE key = %(domain)s ORDER BY id LIMIT 1), %(domain)s,
-                    (SELECT NULLIF(btrim(contact_name), '') FROM chat_info WHERE session_id = %(session)s),
-                    clock_timestamp() - make_interval(secs => %(age)s))
-            ON CONFLICT (session_id) DO UPDATE SET
-                contact_name = COALESCE(EXCLUDED.contact_name, wa_conversations.contact_name),
-                live_since = COALESCE(wa_conversations.live_since, EXCLUDED.live_since),
-                updated_at = clock_timestamp()
-            WHERE wa_conversations.channel = 'web'
-            RETURNING id, (xmax = 0) AS created,
-                -- the subquery reads the row as it was before this statement: was it archived (and not deleted)?
-                COALESCE((SELECT w.archived_at IS NOT NULL AND w.deleted_at IS NULL
-                          FROM wa_conversations w WHERE w.id = wa_conversations.id), FALSE) AS was_archived
-            """,
-            {"session": session_id, "domain": domain_key, "age": age},
-        )
-        row = cur.fetchone()
-        if row is None:
+        recorded = _web_visitor_message(conn, cur, session_id, domain_key, visitor_text, age)
+        if recorded is None:
             return None
-        conversation_id = row["id"]
-        if row["created"]:
-            # Older bot history (the greeting, earlier messages from before the inbox): imported before the live
-            # rows, up to live_since, so the exchange the engine just stored in chat_table is not imported twice.
-            with conn.cursor() as plain:  # the shared import reads its result by position
-                import_session_history(plain, conversation_id)
-        if row["was_archived"]:
-            _unarchive_for_new_message(cur, conversation_id)
-        reopen_on_message(cur, session_id, visitor_text)
-        visitor_id, _ = _insert_message(
-            cur, conversation_id, "in", "customer", "text", visitor_text, "received", age_seconds=age
-        )
+        conversation_id, visitor_id = recorded
         bot_id, _ = _insert_message(cur, conversation_id, "out", "bot", "text", bot_text, "sent")
         cur.execute(
             f"""
@@ -388,6 +402,95 @@ def record_web_exchange(
             {"visitor": visitor_id, "bot": bot_id, "preview": _preview("text", bot_text), "id": conversation_id},
         )
         return conversation_id
+
+
+@with_connection
+def record_web_message(conn, session_id: str, domain_key: str, visitor_text: str) -> Inbound | None:
+    """
+    Record one visitor message of a website chat (both modes), before anything answers it: the web twin of
+    record_inbound. One transaction under the conversation's row lock; the mode and `mode_version` it returns are the
+    ones the bot gate checks later. None when *session_id* belongs to a chat of another channel.
+    """
+    with conn.cursor(row_factory=dict_row) as cur:
+        recorded = _web_visitor_message(conn, cur, session_id, domain_key, visitor_text, 0.0)
+        if recorded is None:
+            return None
+        conversation_id, message_id = recorded
+        cur.execute(
+            f"""
+            UPDATE wa_conversations SET
+                last_inbound_at = clock_timestamp(), last_message_at = clock_timestamp(),
+                last_message_preview = %(preview)s, last_message_sender = 'customer',
+                last_message_sender_name = NULL, needs_reply = {_needs_reply("'customer'")},
+                updated_at = clock_timestamp()
+            WHERE id = %(id)s
+            RETURNING id, session_id, tenant_id, domain_key, mode, mode_version, handoff_requested_at
+            """,
+            {"preview": _preview("text", visitor_text), "id": conversation_id},
+        )
+        row = cur.fetchone()
+    return Inbound(
+        conversation_id=row["id"],
+        session_id=row["session_id"],
+        tenant_id=row["tenant_id"],
+        domain_key=row["domain_key"],
+        mode=row["mode"],
+        mode_version=row["mode_version"],
+        handoff_requested_at=row["handoff_requested_at"],
+        message_id=message_id,
+        created=True,
+    )
+
+
+#: The most messages one /chat/updates answer carries; the widget asks again at once when it is full.
+UPDATES_LIMIT = 50
+
+
+@with_connection(autocommit=True)
+def web_updates(conn, session_id: str, domain_key: str, after_id: int) -> dict | None:
+    """
+    What the website widget polls for: the chat's mode, who has it, and the bot's and people's messages after
+    *after_id* (oldest first, at most UPDATES_LIMIT). One statement on one connection: the conversation by its unique
+    session id, joined to the thread index (conversation_id, id). None when this site has no web chat with that
+    session (nothing to poll for yet). `last_id` is the newest message id the widget can have seen.
+    """
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            """
+            SELECT c.mode, u.display_name AS agent, m.id, m.sender, m.sender_name, m.body, m.created_at
+            FROM wa_conversations c
+            LEFT JOIN users u ON u.id = c.mode_changed_by AND c.mode = 'human'
+            LEFT JOIN wa_messages m ON m.conversation_id = c.id AND m.id > %(after)s AND m.direction = 'out'
+                 AND m.kind = 'text' AND m.sender IN ('human', 'bot') AND m.body IS NOT NULL
+            WHERE c.session_id = %(session)s AND c.channel = 'web' AND c.domain_key = %(domain)s
+              AND c.deleted_at IS NULL
+            ORDER BY m.id
+            LIMIT %(limit)s
+            """,
+            {"session": session_id, "domain": domain_key, "after": after_id, "limit": UPDATES_LIMIT},
+        )
+        rows = cur.fetchall()
+    if not rows:
+        return None
+    messages = [r for r in rows if r["id"] is not None]
+    return {
+        "mode": rows[0]["mode"],
+        "agent": rows[0]["agent"],
+        "messages": messages,
+        "full": len(rows) >= UPDATES_LIMIT,
+    }
+
+
+@with_connection(autocommit=True)
+def web_last_out_id(conn, session_id: str) -> int:
+    """The newest bot or person message id of a web chat (0 for none): where the widget polls from after a reload."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT COALESCE(max(m.id), 0) FROM wa_conversations c JOIN wa_messages m ON m.conversation_id = c.id "
+            "WHERE c.session_id = %s AND c.channel = 'web' AND m.direction = 'out'",
+            (session_id,),
+        )
+        return cur.fetchone()[0]
 
 
 @with_connection(autocommit=True)
@@ -442,11 +545,12 @@ def pause_for_bot_loop(conn, conversation_id: int, mode_version: int, line: str)
 
 
 @with_connection
-def claim_bot_message(conn, conversation_id: int, mode_version: int, body: str) -> int | None:
+def claim_bot_message(conn, conversation_id: int, mode_version: int, body: str, status: str = "pending") -> int | None:
     """
     The bot gate. Under the conversation's row lock: when the chat is no longer in bot mode, or its `mode_version`
     is not the one the reply was started under, return None (the part must not be sent). Otherwise insert the
-    `out`/`bot` message as `pending`, move the latest-message fields, and return its id.
+    `out`/`bot` message as *status* (`pending`: a WhatsApp send follows; `sent`: a website reply, delivered by the
+    widget's next poll), move the latest-message fields, and return its id.
     """
     with conn.cursor(row_factory=dict_row) as cur:
         try:
@@ -455,7 +559,7 @@ def claim_bot_message(conn, conversation_id: int, mode_version: int, body: str) 
             return None
         if locked["mode"] != "bot" or locked["mode_version"] != mode_version:
             return None
-        message_id, _ = _insert_message(cur, conversation_id, "out", "bot", "text", body, "pending")
+        message_id, _ = _insert_message(cur, conversation_id, "out", "bot", "text", body, status)
         cur.execute(
             f"""
             UPDATE wa_conversations SET
@@ -480,12 +584,13 @@ def claim_human_message(
     template_name: str | None = None,
     template_language: str | None = None,
     media: dict | None = None,
+    status: str = "pending",
 ) -> tuple[int, bool]:
     """
     A person's send, claimed before it goes to Meta. One transaction: lock, take over first when the chat is in
-    bot mode (event line, `mode_version + 1`), insert the `out`/`human` message as `pending`, record the person as
-    a participant, clear `handoff_requested_at`. Returns (message id, took_over). `media`: see _insert_message (a
-    file send).
+    bot mode (event line, `mode_version + 1`), insert the `out`/`human` message as *status* (`pending`; a website
+    reply has nothing to send: `sent`), record the person as a participant, clear `handoff_requested_at`.
+    Returns (message id, took_over). `media`: see _insert_message (a file send).
     """
     with conn.cursor(row_factory=dict_row) as cur:
         locked = _lock(cur, conversation_id)
@@ -499,7 +604,7 @@ def claim_human_message(
             "human",
             kind,
             body,
-            "pending",
+            status,
             user=user,
             template_name=template_name,
             template_language=template_language,

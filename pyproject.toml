@@ -13,3 +13,5 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "test/*" = ["B011", "SIM117", "UP031"]
+# the `site` fixture is imported from test_web_chats and used as a parameter
+"test/inbox/test_web_takeover.py" = ["F811"]

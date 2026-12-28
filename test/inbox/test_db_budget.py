@@ -10,7 +10,6 @@ behind the inbox's own polls for the two pooled connections. These tests keep th
 - the round trips per request stay within a budget (reads run in autocommit: no BEGIN / COMMIT).
 """
 
-import time
 import uuid
 
 import psycopg
@@ -199,14 +198,16 @@ def test_a_hand_back_that_answers_a_waiting_message_holds_no_connection_during_t
     assert (checkouts, round_trips) <= HANDBACK_REPLY_BUDGET, (checkouts, round_trips)
 
 
-# (pool checkouts, round trips at most) of recording one web exchange: BEGIN, upsert, history import (new chat),
-# the two messages, the conversation update, the enquiry reopen check, COMMIT. Measured 1 and 8.
-WEB_RECORD_BUDGET = (1, 9)
+# (pool checkouts, round trips at most) of the website chat's database steps. Each is one transaction (or one
+# autocommit read) on one connection. record: BEGIN, upsert, history import (new chat), the message, the conversation
+# update, the enquiry reopen check, COMMIT; deliver: BEGIN, lock, insert, update, COMMIT; updates: one statement.
+# updates: the site lookup and the read, one connection each, no transaction (every pooled checkout costs a liveness
+# round trip, measured 2 per read); history cursor: the one read added to GET /history.
+WEB_BUDGETS = {"record": (1, 9), "deliver": (1, 6), "updates": (2, 4), "history cursor": (1, 2)}
 
 
-def test_recording_a_web_exchange_is_one_short_transaction_and_holds_nothing_during_the_answer(
-    app, meta, world_, world, monkeypatch
-):
+def test_the_website_chat_steps_are_short_and_hold_nothing_during_the_answer(app, meta, world_, world, monkeypatch):
+    from inbox import repository as inbox_repository
     from inbox import web as inbox_web
 
     key = world_["conversation"]["domain_key"]
@@ -231,11 +232,27 @@ def test_recording_a_web_exchange_is_one_short_transaction_and_holds_nothing_dur
 
         trips = RoundTrips(monkeypatch)
         db_pool.max_borrow_depth_seen = 0
-        for label, session in (("new chat", str(uuid.uuid4())), ("next message", session_id)):
+        seen = {}
+        for label, session in (("record", str(uuid.uuid4())), ("record", session_id)):
             world.sessions.append(session)
             before, trips.count = _acquisitions(), 0
-            inbox_web.record_exchange(session, key, "Hello again", "Budget answer", time.monotonic() - 1.5)
-            assert (_acquisitions() - before, trips.count) <= WEB_RECORD_BUDGET, label
+            inbound = inbox_web.record_visitor_message(session, key, "Hello again")
+            seen[label] = (_acquisitions() - before, trips.count)
+            assert seen[label] <= WEB_BUDGETS[label], (label, seen[label])
+        before, trips.count = _acquisitions(), 0
+        assert inbox_web.deliver(inbound, "Budget answer") is not None
+        seen["deliver"] = (_acquisitions() - before, trips.count)
+        before, trips.count = _acquisitions(), 0
+        poll = app.test_client().get(
+            f"/chat/updates?session_id={session_id}&after=0", headers={"Origin": f"http://{address}"}
+        )
+        seen["updates"] = (_acquisitions() - before, trips.count)
+        assert poll.status_code == 200 and poll.get_json()["active"] is True
+        before, trips.count = _acquisitions(), 0
+        inbox_repository.web_last_out_id(session_id)
+        seen["history cursor"] = (_acquisitions() - before, trips.count)
+        over = {n: v for n, v in seen.items() if v > WEB_BUDGETS[n]}
+        assert not over, f"(checkouts, round trips) over budget {WEB_BUDGETS}: {over}; all: {seen}"
         assert db_pool.max_borrow_depth_seen == 1
     finally:
         with db_pool.get_connection() as conn:

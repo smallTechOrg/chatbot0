@@ -1,9 +1,12 @@
 """
-Website chats in the inbox: after the bot has answered a visitor, the exchange is recorded as a web conversation.
+Website chats in the inbox: every visitor message is recorded as part of a web conversation, and a person can take the
+chat over exactly as on WhatsApp.
 
-Recording is a side effect of the chat, never part of it: it runs after the answer is known (so no database
-connection is held while the model works), it is one short transaction, and a failure is logged and swallowed. The
-visitor always gets their answer.
+The order of one POST /chat (the same as a WhatsApp message): record the visitor's message (one short transaction that
+also returns the chat's mode and `mode_version`), then, in bot mode only, draft the answer (no connection is held
+meanwhile) and send it through the bot gate (`repository.claim_bot_message`): a person who took over meanwhile
+suppresses it, so the visitor never gets a bot reply after a person has the chat. Recording is a side effect of the
+chat, never part of it: a failure is logged and swallowed and the visitor still gets their answer.
 """
 
 import logging
@@ -12,9 +15,12 @@ from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeout
 
 from chat.engine import draft_reply
-from chat.history import get_session_history, replace_last_ai_message
+from chat.history import get_session_history, remove_last_ai_message, replace_last_ai_message
+from chat.outage import BUSY_REPLY, LLMUnavailable
 from core import config, db_pool
-from inbox import alerts, handoff, repository
+from core.config import agent_type
+from inbox import alerts, bot_loop, handoff, repository
+from tenancy import service as tenancy
 
 logger = logging.getLogger(__name__)
 
@@ -37,11 +43,177 @@ def record_exchange(session_id: str, domain_key: str, visitor_text: str, bot_tex
         return None
 
 
+def record_visitor_message(session_id: str, domain_key: str, text: str) -> repository.Inbound | None:
+    """
+    Record the visitor's message before it is answered (the chat's mode and version come back with it). None when
+    nothing was recorded (a chat of another channel, or a database error): the caller answers without the gate.
+    Never raises.
+    """
+    try:
+        inbound = repository.record_web_message(session_id, domain_key, text)
+        if inbound is None:
+            logger.warning("[INBOX] web message not recorded: the session belongs to another channel")
+        return inbound
+    except Exception:
+        logger.exception("[INBOX] could not record the web message; the visitor's answer is unaffected")
+        return None
+
+
+def remember_visitor_message(session_id: str, text: str) -> None:
+    """Put the visitor's message in the bot's memory (a path where the engine does not: a person has the chat)."""
+    try:
+        get_session_history(session_id).add_user_message(text)
+    except Exception:
+        logger.exception("[INBOX] could not save the visitor's message in the bot history")
+
+
+def _conversation(inbound: repository.Inbound) -> dict:
+    """The fields the Slack alerts read."""
+    return {
+        "id": inbound.conversation_id,
+        "domain_key": inbound.domain_key,
+        "channel": "web",
+        "contact_name": None,
+    }
+
+
+def alert_conversation(inbound: repository.Inbound) -> dict:
+    """The conversation row for an alert (it has the visitor's name when they gave one); never raises."""
+    try:
+        return repository.get_conversation(inbound.conversation_id) or _conversation(inbound)
+    except Exception:
+        logger.exception("[INBOX] could not read the chat for an alert")
+        return _conversation(inbound)
+
+
+def visitor_waits(inbound: repository.Inbound, text: str) -> None:
+    """
+    A visitor wrote while a person has the chat: no model call, no classifier. The message is in the inbox (it
+    sets "needs you"); the bot's memory gets it, so the bot has the context after a hand back; Slack is told (at
+    most once per 15 minutes per chat).
+    """
+    remember_visitor_message(inbound.session_id, text)
+    alerts.customer_waiting(alert_conversation(inbound), text)
+
+
+def deliver(inbound: repository.Inbound, body: str) -> int | None:
+    """
+    Send the bot's reply through the bot gate: the id of the recorded bot message, or None when a person took over
+    since the visitor's message was recorded (or the chat's mode changed in any way): the reply must not be shown.
+    """
+    started = time.monotonic()
+    message_id = repository.claim_bot_message(inbound.conversation_id, inbound.mode_version, body, status="sent")
+    outcome = "ok" if message_id is not None else "mode_changed"
+    logger.info(
+        "[INBOX] action=%s conversation=%s outcome=%s latency_ms=%d",
+        "bot_sent" if message_id is not None else "bot_suppressed",
+        inbound.conversation_id,
+        outcome,
+        (time.monotonic() - started) * 1000,
+    )
+    return message_id
+
+
+def discard_unshown_reply(session_id: str, body: str) -> None:
+    """The engine stored the reply in the bot's memory while drafting; it was never shown, so it goes. Never raises."""
+    try:
+        remove_last_ai_message(session_id, body)
+    except Exception:
+        logger.exception("[INBOX] could not remove a suppressed reply from the bot history")
+
+
+def stopped_for_bot_loop(inbound: repository.Inbound, text: str) -> str | None:
+    """
+    The loop check for a visitor message in bot mode (the same signals and limits as WhatsApp, inbox/bot_loop.py),
+    before any drafting. None when the chat does not look automated (or the check failed: it never blocks a reply).
+    On a loop: the fixed closing line goes through the bot gate, the chat is paused with the system as actor, Slack is
+    told (@channel). Returns the line the visitor is shown, or "" when a person got there first (nothing is shown).
+    """
+    try:
+        rows = repository.recent_for_loop(inbound.conversation_id, bot_loop.LOOKBACK_SECONDS, bot_loop.ROW_LIMIT)
+        signal = bot_loop.check(rows)
+    except Exception:
+        logger.exception("[INBOX] the bot-loop check failed")
+        return None
+    if signal is None:
+        return None
+    remember_visitor_message(inbound.session_id, text)
+    shown = ""
+    try:
+        if deliver(inbound, bot_loop.BOT_LOOP_REPLY) is not None:
+            shown = bot_loop.BOT_LOOP_REPLY
+            get_session_history(inbound.session_id).add_ai_message(shown)
+    except Exception:
+        logger.exception("[INBOX] could not send the bot-loop closing line")
+    try:
+        paused = repository.pause_for_bot_loop(inbound.conversation_id, inbound.mode_version, bot_loop.EVENT_LINE)
+    except Exception:
+        logger.exception("[INBOX] could not pause a chat that looks like a bot loop")
+        return shown
+    logger.info(
+        "[INBOX] action=bot_loop conversation=%s outcome=%s_%s",
+        inbound.conversation_id,
+        signal,
+        "paused" if paused else "not_paused",
+    )
+    if paused:
+        alerts.bot_loop(alert_conversation(inbound), text)
+    return shown
+
+
+def reply_after_handback(conversation: dict, waiting: dict) -> bool:
+    """
+    The bot answers the visitor message that was waiting when a person handed the chat back. *conversation* is the
+    row read right after the hand back (its mode_version is the gate's: a takeover landing meanwhile suppresses the
+    reply), *waiting* the visitor's latest message. The widget gets the answer on its next poll. No person-request
+    check. No connection is held while the model works. Never raises; True when a reply was recorded.
+    """
+    session_id, domain = conversation["session_id"], conversation["domain_key"]
+    inbound = repository.Inbound(
+        conversation_id=conversation["id"],
+        session_id=session_id,
+        tenant_id=conversation["tenant_id"],
+        domain_key=domain,
+        mode=conversation["mode"],
+        mode_version=conversation["mode_version"],
+        handoff_requested_at=None,
+        message_id=waiting["id"],
+        created=False,
+    )
+    save = False
+    try:
+        blocked = tenancy.block_reply(domain, session_id)
+        if blocked is not None:
+            reply = blocked
+        else:
+            pool = ThreadPoolExecutor(max_workers=1)
+            try:
+                future = pool.submit(draft_reply, session_id, agent_type.SALES.value, domain, waiting.get("body") or "")
+                with db_pool.released():
+                    reply, save = future.result().strip(), True
+            finally:
+                pool.shutdown(wait=False)
+    except LLMUnavailable:
+        reply = BUSY_REPLY  # already logged and alerted by the engine; not saved in the bot's memory
+    except Exception:
+        logger.exception("[INBOX] the bot's reply after a hand back (website chat) failed")
+        return False
+    if not reply:
+        return False
+    if deliver(inbound, reply) is None:
+        return False
+    if save:
+        try:
+            get_session_history(session_id).add_ai_message(reply)
+        except Exception:
+            logger.exception("[INBOX] could not save the reply after a hand back in the bot history")
+    return True
+
+
 # -- person requests ("can I talk to someone?") ----------------------------------------------------------------------
 # The same rules as WhatsApp (whatsapp/service.py, _draft_and_classify): the bot never hands the chat over. It stays
-# in control, tells the visitor a team member was asked to join, keeps helping, and a person takes over later (for a
-# website chat that arrives in a later release; until then the flag, the Slack alert and the reminder get a person to
-# look at the chat).
+# in control, tells the visitor a team member was asked to join, keeps helping, and a person takes over later (the
+# flag, the Slack alert and the reminder get a person to look at the chat).
 
 
 def person_request_pending(session_id: str) -> bool:

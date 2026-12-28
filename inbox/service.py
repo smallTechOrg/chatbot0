@@ -24,7 +24,7 @@ from cryptography.fernet import InvalidToken
 from core import config
 from core.errors import ServiceError
 from inbox import media as inbox_media
-from inbox import media_rules, media_store, repository
+from inbox import media_rules, media_store, repository, web
 from tenancy import repository as tenants
 from whatsapp import client
 from whatsapp import repository as whatsapp_repository
@@ -57,9 +57,9 @@ def _no_chat() -> InboxError:
 
 
 def _require_whatsapp(conversation: dict) -> None:
-    """Taking over and sending only exist for WhatsApp chats; website chats are read-only for now (409)."""
+    """Templates and files only exist for WhatsApp chats (a website chat has no 24-hour window, no Meta): 409."""
     if conversation["channel"] != "whatsapp":
-        raise InboxError("Replying to website chats is coming soon.", 409, "web_read_only")
+        raise InboxError("Templates and files are only for WhatsApp chats.", 409, "web_not_supported")
 
 
 # -- cursors ---------------------------------------------------------------------------------------------------
@@ -385,7 +385,6 @@ def _set_mode(user: dict, conversation_id: int, mode: str, reason: str, action: 
     started = time.monotonic()
     _require_active(user)
     conversation = _visible(user, conversation_id)
-    _require_whatsapp(conversation)
     try:
         changed = repository.set_mode(conversation_id, mode, user, reason)
     except repository.ConversationNotFound as exc:
@@ -414,7 +413,7 @@ def hand_back(user: dict, conversation_id: int) -> dict:
     started = time.monotonic()
     row, changed = _set_mode(user, conversation_id, "bot", "button", "handback")
     replied = False
-    if changed and row["last_message_sender"] == "customer" and _window_open(row):
+    if changed and row["last_message_sender"] == "customer" and (row["channel"] == "web" or _window_open(row)):
         replied = _answer_waiting_message(row)
         _log_write("handback_reply", row, user, "replied" if replied else "none", started)
         if replied:
@@ -428,6 +427,8 @@ def _answer_waiting_message(conversation: dict) -> bool:
         waiting = repository.latest_message(conversation["id"])
         if waiting is None or waiting["sender"] != "customer":
             return False
+        if conversation["channel"] == "web":  # no number, no window: the widget gets the answer on its next poll
+            return web.reply_after_handback(conversation, waiting)
         return whatsapp_service.reply_after_handback(_credentials(conversation), conversation, waiting)
     except InboxError:  # the number is no longer connected: nothing can be sent
         return False
@@ -476,12 +477,31 @@ def _remember_in_bot_history(conversation: dict, user: dict, text: str) -> None:
         logger.exception("[INBOX] conversation=%s sent but the bot history write failed", conversation["id"])
 
 
+def _send_web_text(user: dict, conversation: dict, body: str, started: float) -> dict:
+    """
+    A person's reply in a website chat: nothing to send to Meta. It is claimed under the row lock (taking over first
+    when the bot has the chat), stored as an outgoing person message, and added to the bot's memory like a WhatsApp
+    reply; the visitor's widget gets it on its next poll.
+    """
+    try:
+        message_id, _ = repository.claim_human_message(conversation["id"], user, "text", body, status="sent")
+    except repository.ConversationNotFound as exc:
+        raise _no_chat() from exc
+    _remember_in_bot_history(conversation, user, body)
+    _log_write("send", conversation, user, "sent", started)
+    return {
+        "message": message_json(repository.get_message(message_id)),
+        "conversation": conversation_json(repository.get_conversation(conversation["id"])),
+    }
+
+
 def send_text(user: dict, conversation_id: int, text: str) -> dict:
     started = time.monotonic()
     _require_active(user)
     conversation = _visible(user, conversation_id)
-    _require_whatsapp(conversation)
     body = _clean_text(text)
+    if conversation["channel"] == "web":
+        return _send_web_text(user, conversation, body, started)
     if not _window_open(conversation):
         _log_write("send", conversation, user, "window_closed", started)
         raise InboxError("The 24-hour window is closed. Only an approved template can be sent.", 409, "window_closed")

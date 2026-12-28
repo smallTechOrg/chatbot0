@@ -73,7 +73,9 @@ def _post(client, session_id):
 def test_a_rate_limit_gives_200_degraded_and_no_ai_message(client, failing_model, alerts, session_id):
     res = _post(client, session_id)
     assert res.status_code == 200
-    assert res.get_json() == {"success": True, "response": outage.BUSY_REPLY, "degraded": True}
+    body = res.get_json()
+    assert body.pop("message_id") > 0  # the recorded bot message (the widget skips it when its poll got it first)
+    assert body == {"success": True, "response": outage.BUSY_REPLY, "degraded": True}
     # The question is kept; the busy text is not stored as if the model had said it.
     assert read_history(session_id) == [{"type": "human", "content": "What do you sell?"}]
 
