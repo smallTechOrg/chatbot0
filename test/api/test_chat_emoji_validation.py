@@ -22,3 +22,8 @@ def test_length_counts_characters_not_bytes():
     # 4-byte emoji: the limit is in characters, so a message at the limit still passes.
     assert validate_chat_user_input(_request("😀" * max_input_length)).is_valid
     assert not validate_chat_user_input(_request("😀" * (max_input_length + 1))).is_valid
+
+
+def test_too_long_message_names_the_limit():
+    result = validate_chat_user_input(_request("x" * (max_input_length + 1)))
+    assert f"limit to {max_input_length} characters" in str(vars(result))
