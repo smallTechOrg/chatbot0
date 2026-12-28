@@ -107,6 +107,12 @@ describe("Widget visibility inside the embed", () => {
     expect(state.openArgs.at(-1)).toBe(true);
   });
 
+  it("is open when a host is given but there is no page around it", () => {
+    state.host = "https://example.com";
+    render(<Widget />);
+    expect(state.openArgs.at(-1)).toBe(true);
+  });
+
   it("starts closed in the embed, follows the page's open and close messages and announces it has loaded", () => {
     const post = vi.fn();
     const realParent = window.parent;

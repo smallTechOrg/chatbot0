@@ -35,6 +35,7 @@ export default function Widget() {
     };
     window.addEventListener("message", onVisibility);
     if (window.parent !== window) window.parent.postMessage({ type: "WIDGET_READY" }, "*");
+    else setOpen(true); // opened on its own (no page around it to say when it is shown)
     return () => window.removeEventListener("message", onVisibility);
   }, [embedded]);
 
