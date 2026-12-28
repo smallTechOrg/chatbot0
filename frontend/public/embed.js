@@ -217,6 +217,9 @@
       const { type, eventName, eventParams } = event.data;
       if (type === "ANALYTICS_EVENT") {
         trackAnalyticsEvent(eventName, eventParams);
+      } else if (type === "WIDGET_READY") {
+        // The widget loaded (maybe after the chat was opened): tell it whether it is shown.
+        tellVisibility();
       } else if (type === "CLOSE_CHAT") {
         // Handle close chat message from iframe
         iframeWrapper.style.opacity = "0";
@@ -224,11 +227,18 @@
         setTimeout(function () { iframeWrapper.style.display = "none"; }, 350);
         showTagline();
         chatIsOpen = false;
+        tellVisibility();
       }
     }
   });
 
   var chatIsOpen = false;
+
+  // The widget polls for a team member's replies only while it is shown (an iframe hidden with display:none still
+  // reports itself as visible), so it is told on every open and close and when it announces it has loaded.
+  function tellVisibility() {
+    if (iframe.contentWindow) iframe.contentWindow.postMessage({ type: "CHAT_VISIBILITY", open: chatIsOpen }, "*");
+  }
 
   function openChat(message) {
     bubbleText.style.display = "none";
@@ -238,6 +248,7 @@
     iframeWrapper.style.opacity = "1";
     iframeWrapper.style.transform = "translateY(0) scale(1)";
     chatIsOpen = true;
+    tellVisibility();
 
     // If a pre-filled message was supplied, forward it to the iframe
     if (message && typeof message === "string") {

@@ -52,8 +52,8 @@ list and thread that stays current within a few seconds.
 - The list shows them with a **Web** badge and the site; the title is the visitor's name once known, else "Web
   visitor" and the last 4 characters of the session. A channel filter (All / WhatsApp / Web) works on the list and on
   `changes`; search, Needs reply, Mine and the site filter work for both channels.
-- The thread is read-only: no take over, hand back, reply, template or file (API: 409 `web_read_only`). The widget,
-  the bot's behaviour and its answers are unchanged. Replying to website chats comes in phase 2.
+- A person can take over, reply and hand back a web chat as on WhatsApp (SMA-276, capabilities/human-takeover.md); a web
+  chat has no template, file, 24-hour window or delivery line (API: 409 `web_not_supported` for templates and files).
 
 ## Organising (SMA-174 phase 1b)
 - **Archive** hides a chat from the default list, from Needs attention, Mine and their counts; the **Archived** tab
@@ -96,8 +96,8 @@ list and thread that stays current within a few seconds.
 - [ ] After `POST /chat`, the web conversation exists with the visitor's message and the bot's answer, `channel =
       "web"`, null number fields; a second message adds to the same conversation; recording an error does not change
       the answer; no connection is held while the model works; a session id of a WhatsApp chat is never written to.
-- [ ] `?channel=web` returns only web chats (list and changes); a web chat answers 409 `web_read_only` to take over,
-      hand back, send, template and file.
+- [ ] `?channel=web` returns only web chats (list and changes); a web chat answers 409 `web_not_supported` to template and
+      file; take over, hand back and send work (human-takeover.md, website).
 - [ ] Web backfill: chats older than the window, greeting-only sessions, other channels, rows without a site and
       non-UUID sessions are skipped; a second run, or a reset mark, never doubles a message; it works in batches and
       resumes from the mark.

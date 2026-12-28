@@ -74,6 +74,20 @@ def validate_history_data(request):
     return ValidationResponse(True, None, {"domain": address_validation_response.data})
 
 
+def validate_updates_data(request):
+    """GET /chat/updates: a valid session id, a known site address, and `after` (a message id, 0 or more)."""
+    session_id = request.args.get("session_id")
+    if not session_id or not is_valid_uuid(session_id):
+        return ValidationResponse(False, "Invalid session id format")
+    address_validation_response = validate_address(request)
+    if not address_validation_response.is_valid:
+        return address_validation_response
+    after = request.args.get("after", "0")
+    if not after.isdigit() or len(after) > 18:
+        return ValidationResponse(False, "after must be a message id")
+    return ValidationResponse(True, None, {"domain": address_validation_response.data, "after": int(after)})
+
+
 def validate_chat_user_input(request) -> ValidationResponse:
     input = request.get_json().get("input", "")
     input = input.strip()
@@ -113,7 +127,7 @@ def validate_address(request):
     return ValidationResponse(True, "", row[0])
 
 
-@with_connection
+@with_connection(autocommit=True)
 def _find_domain_key(conn, address):
     with conn.cursor() as cur:
         cur.execute("SELECT key FROM domains WHERE address = %s;", (address,))

@@ -12,6 +12,7 @@ import TemplatePicker from "./TemplatePicker";
 const MAX_HEIGHT_PX = 144; // 6 lines
 
 export default function Composer({
+  web = false,
   mode,
   windowOpen,
   connectionId,
@@ -22,6 +23,8 @@ export default function Composer({
   onSendTemplate,
   onSendMedia,
 }: {
+  /** A website chat: no files, no 24-hour window and no templates (the visitor reads it in the chat widget). */
+  web?: boolean;
   mode: ConversationMode;
   windowOpen: boolean;
   /** The chat's WhatsApp number, whose templates the closed-window panel offers. */
@@ -151,7 +154,7 @@ export default function Composer({
           </div>
         ) : (
           <div className="flex items-end gap-2">
-            <AttachButton onPick={pick} />
+            {!web && <AttachButton onPick={pick} />}
             <textarea
               ref={box}
               rows={1}

@@ -184,8 +184,8 @@ def test_new_chat_in_the_browser(page, live_world):
 
 
 @pytest.mark.parametrize("page", SIZES, indirect=True)
-def test_a_web_chat_shows_read_only_in_the_browser(page, live_world):
-    """A visitor chats through the real POST /chat (real router0); the chat is in the Inbox with the Web badge."""
+def test_a_web_chat_has_the_takeover_controls_in_the_browser(page, live_world):
+    """A visitor chats through the real POST /chat (real router0); the Inbox chat has the takeover controls."""
     import uuid
 
     import requests
@@ -224,10 +224,12 @@ def test_a_web_chat_shows_read_only_in_the_browser(page, live_world):
         chat = page.get_by_label("Chat", exact=True)
         expect(chat.get_by_text("Hello from the website, what do you sell?")).to_be_visible()
         expect(chat.get_by_text("Bot", exact=True)).to_be_visible()
-        expect(chat.get_by_text("Replying to website chats is coming soon.")).to_be_visible()
-        expect(chat.get_by_role("button", name="Take over")).to_have_count(0)
-        expect(chat.get_by_label("Write a reply")).to_have_count(0)
+        # the same controls as WhatsApp, without the WhatsApp-only parts (journey: test_web_takeover_journey.py)
+        expect(chat.get_by_text("The bot is replying")).to_be_visible()
+        expect(chat.get_by_role("button", name="Take over")).to_be_visible()
+        expect(chat.get_by_label("Write a reply")).to_be_visible()
         expect(chat.get_by_text("Reply window")).to_have_count(0)
+        expect(chat.get_by_label("Attach an image or file")).to_have_count(0)
     finally:
         with db_pool.get_connection() as conn:
             conn.execute("DELETE FROM wa_conversations WHERE session_id = %s", (session_id,))

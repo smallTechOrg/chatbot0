@@ -317,12 +317,7 @@ export default function Thread({
             This chat is archived. A new message from the customer brings it back to the list.
           </p>
         )}
-        {web && actionError && (
-          <p role="alert" className="px-4 py-1.5 text-sm font-medium text-bad">
-            {actionError}
-          </p>
-        )}
-        {!web && !conversation.connection_removed && (
+        {!conversation.connection_removed && (
           <ModeBar conversation={conversation} busy={busy} handingBack={handingBack} onTakeover={() => void takeover("button")} onHandback={() => void handback()} />
         )}
       </header>
@@ -352,22 +347,21 @@ export default function Thread({
               {message.direction === "event" ? (
                 <EventLine message={message} />
               ) : (
-                <MessageBubble message={message} currentUserId={me.id} now={now} />
+                <MessageBubble message={message} currentUserId={me.id} now={now} web={web} />
               )}
             </Fragment>
           );
         })}
       </div>
-      {web ? (
-        <p className="border-t border-line px-4 py-3 text-sm text-muted">Replying to website chats is coming soon.</p>
-      ) : conversation.connection_removed ? (
+      {conversation.connection_removed ? (
         <p role="note" className="border-t border-line bg-surface px-4 py-3 text-sm text-muted">
           <strong className="font-semibold text-ink">This number was removed.</strong> The chat stays here to read, but nothing can be sent into it.
         </p>
       ) : (
         <Composer
           mode={conversation.mode}
-          windowOpen={win.canSend && !forcedClosed}
+          web={web}
+          windowOpen={web || (win.canSend && !forcedClosed)}
           connectionId={conversation.connection_id ?? ""}
           error={actionError}
           notice={conversation.mode === "human" ? notice : null}

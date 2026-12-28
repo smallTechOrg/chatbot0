@@ -1,7 +1,7 @@
 "use client";
 
 import { useSearchParams } from "next/navigation";
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { track } from "@/lib/analytics";
 import { useChat } from "@/hooks/useChat";
 import { applyColorPalette, generateColorPalette, getThemeColor } from "./colorTheme";
@@ -21,8 +21,26 @@ export default function Widget() {
     applyColorPalette(generateColorPalette(getThemeColor(searchParams)));
   }, [searchParams]);
 
-  const { chatBoxText, inputRef, messages, input, isClient, isBotProcessing, sendMessage, sendMessageDirect, setInput } =
-    useChat(hostWebsite);
+  // Inside embed.js the iframe is always loaded but only sometimes shown: the page says when (CHAT_VISIBILITY), and the
+  // team's replies are polled for only while it is open. On its own page (no host) the widget is always open.
+  const embedded = hostWebsite !== "";
+  const [open, setOpen] = useState(!embedded);
+  useEffect(() => {
+    if (!embedded) return;
+    const onVisibility = (event: MessageEvent) => {
+      const data: unknown = event.data;
+      if (typeof data === "object" && data !== null && "type" in data && data.type === "CHAT_VISIBILITY") {
+        setOpen("open" in data && data.open === true);
+      }
+    };
+    window.addEventListener("message", onVisibility);
+    if (window.parent !== window) window.parent.postMessage({ type: "WIDGET_READY" }, "*");
+    else setOpen(true); // opened on its own (no page around it to say when it is shown)
+    return () => window.removeEventListener("message", onVisibility);
+  }, [embedded]);
+
+  const { chatBoxText, inputRef, messages, input, isClient, isBotProcessing, handler, sendMessage, sendMessageDirect, setInput } =
+    useChat(hostWebsite, open);
 
   useEffect(() => {
     const handler = (event: MessageEvent) => {
@@ -40,8 +58,9 @@ export default function Widget() {
 
   const handleClose = useCallback(() => {
     track("embed_widget_close", { session_id: "", message_count: messages.length });
+    if (embedded) setOpen(false);
     if (window.parent !== window) window.parent.postMessage({ type: "CLOSE_CHAT" }, "*");
-  }, [messages.length]);
+  }, [embedded, messages.length]);
 
   return (
     <div className={styles.chatContainer}>
@@ -69,12 +88,20 @@ export default function Widget() {
 
         {messages.map((msg, i) => {
           const isUser = msg.sender === "You";
+          const isTeam = msg.sender === "Team";
           return (
             <div key={i} className={`${styles.message} ${isUser ? styles.messageUser : styles.messageBot}`}>
               <div className={`${styles.messageAvatar} ${isUser ? styles.messageAvatarUser : styles.messageAvatarBot}`}>
-                {isUser ? "👤" : "🤖"}
+                {isUser ? "👤" : isTeam ? "🧑‍💼" : "🤖"}
               </div>
-              <div className={`${styles.messageBubble} ${isUser ? styles.messageBubbleUser : styles.messageBubbleBot}`}>
+              <div
+                className={`${styles.messageBubble} ${isUser ? styles.messageBubbleUser : isTeam ? styles.messageBubbleTeam : styles.messageBubbleBot}`}
+              >
+                {isTeam && (
+                  <span className={styles.teamLabel} data-testid="team-label">
+                    {msg.name ? `${msg.name} · Team` : "Team member"}
+                  </span>
+                )}
                 {isUser ? (
                   <p className={styles.messageText}>{msg.text}</p>
                 ) : (
@@ -96,6 +123,12 @@ export default function Widget() {
           </div>
         )}
       </div>
+
+      {handler.human && (
+        <div className={styles.statusLine} role="status">
+          {handler.agent ? `You're chatting with ${handler.agent} from the team` : "A team member has joined the chat"}
+        </div>
+      )}
 
       {isClient && (
         <div className={styles.inputContainer}>

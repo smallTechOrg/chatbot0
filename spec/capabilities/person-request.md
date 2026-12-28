@@ -53,7 +53,7 @@ taking over does, and only a person can hand back.
   instances never send it twice, and a Slack failure is not retried. It runs every `CHATBOT0_PERSON_REMINDER_CHECK_SECONDS`
   (30) on the in-process scheduler, and through `POST /jobs/person-reminders` (OIDC, like the other job) where the
   in-process scheduler is off (Cloud Run: a Cloud Scheduler job every minute, defined in smallTechOrg/infra).
-  Website chats have no takeover yet, so their reminder is the prompt for the team to look at the chat.
+  Website chats can be taken over from the Inbox (human-takeover.md), so the reminder is the prompt to do that.
 - Website chats show in the Inbox "needs you" count and the Overview like any flagged chat (`needs_reply`).
 - Slack shows the customer's name, the last 4 digits of the number (WhatsApp) and the message clipped to 200 characters.
 

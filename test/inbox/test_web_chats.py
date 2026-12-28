@@ -167,9 +167,9 @@ def test_recording_never_raises(site, monkeypatch, caplog):
     def broken(*args, **kwargs):
         raise RuntimeError("database down")
 
-    monkeypatch.setattr(repository, "record_web_exchange", broken)
-    inbox_web.record_exchange(site.session(), site.key, "Hi", "Hello", 0.0)
-    assert "could not record the web exchange" in caplog.text
+    monkeypatch.setattr(repository, "record_web_message", broken)
+    assert inbox_web.record_visitor_message(site.session(), site.key, "Hi") is None
+    assert "could not record the web message" in caplog.text
 
 
 # -- POST /chat -------------------------------------------------------------------------------------------------
@@ -224,7 +224,7 @@ def test_a_recording_failure_does_not_cost_the_visitor_their_answer(app, site, m
         raise RuntimeError("boom")
 
     monkeypatch.setattr("api.chat.get_bot_response", lambda *a: "Still answered")
-    monkeypatch.setattr(repository, "record_web_exchange", broken)
+    monkeypatch.setattr(repository, "record_web_message", broken)
     sid = site.session()
     response = post_chat(app, site, sid)
     assert response.status_code == 200 and response.get_json()["response"] == "Still answered"
@@ -301,15 +301,12 @@ def test_web_chats_follow_the_tenant_rule(app, site, inbox_world):
     assert sid not in [r["session_id"] for r in http.get(f"{BASE}/conversations").get_json()["conversations"]]
 
 
-def test_web_chats_are_read_only(app, site):
+def test_templates_and_files_are_for_whatsapp_chats_only(app, site):
     sid = site.session()
     repository.record_web_exchange(sid, site.key, "Hi", "Hello", 0.1)
     cid = site.conversation(sid)["id"]
     http, csrf = as_user(app, site.user)
     attempts = {
-        "takeover": http.post(f"{BASE}/conversations/{cid}/takeover", json={"reason": "button"}, headers=csrf),
-        "handback": http.post(f"{BASE}/conversations/{cid}/handback", headers=csrf),
-        "text": http.post(f"{BASE}/conversations/{cid}/messages", json={"text": "hi"}, headers=csrf),
         "template": http.post(
             f"{BASE}/conversations/{cid}/template",
             json={"template": "t", "language": "en", "body_params": []},
@@ -324,8 +321,7 @@ def test_web_chats_are_read_only(app, site):
     }
     for name, response in attempts.items():
         body = response.get_json()
-        assert response.status_code == 409 and body["code"] == "web_read_only", (name, body)
-        assert body["error"] == "Replying to website chats is coming soon." or body.get("message")
+        assert response.status_code == 409 and body["code"] == "web_not_supported", (name, body)
     row = site.conversation(sid)
     assert row["mode"] == "bot" and row["mode_version"] == 0
     assert [m["body"] for m in site.thread(sid)] == ["Hi", "Hello"]

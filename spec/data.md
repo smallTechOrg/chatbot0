@@ -95,9 +95,9 @@ partial indexes above. Archive, restore and delete write `archived_*` / `deleted
 reports the row, with `matches` false once it left the view) and add an event line to `wa_messages` (event `archived`,
 `restored`, `deleted`; `unarchived` for the automatic one). Bulk does it for up to 100 ids in one transaction.
 
-**Web conversations.** Created by `record_web_exchange` (api/chat.py, see architecture.md "Web chats in the inbox") or by
-the web backfill. Always `mode = 'bot'` in this phase (nothing can take a web chat over yet, so `needs_reply` stays
-false, by the same rule below). `live_since` of a web chat created live is the moment its first request started: the
+**Web conversations.** Created by `record_web_message` (`POST /chat`; `record_web_exchange` is the one-step form used for seeding, see architecture.md "Web chats in the inbox") or by
+the web backfill. Mode, `mode_version`, `needs_reply` and the other fields follow the same rules as WhatsApp chats (a person can take a web
+chat over). A web bot message and a person's web reply are stored with `status = 'sent'` (nothing is sent to Meta). `live_since` of a web chat created live is the moment its first request started: the
 bot history older than that (the greeting, earlier messages from before the inbox) is imported, the exchange the
 engine stored for the same request is not.
 

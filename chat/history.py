@@ -5,6 +5,7 @@ from http import HTTPStatus
 from langchain_core.messages import BaseMessage
 from langchain_postgres import PostgresChatMessageHistory
 
+from chat import handover
 from chat.prompts import get_prompt
 from core.config import table_name
 from core.db_pool import run_with_retry
@@ -54,14 +55,33 @@ def get_session_history(session_id):
     return PooledChatMessageHistory(table_name, session_id)
 
 
-def _message_mapping(messages):
-    return [
-        {
+def first_name(name: object) -> str | None:
+    """The first word of a person's name, for the visitor to see. An email address (no name set) gives None."""
+    text = str(name or "").strip()
+    if not text or "@" in text:
+        return None
+    return text.split()[0][:40]
+
+
+def _message_mapping(messages, show_team: bool = False):
+    """
+    `type` ("human" / "ai") and `content` for every message. With *show_team* (the widget's /history), a message a
+    person from the business wrote (tagged by chat/handover.py) also has `sender: "team"` and, when known, `name`
+    (first name only): the widget shows it apart from the bot's.
+    """
+    mapped = []
+    for msg in messages:
+        item = {
             "type": msg.type,  # "human" or "ai"
             "content": msg.content,
         }
-        for msg in messages
-    ]
+        if show_team and handover.is_team_message(msg):
+            item["sender"] = "team"
+            name = first_name(msg.additional_kwargs.get(handover.NAME_KEY))
+            if name:
+                item["name"] = name
+        mapped.append(item)
+    return mapped
 
 
 def get_history(session_id: str, domain):
@@ -81,7 +101,7 @@ def get_history(session_id: str, domain):
         messages = history.messages
         status = HTTPStatus.CREATED
 
-    return {"session_id": session_id, "history": _message_mapping(messages)}, status
+    return {"session_id": session_id, "history": _message_mapping(messages, show_team=True)}, status
 
 
 def read_history(session_id: str) -> list[dict[str, str]]:
@@ -106,3 +126,21 @@ def replace_last_ai_message(session_id: str, text: str) -> bool:
         return cur.rowcount == 1
 
     return run_with_retry(update, label="chat history replace last reply")
+
+
+def remove_last_ai_message(session_id: str, text: str) -> bool:
+    """
+    Delete the session's newest bot reply when its text is *text*: the website path stores the reply while it is
+    drafted, and a person who took over meanwhile means the visitor was never shown it. One short statement; False
+    when the newest message is not that reply (nothing is deleted).
+    """
+
+    def delete(conn) -> bool:
+        cur = conn.execute(
+            f"DELETE FROM {table_name} WHERE id = (SELECT id FROM {table_name} WHERE session_id = %s::uuid "
+            "ORDER BY id DESC LIMIT 1) AND message->>'type' = 'ai' AND message->'data'->>'content' = %s",
+            (session_id, text),
+        )
+        return cur.rowcount == 1
+
+    return run_with_retry(delete, label="chat history remove last reply")
