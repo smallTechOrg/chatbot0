@@ -551,3 +551,28 @@
 
 /* Dark mode support — defer to CSS variable palette; no overrides needed.
    The color palette set via JS already ensures contrast for any base color. */
+
+/* A reply from a person on the team: apart from the bot's, with their first name above it. */
+.messageBubbleTeam {
+  background: var(--chat-surface-hover, #f0f9fc);
+  color: var(--chat-bot-message-text, #023047);
+  border: 1.5px solid var(--chat-primary, #219EBC);
+}
+
+.teamLabel {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--chat-primary-dark, #023047);
+}
+
+.statusLine {
+  padding: 6px 16px;
+  font-size: 0.78rem;
+  text-align: center;
+  color: var(--chat-text-secondary, #396d7c);
+  background: var(--chat-primary-subtle, #e8f4f8);
+  border-top: 1px solid var(--chat-border, #c1e2ee);
+}

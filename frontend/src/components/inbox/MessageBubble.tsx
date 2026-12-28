@@ -28,10 +28,13 @@ export default function MessageBubble({
   message,
   currentUserId,
   now,
+  web = false,
 }: {
   message: InboxMessage;
   currentUserId: number;
   now: number;
+  /** A website chat: no delivery line (nothing is sent to Meta; the visitor's widget shows it on its next poll). */
+  web?: boolean;
 }) {
   const mine = message.direction === "out";
   const mediaLabel = MEDIA_LABEL[message.kind];
@@ -62,7 +65,7 @@ export default function MessageBubble({
           {message.body && <p className="whitespace-pre-wrap break-words">{message.body}</p>}
           <p className="mt-1 text-right text-[10px] text-muted">{clockTime(message.created_at)}</p>
         </div>
-        {mine && <DeliveryStatus message={message} now={now} />}
+        {mine && !web && <DeliveryStatus message={message} now={now} />}
       </div>
     </div>
   );

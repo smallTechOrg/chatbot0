@@ -25,6 +25,9 @@ vi.mock("@/lib/api", async () => {
       open: vi.fn(),
       messages: vi.fn(),
       threadChanges: vi.fn(),
+      takeover: vi.fn(),
+      handback: vi.fn(),
+      send: vi.fn(),
     },
     whatsapp: { list: vi.fn(), templates: vi.fn() },
   };
@@ -96,24 +99,63 @@ describe("web chats in the list", () => {
 });
 
 describe("a web thread", () => {
-  it("is read-only: no mode bar, no composer, no window timer, one muted line", async () => {
-    vi.mocked(inbox.open).mockResolvedValue({
-      conversation: web(),
-      messages: [
-        msg({ id: 1, conversation_id: 5, body: "Do you ship?" }),
-        msg({ id: 2, conversation_id: 5, direction: "out", sender: "bot", body: "Yes, worldwide.", status: "sent" }),
-      ],
-      has_more: false,
-      since: "m0",
-    });
+  const webMessages = [
+    msg({ id: 1, conversation_id: 5, body: "Do you ship?" }),
+    msg({ id: 2, conversation_id: 5, direction: "out", sender: "bot", body: "Yes, worldwide.", status: "sent" }),
+  ];
+  const openWeb = (conversation = web(), messages = webMessages) =>
+    vi.mocked(inbox.open).mockResolvedValue({ conversation, messages, has_more: false, since: "m0" });
+  const mount = async () => {
     render(<Thread conversationId={5} me={user} onBack={vi.fn()} onConversation={vi.fn()} />);
     await screen.findByRole("heading", { name: "Web visitor ab12" });
+  };
+
+  it("has the same controls as WhatsApp: mode bar, take over, and a reply box", async () => {
+    openWeb();
+    await mount();
     expect(screen.getByText("Do you ship?")).toBeTruthy();
     expect(screen.getByText("Yes, worldwide.")).toBeTruthy();
     expect(screen.getByText("Website chat · shop.example")).toBeTruthy();
-    expect(screen.getByText("Replying to website chats is coming soon.")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
-    expect(screen.queryByPlaceholderText("Write a reply")).toBeNull();
+    expect(screen.getByText("The bot is replying")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
+    expect(screen.getByPlaceholderText("Write a reply")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add emoji" })).toBeTruthy();
+  });
+
+  it("hides what only WhatsApp has: the window timer, attachments, templates and delivery lines", async () => {
+    // an old chat: on WhatsApp the 24-hour window would be closed and only a template could be sent
+    openWeb(web({ last_inbound_at: new Date(Date.now() - 5 * 24 * 3600_000).toISOString() }));
+    await mount();
     expect(screen.queryByText(/Reply window/)).toBeNull();
+    expect(screen.queryByText(/No message from the customer yet/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Choose a template/ })).toBeNull();
+    expect(screen.queryByText(/24-hour reply window is closed/)).toBeNull();
+    expect(screen.queryByLabelText(/Attach/i)).toBeNull();
+    expect(screen.queryByText("Sent")).toBeNull();
+    expect(screen.getByPlaceholderText("Write a reply")).toBeTruthy();
+  });
+
+  it("takes over on the first keystroke, sends a reply and hands back", async () => {
+    openWeb();
+    vi.mocked(inbox.takeover).mockResolvedValue({
+      conversation: web({ mode: "human", mode_changed_by_name: "Mina" }),
+      changed: true,
+    });
+    vi.mocked(inbox.send).mockResolvedValue({
+      message: msg({ id: 9, conversation_id: 5, direction: "out", sender: "human", sender_user_id: 7, sender_name: "Mina", body: "Happy to help", status: "sent" }),
+      conversation: web({ mode: "human", mode_changed_by_name: "Mina" }),
+    });
+    vi.mocked(inbox.handback).mockResolvedValue({ conversation: web(), changed: true, bot_replied: true });
+    await mount();
+    const box = screen.getByPlaceholderText("Write a reply") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "Happy to help" } });
+    await screen.findByText(/A person is replying - taken over by Mina/);
+    expect(inbox.takeover).toHaveBeenCalledWith(5, "typing");
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(inbox.send).toHaveBeenCalledWith(5, "Happy to help"));
+    await screen.findByText("Happy to help", { selector: "p" });
+    expect(screen.queryByText("Sent")).toBeNull(); // no WhatsApp delivery line under the reply
+    fireEvent.click(screen.getByRole("button", { name: "Hand back to bot" }));
+    await screen.findByText("The bot is replying");
   });
 });

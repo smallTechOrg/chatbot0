@@ -5,20 +5,54 @@
 export interface HistoryItem {
   type: "human" | "ai";
   content: string;
+  /** "team": a person from the business wrote it (not the bot). `name` is their first name, when known. */
+  sender?: "team";
+  name?: string;
 }
 
 export interface HistoryResult {
   ok: boolean;
   status: number;
   history: HistoryItem[];
+  /** Where the updates poll starts (the newest bot or team message id the history can hold). */
+  lastId: number;
 }
 
 export interface ChatReply {
   success: boolean;
-  response?: string;
+  /** The bot's reply; null when a person has the chat (`human`): the team answers, the widget polls for it. */
+  response?: string | null;
+  /** A person has the chat: no bot reply. */
+  human?: boolean;
+  /** The recorded bot message, so a poll that already delivered it is not shown twice. */
+  message_id?: number;
   error?: string;
   /** HTTP status of the answer. */
   status: number;
+}
+
+export interface TeamUpdate {
+  id: number;
+  /** "team": a person from the business; "bot": the assistant (a reply after a hand back). */
+  sender: "team" | "bot";
+  /** First name only. */
+  name: string | null;
+  content: string;
+  created_at: string;
+}
+
+export interface UpdatesResult {
+  ok: boolean;
+  status: number;
+  /** False: this session has no conversation yet, so there is nothing to poll for. */
+  active: boolean;
+  mode: "bot" | "human";
+  /** First name of the person who has the chat, when known. */
+  agent: string | null;
+  messages: TeamUpdate[];
+  /** More messages are waiting: ask again at once. */
+  more: boolean;
+  lastId: number;
 }
 
 function withOrigin(path: string, origin: string, extra: Record<string, string> = {}): string {
@@ -31,8 +65,46 @@ function withOrigin(path: string, origin: string, extra: Record<string, string> 
 /** The conversation so far for a session. `origin` is the host website the widget sits on ("" outside the widget). */
 export async function fetchHistory(sessionId: string, origin: string): Promise<HistoryResult> {
   const res = await fetch(withOrigin("/history", origin, { session_id: sessionId }), { method: "GET" });
-  const data = (await res.json()) as { history?: HistoryItem[] };
-  return { ok: res.status === 200 || res.status === 201, status: res.status, history: data.history ?? [] };
+  const data = (await res.json()) as { history?: HistoryItem[]; last_id?: number };
+  return {
+    ok: res.status === 200 || res.status === 201,
+    status: res.status,
+    history: data.history ?? [],
+    lastId: data.last_id ?? 0,
+  };
+}
+
+/** What a person (or the bot, after a hand back) wrote after message `after`, and who has the chat. */
+export async function fetchUpdates(
+  sessionId: string,
+  origin: string,
+  after: number,
+  signal?: AbortSignal,
+): Promise<UpdatesResult> {
+  const res = await fetch(withOrigin("/chat/updates", origin, { session_id: sessionId, after: String(after) }), {
+    method: "GET",
+    signal,
+  });
+  const empty = { ok: false, status: res.status, active: false, mode: "bot" as const, agent: null, messages: [], more: false, lastId: after };
+  if (!res.ok) return empty;
+  const data = (await res.json()) as {
+    active?: boolean;
+    mode?: "bot" | "human";
+    agent?: string | null;
+    messages?: TeamUpdate[];
+    more?: boolean;
+    last_id?: number;
+  };
+  return {
+    ok: true,
+    status: res.status,
+    active: data.active ?? false,
+    mode: data.mode ?? "bot",
+    agent: data.agent ?? null,
+    messages: data.messages ?? [],
+    more: data.more ?? false,
+    lastId: data.last_id ?? after,
+  };
 }
 
 /** One visitor message. Throws on a network failure or when `signal` aborts. */
