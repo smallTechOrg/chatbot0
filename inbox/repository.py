@@ -19,6 +19,7 @@ from typing import Any
 
 from psycopg.rows import dict_row
 
+from core import config
 from core.db_pool import with_connection
 from enquiries.reopen import reopen_on_message
 from inbox.backfill import import_session_history
@@ -865,12 +866,16 @@ def person_request_pending(conn, session_id: str) -> bool:
 
 
 @with_connection
-def claim_person_reminders(conn, older_than_seconds: float, limit: int = 50) -> list[dict]:
+def claim_person_reminders(
+    conn, older_than_seconds: float, limit: int = 50, max_age_seconds: float | None = None
+) -> list[dict]:
     """
     The "still waiting for a person" reminders now due: chats asked for a person at least *older_than_seconds* ago,
     still in bot mode (nobody took over, which clears the flag), not archived or deleted, no reminder sent yet. Each
     is marked in the same statement (`handoff_reminder_sent_at`), so a reminder is claimed once even with several
-    instances (FOR UPDATE SKIP LOCKED). Returns what the alert needs: the conversation fields, `asked_at` and
+    instances (FOR UPDATE SKIP LOCKED). Requests older than *max_age_seconds* (default
+    config.PERSON_REMINDER_MAX_AGE_SECONDS) are skipped, so stale requests never fire. Returns what the alert needs:
+    the conversation fields, `asked_at` and
     `customer_text` (the customer's latest message). The partial index idx_wac_handoff_reminder serves the scan.
     """
     with conn.cursor(row_factory=dict_row) as cur:
@@ -881,6 +886,7 @@ def claim_person_reminders(conn, older_than_seconds: float, limit: int = 50) -> 
                 WHERE handoff_requested_at IS NOT NULL AND handoff_reminder_sent_at IS NULL AND mode = 'bot'
                   AND archived_at IS NULL AND deleted_at IS NULL
                   AND handoff_requested_at <= clock_timestamp() - make_interval(secs => %s)
+                  AND handoff_requested_at > clock_timestamp() - make_interval(secs => %s)
                 ORDER BY handoff_requested_at LIMIT %s
                 FOR UPDATE SKIP LOCKED
             )
@@ -893,7 +899,11 @@ def claim_person_reminders(conn, older_than_seconds: float, limit: int = 50) -> 
                          AND m.body IS NOT NULL
                        ORDER BY m.id DESC LIMIT 1) AS customer_text
             """,
-            (older_than_seconds, limit),
+            (
+                older_than_seconds,
+                config.PERSON_REMINDER_MAX_AGE_SECONDS if max_age_seconds is None else max_age_seconds,
+                limit,
+            ),
         )
         return cur.fetchall()
 

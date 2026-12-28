@@ -118,6 +118,9 @@ PERSON_REMINDER_SECONDS = int(os.getenv("CHATBOT0_PERSON_REMINDER_SECONDS", "120
 # How often the reminder check runs on the in-process scheduler (on Cloud Run: Cloud Scheduler calls
 # POST /jobs/person-reminders instead).
 PERSON_REMINDER_CHECK_SECONDS = int(os.getenv("CHATBOT0_PERSON_REMINDER_CHECK_SECONDS", "30"))
+# Requests older than this never get a reminder: a reminder is only useful soon after the request, and old requests
+# that were never taken over (e.g. from before reminders existed) must not all fire at once.
+PERSON_REMINDER_MAX_AGE_SECONDS = int(os.getenv("CHATBOT0_PERSON_REMINDER_MAX_AGE_SECONDS", "1800"))
 
 # Bot-loop protection (inbox/bot_loop.py): a chat that looks like two bots talking is paused. Plain counts and
 # seconds, checked on the recent messages of one chat. BOT_LOOP_ENABLED=false turns the check off.

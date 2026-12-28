@@ -252,6 +252,17 @@ def test_a_repeated_request_does_not_arm_a_second_reminder(chat):
     assert claimed(chat["id"]) == []
 
 
+def test_an_old_request_never_gets_a_reminder(chat):
+    """Requests older than the max age (e.g. from before reminders existed) must not all fire on deploy."""
+    inbox_repo.flag_handoff(chat["id"])
+    with db_pool.get_connection() as conn:
+        conn.execute(
+            "UPDATE wa_conversations SET handoff_requested_at = now() - interval '2 hours' WHERE id = %s", (chat["id"],)
+        )
+    assert claimed(chat["id"]) == []
+    assert [r for r in inbox_repo.claim_person_reminders(0, 500, max_age_seconds=3 * 3600) if r["id"] == chat["id"]]
+
+
 def test_archived_chats_get_no_reminder(chat):
     inbox_repo.flag_handoff(chat["id"])
     with db_pool.get_connection() as conn:
