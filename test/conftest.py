@@ -334,10 +334,18 @@ def _no_graph_api_calls(monkeypatch):
 def _no_llm_calls_from_the_bot(request, monkeypatch):
     """
     No test outside test/live may call the real LLM from the WhatsApp bot (a hand back now makes the bot answer a
-    waiting message). A test that needs a specific reply stubs `whatsapp.service.draft_reply` itself.
+    waiting message) or the person-request classifier. A test that needs a specific reply stubs
+    `whatsapp.service.draft_reply` (or `inbox.handoff.get_classifier_model`) itself.
     """
     if "live" in request.path.parts:
         return
+    from langchain_core.messages import AIMessage
+    from langchain_core.runnables import RunnableLambda
+
+    from inbox import handoff
     from whatsapp import service as wa_service
 
     monkeypatch.setattr(wa_service, "draft_reply", lambda *args, **kwargs: "Stub bot reply")
+    # The person-request classifier (website chats call it on every message): "no" unless a test stubs it itself.
+    no = RunnableLambda(lambda _messages: AIMessage(content='{"wants_human": false}'))
+    monkeypatch.setattr(handoff, "get_classifier_model", lambda: no)
