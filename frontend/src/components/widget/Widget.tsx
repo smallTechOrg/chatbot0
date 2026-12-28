@@ -5,6 +5,7 @@ import { useCallback, useEffect } from "react";
 import { track } from "@/lib/analytics";
 import { useChat } from "@/hooks/useChat";
 import { applyColorPalette, generateColorPalette, getThemeColor } from "./colorTheme";
+import EmojiPicker from "@/components/common/EmojiPicker";
 import FormattedMessage from "./FormattedMessage";
 import styles from "./widget.module.css";
 
@@ -99,6 +100,17 @@ export default function Widget() {
       {isClient && (
         <div className={styles.inputContainer}>
           <form onSubmit={sendMessage} className={styles.inputForm}>
+            <EmojiPicker
+              fieldRef={inputRef}
+              value={input}
+              onChange={setInput}
+              disabled={isBotProcessing}
+              className={styles.emojiWrap}
+              buttonClassName={styles.emojiButton}
+              popoverClassName={styles.emojiPopover}
+              emojiClassName={styles.emojiItem}
+              groupLabelClassName={styles.emojiGroup}
+            />
             <div className={styles.inputWrapper}>
               <input
                 ref={inputRef}
