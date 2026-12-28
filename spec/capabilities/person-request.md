@@ -47,7 +47,8 @@ taking over does, and only a person can hand back.
   names the channel ("WhatsApp, name, ...1234" / "Website, name"). The alert is throttled to once per chat per
   30 min; the reminder has no throttle: it is claimed in the database, once per request.
 - **Reminder**: a chat flagged `CHATBOT0_PERSON_REMINDER_SECONDS` (120) ago, still in bot mode, not archived or deleted,
-  `handoff_reminder_sent_at IS NULL`, gets one "Still waiting for a person (2 min)" alert. The claim
+  `handoff_reminder_sent_at IS NULL`, and asked less than `CHATBOT0_PERSON_REMINDER_MAX_AGE_SECONDS` (1800) ago (so old
+  requests never fire, e.g. on the first deploy), gets one "Still waiting for a person (2 min)" alert. The claim
   (`UPDATE ... FROM (SELECT ... FOR UPDATE SKIP LOCKED) RETURNING`) marks it sent in the same statement, so several
   instances never send it twice, and a Slack failure is not retried. It runs every `CHATBOT0_PERSON_REMINDER_CHECK_SECONDS`
   (30) on the in-process scheduler, and through `POST /jobs/person-reminders` (OIDC, like the other job) where the
