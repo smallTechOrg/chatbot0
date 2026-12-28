@@ -1,7 +1,7 @@
 # Capability: Take over, reply, hand back
 
 ## What It Does
-Lets any permitted staff member stop the bot in one WhatsApp chat, reply as themselves, and hand the chat back to the
+Lets any permitted staff member stop the bot in one WhatsApp or website chat, reply as themselves, and hand the chat back to the
 bot, with the bot never talking over a person.
 
 ## Inputs
@@ -79,3 +79,33 @@ bot, with the bot never talking over a person.
       messages do not (`test/chat/test_handover.py`). Live: after a team member's price, "so what was the price
       again?" gets that price (`test/live/test_handover_live.py`).
 - [ ] The browser smoke: typing one character in a bot-mode chat switches the mode bar to "A person is replying".
+
+## Website chats (SMA-276, part 2)
+The same rules hold for a website chat (`channel = 'web'`); only the transport differs.
+- **The bot gate** works on web chats: `POST /chat` records the visitor's message first (it returns the mode and
+  `mode_version`), answers in bot mode only, and shows the reply only if `claim_bot_message` still passes. A visitor never
+  gets a bot reply after a person took over, including a reply being drafted at that moment (it is dropped, and removed
+  from the bot's memory). A person who has the chat gets the visitor's message in the inbox (`needs_reply`), Slack hears
+  (throttled), the model does not run, and the widget gets `{"response": null, "human": true}`.
+- **Reply, take over, hand back** from the Inbox work as on WhatsApp (typing takes over). No 24-hour window, templates,
+  files or delivery lines. A person's reply is stored `sender = human` with their name, tagged in the bot's memory like
+  SMA-199 so the bot knows a person spoke.
+- **The visitor sees it live**: the open widget polls `GET /chat/updates` (api.md) and shows the reply under the person's
+  first name, and a line "You're chatting with <name> from the team" (or "A team member has joined the chat"). The
+  reply is also in `GET /history`, so it survives a reload.
+- **Hand back** with the visitor's message last: the bot answers it inside the request (through the gate, no connection
+  held while drafting); the widget gets it on its next poll. A takeover landing meanwhile sends nothing; an LLM outage
+  sends the busy text (not stored in the bot's memory); another error sends nothing and the hand back still succeeds.
+- **Bot loop**: see bot-loop.md; the web chat is silenced the same way.
+
+### Success criteria (website)
+- [ ] In human mode `POST /chat` returns `{"response": null, "human": true}`, calls no model, records the message
+      (`needs_reply`) and puts it in the bot's memory; one waiting alert per 15 min.
+- [ ] A takeover committed while the reply is drafted: nothing is shown or recorded as the bot's, the draft is not in the
+      bot's memory (`test/inbox/test_web_takeover.py`).
+- [ ] A team reply from the Inbox takes over, is `sent`, tagged `human` in memory, appears in `GET /chat/updates` and
+      `GET /history` with the person's first name only.
+- [ ] A hand back answers the waiting message once; with nothing waiting it sends nothing; the stale-version and outage
+      cases above.
+- [ ] `GET /chat/updates`: 400 for a bad session, origin or cursor; nothing for another site's origin, an unknown session,
+      a WhatsApp chat's session id; events and visitor messages are never returned; one statement (db budget test).

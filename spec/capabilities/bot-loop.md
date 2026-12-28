@@ -3,7 +3,7 @@
 ## What It Does
 When a WhatsApp chat looks like two bots talking to each other, the system stops the bot in that chat, tells the
 other side once, marks the chat "Possible bot" and alerts Slack with @channel. No LLM call is spent on the loop.
-The web widget gets the same protection in SMA-174 phase 2.
+Website chats get the same protection (SMA-276): `POST /chat` runs the same check on each visitor message in bot mode, with the same signals and limits, sends the same closing line to the widget, pauses the chat and alerts @channel.
 
 ## Detection
 Deterministic, no LLM. One query over the chat's recent `wa_messages` (customer, bot and person messages, newest

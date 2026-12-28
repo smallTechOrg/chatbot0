@@ -69,9 +69,12 @@ Rules:
   `window_closed` `"The 24-hour window is closed. Only an approved template can be sent."`; 409 code
   `no_connection` when the connection was removed or its credentials cannot be decrypted. A Meta refusal is a 201
   with `message.status = "failed"`, `error`, `error_code`, `hint`.
-- **Web chats are read-only for now (SMA-174 phase 1a):** `takeover`, `handback`, `POST .../messages`, `.../template` and
-  `.../media` on a web conversation answer 409 code `web_read_only` `"Replying to website chats is coming soon."` (after
-  the tenant check, so another tenant's chat is still 404). Reads, search and `changes` work as for WhatsApp.
+- **Web chats** (SMA-276): `takeover`, `handback` and `POST .../messages` work on a web conversation like on WhatsApp,
+  without the WhatsApp parts: no 24-hour window (never `window_closed`), no connection, and the message is stored
+  `status = "sent"` (the visitor's widget gets it on its next poll; there is nothing to deliver). A hand back with the
+  visitor's message last makes the bot answer it (`bot_replied`). `.../template` and `.../media` answer 409 code
+  `web_not_supported` `"Templates and files are only for WhatsApp chats."` (after the tenant check, so another tenant's
+  chat is still 404). Reads, search and `changes` work as for WhatsApp.
 - `channel` is part of the scope of `changes` (like `connection_id` and `domain`): a row of the other channel is not
   returned at all.
 - `takeover`/`handback` on a chat already in that mode: 200, `changed: false`, no new event line.
@@ -175,8 +178,24 @@ type can't be sent on WhatsApp."`. The 24-hour window rule applies (409 `window_
 ## Changed existing endpoints
 
 - `GET /api/auth/me`: `user.display_name` added (string or null).
-- `POST /chat` (SMA-276): a visitor who asks for a person gets the bot's own reply saying a team member was asked to join
-  (response shape unchanged); the website chat is flagged (`handoff_requested_at`, `needs_reply`) and Slack alerted.
+- `POST /chat` (SMA-276): a visitor who asks for a person gets the bot's own reply saying a team member was asked to join;
+  the website chat is flagged (`handoff_requested_at`, `needs_reply`) and Slack alerted. **Human takeover (part 2):** when a
+  person has the chat, or took it over while the reply was being drafted, the bot says nothing and the answer is `200
+  {"success": true, "response": null, "human": true}`: the message is in the inbox ("needs you"), in the bot's memory and
+  Slack hears (throttled). A bot reply that was shown now also carries `"message_id"` (its `wa_messages` id) so the
+  widget skips it when a poll delivered it first; `degraded` is unchanged.
+- `GET /history` (SMA-276): `last_id` (integer, 0 when none) is added: the newest bot or person message id of the chat, where
+  the widget's polling starts. A message a person from the business wrote has `"sender": "team"` and, when known,
+  `"name"` (first name only, never an email address) next to `type` and `content`.
+- **`GET /chat/updates?session_id=<uuid>&after=<message id, default 0>&origin=<host>`** (SMA-276): the widget's poll. The
+  origin is validated like `/history` (`origin` or the `Origin` header must be a known site address) and the chat must
+  belong to that site. 400 `{"success": false, "error": ...}` for a bad session id, `after` or origin. 200:
+  `{"active": true, "mode": "bot"|"human", "agent": "Asha"|null, "messages": [{"id", "sender": "team"|"bot", "name":
+  "Asha"|null, "content", "created_at"}], "more": false, "last_id": 123}`: bot and person messages after `after`, oldest
+  first, at most 50 (`more: true`: ask again at once); `agent` is the first name of the person who has the chat (null in bot
+  mode, without a name, or after a bot-loop pause); `last_id` is the newest id returned (else `after`). No chat for this
+  session on this site: `{"active": false, "mode": "bot", "agent": null, "messages": [], "last_id": <after>}`. One
+  statement on one connection; no event lines, no visitor messages, no other session's data.
 - `Conversation.handoff_requested_at` now also appears on website chats.
 - `/api/whatsapp/connections/<id>/send-template` (PR #119 test panel): the send also appears in the inbox thread
   (sender `system`); response unchanged.

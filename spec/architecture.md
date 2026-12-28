@@ -15,7 +15,8 @@ Meta webhook ──POST /whatsapp/webhook/<id>──> whatsapp/service.py ──
                                                 └─ whatsapp/client (Graph API send)               wa_participants
 Browser /dashboard/inbox/ ──poll /api/inbox/*──> api/inbox.py ──> inbox/service.py ──> inbox/repository.py
                                                                          └─ whatsapp/client (human send)
-Website visitor ──POST /chat──> api/chat.py ──> chat/engine (router0) ──> inbox/web.record_exchange (after the answer)
+Website visitor ──POST /chat──> api/chat.py ──> inbox/web (record, bot loop, gate) ──> chat/engine (router0)
+Widget (open) ──GET /chat/updates (3 s)──> api/chat.py ──> inbox/repository.web_updates (one read)
 Startup ──> core/schema.py steps ──> inbox/schema.ensure_inbox_tables, inbox/backfill.import_legacy_whatsapp,
                                      inbox/backfill.import_legacy_web
 ```
@@ -38,7 +39,7 @@ cursor pagination cannot live in LangChain's `chat_table`, which stays the bot's
 | `whatsapp/service.py` | Webhook flow now records every message and goes through the bot gate. |
 | `whatsapp/client.py` | Graph base URL from config (fake Graph in tests); phase 3 media calls. |
 | `whatsapp/outreach.py` | Phase 2: template sends are recorded in the inbox thread. |
-| `chat/engine.py` | New `draft_reply`: generate without writing history. `get_bot_response` (web) unchanged. |
+| `chat/engine.py` | New `draft_reply`: generate without writing history. `get_bot_response` (web) unchanged; its reply goes through the bot gate before it is shown. |
 | `auth/staff.py`, `auth/repository.py` | Store the Zer0 `name` as `users.display_name`. |
 | `frontend/src/app/dashboard/inbox/page.tsx` + `frontend/src/components/inbox/*` | The inbox screen. |
 
@@ -70,8 +71,8 @@ Unchanged first: signature check, `mark_inbound`, `claim_message` (redelivery dr
    `[handoff.HANDOFF_REPLY]`. A chat with an open request drafts with `PERSON_PENDING_NOTE` instead. Else bodies =
    `split_message(to_whatsapp(draft))`. `LLMUnavailable` -> `[BUSY_REPLY]`; other error -> `[FALLBACK_REPLY]`
    (as today). Website chats do the same in `api/chat.py` + `inbox/web.py` (`PersonCheck`, `person_requested_reply`,
-   `flag_person_request`): the flag and alert come after `record_exchange`, and the replaced draft in the chat memory
-   is swapped with `chat.history.replace_last_ai_message`.
+   `flag_person_request`): the flag and alert come after the reply passed the bot gate, and the replaced draft in the chat
+   memory is swapped with `chat.history.replace_last_ai_message`.
 6. **Bot gate**, for each body in order: `msg_id = inbox_repo.claim_bot_message(conversation_id, mode_version,
    body)`; `None` -> stop sending, log `[INBOX] action=bot_suppressed`; else `send_text(...)` then
    `inbox_repo.mark_sent(msg_id, ...)`. Meta errors still go through `_record_failure` as today.
@@ -161,28 +162,58 @@ Why every start: during a deploy the old revision keeps answering until traffic 
 could not be matched is created later by `record_inbound`; the next instance start imports what was missed, and
 `live_since` keeps the inbox's own writes from being imported twice.
 
-### 5b. Web chats in the inbox (SMA-174 phase 1a, read-only)
+### 5b. Web chats in the inbox (SMA-174 phase 1a, takeover SMA-276 part 2)
 
-**Recording** (`api/chat.py` -> `inbox/web.record_exchange` -> `repository.record_web_exchange`). `POST /chat` takes
-`time.monotonic()` first, answers as before (the model, the busy line or the trial/plan-limit line), and only then
-records the exchange, so no connection is held while the model works and the visitor's answer does not wait on a
-second round of queries. One short transaction, about 7 round trips on one pooled connection:
+A web chat is a `wa_conversations` row with `channel = 'web'`, so mode, `mode_version`, the bot gate, take over, hand back,
+`needs_reply` and the alerts are the WhatsApp ones. Only the transport differs: nothing is sent to Meta; the visitor's
+widget gets a reply by polling.
 
-1. `INSERT ... ON CONFLICT (session_id) DO UPDATE ... WHERE channel = 'web' RETURNING id, (xmax = 0)`: finds or creates
-   the web conversation and locks the row in one statement. The `WHERE` means a visitor who sends a WhatsApp chat's
-   session id can never write into it (nothing is recorded; a warning is logged). Tenant is the owner of the domain
-   key, `contact_name` comes from `chat_info` in the same statement.
-   The same `RETURNING` also says whether the chat was archived (read from the row as it was before the statement): if
-   so, the chat is un-archived and an event line "Un-archived: new message" is added before the visitor's message (one
-   extra statement, only then). A deleted chat is not un-archived and stays deleted (SMA-174 phase 1b). WhatsApp does
-   the same in `record_inbound`, using the row it already locks.
-2. New chat only: `import_session_history` brings in the bot history older than `live_since` (the greeting).
-3. Inserts the visitor's message (`in`/`customer`/`received`, dated `elapsed` seconds back, the time the request
-   began) and the bot's (`out`/`bot`/`sent`).
-4. Moves `last_message_*`, `last_inbound_at` and `needs_reply` (the same `_needs_reply` rule as WhatsApp).
+**One `POST /chat`** (`api/chat.py`, `inbox/web.py`), in the same order as a WhatsApp message:
 
-Any error is logged and swallowed: the visitor always gets their answer. A visitor message with no recorded answer
-cannot happen: the busy and limit lines are recorded as the bot's message, because that is what the visitor saw.
+1. `repository.record_web_message` (one short transaction, about 7 round trips, one pooled connection): `INSERT ... ON
+   CONFLICT (session_id) DO UPDATE ... WHERE channel = 'web' RETURNING id, (xmax = 0)` finds or creates the chat and
+   locks the row in one statement (the `WHERE` means a visitor who sends a WhatsApp chat's session id can never write
+   into it: nothing is recorded, a warning is logged). Tenant is the owner of the domain key, `contact_name` comes from
+   `chat_info`. A new chat imports the bot history older than `live_since` (the greeting). An archived chat is
+   un-archived with an event line; the enquiry is reopened; the visitor's message is inserted (`in`/`customer`/`received`);
+   `last_message_*`, `last_inbound_at` and `needs_reply` move by the one `_needs_reply` rule. It returns an `Inbound`:
+   the chat's mode and `mode_version` under the lock. A failure is logged and swallowed (the visitor is then answered
+   without the gate, as before).
+2. **Human mode** (a person has the chat): `inbox/web.visitor_waits`: the message is added to the chat memory (so the bot
+   has the context after a hand back), Slack gets the throttled "customer waiting" alert, and the response is
+   `{"response": null, "human": true}`. No model call, no classifier, no bot-loop check.
+3. **Bot mode**: `inbox/web.stopped_for_bot_loop` (below); then the limit check (`tenancy.block_reply`); then the engine
+   (`get_bot_response`, with the person-request classifier beside it), with no connection held.
+4. **The bot gate**: `inbox/web.deliver` -> `repository.claim_bot_message(conversation_id, mode_version, body,
+   status="sent")` (the WhatsApp gate, one transaction, row lock). `None` (a person took over or handed back since step
+   1): the visitor is not shown the reply, it is removed from the chat memory (`chat.history.remove_last_ai_message`:
+   the engine stored it while drafting), `[INBOX] action=bot_suppressed` is logged, the response is the `human` one
+   above, and no person-request flag is raised. Otherwise the response is `{"response": "...", "message_id": <wa_messages id>}`.
+5. A person-request verdict flags the chat and alerts after the gate passed (`flag_person_request`).
+
+**Bot loop on the web**: `inbox/web.stopped_for_bot_loop` runs `repository.recent_for_loop` + `bot_loop.check` (the same
+signals and limits as WhatsApp) with the visitor's message already recorded. On a loop the closing line goes through the
+gate (and into the chat memory), `pause_for_bot_loop` switches the chat to human mode with the system as actor
+(`suspected_bot_at`), and `alerts.bot_loop` tags the channel. The visitor sees the closing line; later messages are in
+human mode.
+
+**Team replies and hand back**: `inbox/service.send_text` on a web chat claims the person's message under the row lock
+(`claim_human_message(..., status="sent")`, taking over first when the bot has the chat), adds it to the chat memory tagged
+like WhatsApp (`chat/handover.tag`), and returns; there is no 24-hour window and no Meta call. `hand_back` on a web chat
+with the visitor's message last runs `inbox/web.reply_after_handback`: `draft_reply` on another thread with the connection
+released, then `deliver` through the gate with the new `mode_version`; the widget gets the reply on its next poll.
+
+**The widget's poll** `GET /chat/updates?session_id=&after=&origin=` (`repository.web_updates`): one statement on one
+connection, the chat by its unique `session_id` joined to the thread index `(conversation_id, id)` and to `users` for the
+name of the person who has it. Origin and session are validated like `/history` and the chat must belong to the site of
+the origin. The widget starts from `last_id` of `GET /history` (the newest bot or person message id) and then from the
+`last_id` of each answer or the `message_id` of its own reply. It polls only while the widget is open (embed.js tells the
+iframe), the tab is visible and no message is in flight; every 3 s (a frontend constant), backing off to 30 s on errors.
+The interval is a constant in the frontend, not `CHATBOT0_*` config: the widget is a static export with no runtime
+config, and the server's protection is the one-statement read, not the interval.
+
+**Recording of an exchange without the gate** (`repository.record_web_exchange`, one transaction for the visitor's message
+and the bot's answer) stays for seeding and backfill-style callers; `POST /chat` no longer uses it.
 
 **Backfill of web chats** (`inbox/backfill.import_legacy_web`, a bootstrap step after the WhatsApp import). Small
 committed batches (100 `chat_info` rows each, `statement_timeout` 60 s, advisory lock per batch) with their own mark
@@ -229,11 +260,14 @@ class Filters:
     channel: str | None = None   # "whatsapp" | "web" | None (both); part of the scope of `changes`
 
 def record_web_exchange(session_id: str, domain_key: str, visitor_text: str, bot_text: str,
-                        elapsed_seconds: float) -> int | None   # conversation id; None: the session is another channel's
+                        elapsed_seconds: float) -> int | None   # one-step form (seeding); None: another channel's session
+def record_web_message(session_id: str, domain_key: str, visitor_text: str) -> Inbound | None   # POST /chat, step 1
+def web_updates(session_id: str, domain_key: str, after_id: int) -> dict | None   # GET /chat/updates
+def web_last_out_id(session_id: str) -> int   # GET /history `last_id`
 def record_inbound(connection: dict, wa_id: str, profile_name: str | None, wa_message_id: str,
                    kind: str, body: str | None) -> Inbound
 def recent_context(conversation_id: int, before_id: int, limit: int = 4) -> list[dict]   # [{sender, body}] oldest first
-def claim_bot_message(conversation_id: int, mode_version: int, body: str) -> int | None
+def claim_bot_message(conversation_id: int, mode_version: int, body: str, status: str = "pending") -> int | None
 def claim_human_message(conversation_id: int, user: dict, kind: str, body: str,
                         template_name: str | None = None, template_language: str | None = None) -> tuple[int, bool]
 def mark_sent(message_id: int, ok: bool, wa_message_id: str | None, error: str | None, error_code: int | None) -> None

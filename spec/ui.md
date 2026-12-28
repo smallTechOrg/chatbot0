@@ -32,10 +32,14 @@ thread. It must work on a phone browser (390 px wide) as well as a desktop.
 
 ## Thread
 
-- **Web chats are read-only for now (SMA-174 phase 1a).** The header shows `display_name` and "Website chat · <site>";
-  there is no mode bar, no window timer, no composer, no template picker and no attach button. One muted line sits where
-  the composer would be: "Replying to website chats is coming soon." Messages show as for WhatsApp (visitor left, bot
-  right with its "Bot" label; the delivery line shows "Sent").
+- **Web chats** (SMA-276): the header shows `display_name` and "Website chat · <site>", then the same mode bar (Take over /
+  Hand back to bot) and the same composer (typing takes over, emoji button, Enter sends). Not shown for web: the window
+  timer, the attach button, the closed-window and template panel, and the delivery line under a message (nothing is sent
+  to Meta). Messages show as for WhatsApp (visitor left, bot and people right with their label).
+- **Chat widget** (the visitor's side, not themed): a message from a person on the team has a bordered bubble with
+  "<first name> · Team" above it (or "Team member"), apart from the bot's; while a person has the chat a status line
+  above the input says "You're chatting with <name> from the team" or "A team member has joined the chat". The widget
+  polls every 3 s while open and visible.
 - **Actions menu** in the header (both channels): **Archive** (**Restore** when archived) and **Delete** (asks first).
   An archived chat shows a note under the header: "This chat is archived. A new message from the customer brings it
   back to the list." Delete returns to the list; a chat deleted by a colleague shows "This chat is no longer
