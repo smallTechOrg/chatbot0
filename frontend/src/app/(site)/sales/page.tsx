@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { mailto } from "@/content/site";
+import ChatCtas, { WhatsAppButton } from "@/components/site/ChatCtas";
 import ChatMock from "@/components/site/ChatMock";
 import CtaPanel from "@/components/site/CtaPanel";
 import { pageMetadata } from "@/lib/seo";
@@ -10,7 +10,7 @@ export const metadata = pageMetadata({
   title: "AI sales agent for your website, chatbot0",
   description:
     "chatbot0 talks to every visitor, answers questions about what you sell, asks the qualifying questions " +
-    "and sends warm leads to your dashboard. Free to start.",
+    "and sends warm leads to your dashboard. Built around your business.",
 });
 
 const WHAT = [
@@ -46,12 +46,7 @@ export default function Page() {
               would ask and captures contact details. Your team picks up the warm leads, day or night.
             </p>
             <div className="pub-actions">
-              <a className="pub-btn pub-btn--primary" href={mailto("Getting started with chatbot0")}>
-                Get in touch
-              </a>
-              <Link className="pub-btn pub-btn--secondary" href="/pricing/">
-                See pricing
-              </Link>
+              <ChatCtas />
             </div>
           </div>
           <ChatMock
@@ -97,7 +92,7 @@ export default function Page() {
             <p className="pub-label">Your pitch, not a script</p>
             <h2 className="pub-heading">It sells what you sell.</h2>
             <p className="pub-body">
-              When you sign up, describe your business: what you offer, who it&apos;s for, and what makes you different.
+              We set it up around your business: describe what you offer, who it&apos;s for, and what makes you different.
               chatbot0 uses it in every conversation. The more detail you give, the better it sells.
             </p>
             <p className="pub-body">
@@ -108,20 +103,17 @@ export default function Page() {
           <div className="pub-card">
             <h3 className="pub-subheading">Leads in your own systems</h3>
             <p className="pub-body">
-              Every plan includes the lead dashboard. The Pro plan adds free backend integration, so leads can go where your
-              team already works.
+              Every setup includes the lead dashboard, and we can connect leads to the systems your team already works in.
             </p>
             <div className="pub-actions pub-actions--flush">
-              <Link className="pub-btn pub-btn--secondary" href="/pricing/#plan-pro">
-                See the Pro plan
-              </Link>
+              <WhatsAppButton />
             </div>
           </div>
         </div>
       </section>
 
-      <CtaPanel heading="Put an AI sales agent on your website today." subject="chatbot0 sales agent">
-        Free to start. Live on your site in minutes. Also handles{" "}
+      <CtaPanel heading="Put an AI sales agent on your website today.">
+        Talk to us about your business. Also handles{" "}
         <Link className="pub-link pub-link--on-ink" href="/support/">
           customer support
         </Link>

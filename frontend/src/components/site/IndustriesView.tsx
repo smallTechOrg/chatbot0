@@ -2,6 +2,7 @@ import Link from "next/link";
 import CtaPanel from "@/components/site/CtaPanel";
 import { INDUSTRIES, type Industry } from "@/content/industries";
 import { mailto } from "@/content/site";
+import ChatCtas from "@/components/site/ChatCtas";
 
 /** Where an industry card links to besides its text, if anywhere. */
 function MoreLink({ slug }: { slug: string }) {
@@ -59,12 +60,7 @@ export default function IndustriesView({ selected }: { selected?: Industry }) {
               </>
             )}
             <div className="pub-actions pub-actions--flush">
-              <a className="pub-btn pub-btn--primary" href={mailto("Getting started with chatbot0")}>
-                Get in touch
-              </a>
-              <Link className="pub-btn pub-btn--secondary" href="/pricing/">
-                See pricing
-              </Link>
+              <ChatCtas />
             </div>
           </div>
         </div>
@@ -93,9 +89,9 @@ export default function IndustriesView({ selected }: { selected?: Industry }) {
         </div>
       </section>
 
-      <CtaPanel heading="Don't see your industry?" subject="chatbot0 for my industry">
-        If your customers ask questions, chatbot0 can answer them. Describe your business when you sign up and it takes it from
-        there.
+      <CtaPanel heading="Don't see your industry?">
+        If your customers ask questions, chatbot0 can answer them. Tell us about your business and we
+        will set it up for you.
       </CtaPanel>
     </>
   );

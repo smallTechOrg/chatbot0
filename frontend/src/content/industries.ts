@@ -39,7 +39,7 @@ export const INDUSTRIES: readonly Industry[] = [
     slug: "enterprises",
     name: "Enterprises",
     feature: "Custom setup",
-    desc: "Free customisations and backend integration on the Pro plan, and a person at smallTech to work with on what you need.",
+    desc: "Custom setups and backend integration, and a person at smallTech to work with on what you need.",
     pitch: "Shape the agent to your brand and connect it to your own systems.",
   },
   {

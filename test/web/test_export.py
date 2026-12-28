@@ -4,6 +4,8 @@ These replace the tests of the old Jinja pages: the same assertions, moved to th
 Component behaviour (industry highlighting, the login page) is in frontend/src/**/*.test.ts(x).
 """
 
+import re
+
 import pytest
 
 from core.config import FRONTEND_DIR
@@ -45,7 +47,7 @@ def test_paths_work_without_the_trailing_slash(client, path):
     "path,title",
     [
         ("/", "chatbot0, the AI chat agent for business websites and WhatsApp"),
-        ("/pricing/", "Pricing, chatbot0"),
+        ("/pricing/", "Pricing on request, chatbot0"),
         ("/sales/", "AI sales agent for your website, chatbot0"),
         ("/support/", "AI customer support agent for your website, chatbot0"),
         ("/industries/", "chatbot0 for your industry"),
@@ -61,7 +63,7 @@ def test_page_seo(client, path, title):
     assert 'name="description"' in html and 'name="twitter:card"' in html
     assert f'property="og:image" content="{SITE}/og-chatbot0.png"' in html
     # the current page is marked in the header nav
-    if path != "/":
+    if path not in ("/", "/pricing/"):  # /pricing/ is not in the nav
         assert f'aria-current="page" href="{path}">' in html
 
 
@@ -71,20 +73,33 @@ def test_landing_has_structured_data_and_links_zer0(client):
     assert "https://zer0.smalltech.in" in html
 
 
-def test_pricing_shows_every_plan(client):
+def test_pricing_is_on_request_and_has_the_chat_ctas(client):
     html = page(client, "/pricing/")
-    for monthly, yearly, saving in [(0, None, None), (4, 3, 25), (12, 10, 17)]:
-        assert f"${monthly}<span>/month</span>" in html
-        if yearly:
-            assert f"or ${yearly}/month billed yearly (save {saving}%)" in html
-    assert "Save up to 25% when you pay yearly" in html
-    assert 'data-ga-event="plan_click" data-ga-plan="free"' in html or (
-        'data-ga-plan="free"' in html and 'data-ga-event="plan_click"' in html
-    )
+    assert "Pricing on <span" in html and "request." in html
+    assert "Chat with us" in html and "Chat on WhatsApp" in html
+    assert "mailto:contact@smalltech.in" in html
+    assert 'name="robots" content="noindex' in html
+
+
+@pytest.mark.parametrize("path", PAGES)
+def test_no_public_price_and_whatsapp_is_linked(client, path):
+    html = page(client, path)
+    visible = re.sub(r"<script.*?</script>", "", html, flags=re.S)  # Next's inline payload has `$1` references
+    assert not re.search(r"\$\s?\d", visible)
+    for phrase in ("Start free", "Free plan", "/month", "per month", "No credit card", "Sign up free"):
+        assert phrase not in html
+    assert "https://wa.me/919187878068" in html
+    assert "Chat on WhatsApp" in html
+    assert 'href="/pricing/"' not in html  # out of the nav and every call to action
+
+
+def test_sitemap_leaves_pricing_out(client):
+    xml = client.get("/sitemap.xml").get_data(as_text=True)
+    assert "/sales/" in xml and "/pricing" not in xml
 
 
 def test_nav_footer_and_new_pages_are_linked(client):
-    html = page(client, "/pricing/")
+    html = page(client, "/sales/")
     for path in ("sales", "support", "industries", "about"):
         assert f'href="/{path}/"' in html
     assert "mailto:contact@smalltech.in" in html

@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { mailto } from "@/content/site";
+import ChatCtas, { WhatsAppButton } from "@/components/site/ChatCtas";
 import ChatMock from "@/components/site/ChatMock";
 import CtaPanel from "@/components/site/CtaPanel";
 import { pageMetadata } from "@/lib/seo";
@@ -10,7 +10,7 @@ export const metadata = pageMetadata({
   title: "AI customer support agent for your website, chatbot0",
   description:
     "chatbot0 answers customers' questions instantly, day and night, from what you tell it about your business, " +
-    "and passes the rest to your team. Free to start.",
+    "and passes the rest to your team. Built around your business.",
 });
 
 const STATS = [
@@ -36,12 +36,7 @@ export default function Page() {
               conversation attached.
             </p>
             <div className="pub-actions">
-              <a className="pub-btn pub-btn--primary" href={mailto("Getting started with chatbot0")}>
-                Get in touch
-              </a>
-              <Link className="pub-btn pub-btn--secondary" href="/pricing/">
-                See pricing
-              </Link>
+              <ChatCtas />
             </div>
           </div>
           <ChatMock
@@ -86,7 +81,7 @@ export default function Page() {
             <p className="pub-label">Honest by design</p>
             <h2 className="pub-heading">It answers what it knows, and hands over the rest.</h2>
             <p className="pub-body">
-              chatbot0 answers from the description of your business you give it when you sign up: products, services,
+              chatbot0 answers from the description of your business you give it: products, services,
               opening hours, policies, FAQs. It doesn&apos;t guess.
             </p>
             <p className="pub-body">
@@ -97,20 +92,17 @@ export default function Page() {
           <div className="pub-card">
             <h3 className="pub-subheading">Make it yours</h3>
             <p className="pub-body">
-              Pick the widget colour when you sign up. Paid plans add priority support and free customisations; Pro adds free
-              backend integration.
+              Pick the widget colour, the tone and the hand-over rules. We can also connect it to your backend.
             </p>
             <div className="pub-actions pub-actions--flush">
-              <Link className="pub-btn pub-btn--secondary" href="/pricing/">
-                Compare plans
-              </Link>
+              <WhatsAppButton />
             </div>
           </div>
         </div>
       </section>
 
-      <CtaPanel heading="Give your customers an answer in seconds." subject="chatbot0 support agent">
-        Free to start. Live on your site in minutes. Also works as an{" "}
+      <CtaPanel heading="Give your customers an answer in seconds.">
+        Talk to us about your business. Also works as an{" "}
         <Link className="pub-link pub-link--on-ink" href="/sales/">
           AI sales agent
         </Link>

@@ -1,9 +1,8 @@
 import Link from "next/link";
 import ChatMock from "@/components/site/ChatMock";
-import PlansGrid from "@/components/site/PlansGrid";
+import ChatCtas, { WhatsAppButton } from "@/components/site/ChatCtas";
 import CtaPanel from "@/components/site/CtaPanel";
-import { FREE_CONVERSATIONS } from "@/content/plans";
-import { CONTACT_EMAIL, mailto, SITE_URL, ZER0_URL } from "@/content/site";
+import { CONTACT_EMAIL, SITE_URL, ZER0_URL } from "@/content/site";
 import { pageMetadata } from "@/lib/seo";
 
 export const metadata = pageMetadata({
@@ -11,7 +10,7 @@ export const metadata = pageMetadata({
   title: "chatbot0, the AI chat agent for business websites and WhatsApp",
   description:
     "chatbot0 sits on your website and your WhatsApp number, answers customers, captures leads and hands you the warm conversation. " +
-    "Free plan with 200 conversations a month. No code. By smallTech.",
+    "We build custom agents for your business and offer AI consulting. Talk to us on the site or on WhatsApp. By smallTech.",
 });
 
 const JSON_LD = {
@@ -23,12 +22,6 @@ const JSON_LD = {
   url: `${SITE_URL}/`,
   description:
     "An AI chat agent for business websites and WhatsApp: answers customers, captures leads and hands over the warm conversation. No code required.",
-  offers: {
-    "@type": "Offer",
-    price: "0",
-    priceCurrency: "USD",
-    description: `Free plan with ${FREE_CONVERSATIONS} conversations a month`,
-  },
   author: {
     "@type": "Organization",
     name: "smallTech",
@@ -72,15 +65,10 @@ export default function Page() {
               questions, captures their details and hands you the warm conversation. You make the calls.
             </p>
             <div className="pub-actions">
-              <a className="pub-btn pub-btn--primary" href={mailto("Getting started with chatbot0")}>
-                Get in touch
-              </a>
-              <Link className="pub-btn pub-btn--secondary" href="/pricing/">
-                See pricing
-              </Link>
+              <ChatCtas />
             </div>
             <ul className="pub-pills" aria-label="Highlights">
-              <li>Free plan: {FREE_CONVERSATIONS} conversations a month</li>
+              <li>Custom-built for your business</li>
               <li>Live in under 5 minutes</li>
               <li>No code</li>
             </ul>
@@ -141,9 +129,7 @@ export default function Page() {
             ))}
           </div>
           <div className="pub-actions">
-            <a className="pub-btn pub-btn--secondary" href={mailto("chatbot0 on WhatsApp")}>
-              Put chatbot0 on WhatsApp
-            </a>
+            <WhatsAppButton className="pub-btn pub-btn--primary" />
           </div>
         </div>
       </section>
@@ -159,13 +145,13 @@ export default function Page() {
                   <li>
                     <span>1</span>
                     <div>
-                      <strong>Sign up free.</strong> Tell chatbot0 about your business.
+                      <strong>Tell us about your business.</strong> Chat with us on the site or on WhatsApp.
                     </div>
                   </li>
                   <li>
                     <span>2</span>
                     <div>
-                      <strong>Paste one line of code.</strong> It goes live on any website.
+                      <strong>We set it up.</strong> One line of code puts it on any website.
                     </div>
                   </li>
                   <li>
@@ -175,9 +161,9 @@ export default function Page() {
                     </div>
                   </li>
                 </ol>
-                <a className="pub-btn pub-btn--primary" href={mailto("Getting started with chatbot0")}>
-                  Get in touch
-                </a>
+                <div className="pub-actions pub-actions--flush">
+                  <ChatCtas onInk />
+                </div>
               </div>
               <div className="pub-feed" aria-label="Example lead dashboard">
                 <p className="pub-feed__title">Example: your lead dashboard</p>
@@ -200,7 +186,7 @@ export default function Page() {
         <div className="pub-wrap pub-split">
           <div>
             <p className="pub-label">Why businesses use it</p>
-            <h2 className="pub-heading">An AI front desk, at a price any business can afford.</h2>
+            <h2 className="pub-heading">An AI front desk, built around your business.</h2>
             <p className="pub-body">
               chatbot0 is an embeddable AI chat agent for any business with a website. Enterprise chatbots take months of
               setup. chatbot0 goes live on your website in minutes, with no code.
@@ -214,9 +200,8 @@ export default function Page() {
               <Link className="pub-link" href="/industries/">
                 see industries
               </Link>
-              ), it gives your visitors a premium experience without an enterprise budget. Start free with{" "}
-              {FREE_CONVERSATIONS} conversations a month, or upgrade to Pro for unlimited conversations and backend
-              integrations.
+              ), it gives your visitors a premium experience without an enterprise budget. We build custom agents and offer AI consulting, so you get the
+              setup that fits how you work.
             </p>
           </div>
           <div className="pub-stats">
@@ -231,9 +216,9 @@ export default function Page() {
               <p className="pub-caption">From retail to healthcare, it learns your business.</p>
             </div>
             <div className="pub-stat">
-              <p className="pub-stat__value">{FREE_CONVERSATIONS}</p>
-              <p className="pub-label">Free conversations</p>
-              <p className="pub-caption">Every month, on the free plan. No credit card required.</p>
+              <p className="pub-stat__value">Custom</p>
+              <p className="pub-label">Built for you</p>
+              <p className="pub-caption">Custom agents and AI consulting. Pricing on request.</p>
             </div>
             <div className="pub-stat">
               <p className="pub-stat__value">24/7</p>
@@ -241,23 +226,6 @@ export default function Page() {
               <p className="pub-caption">Nights, weekends and holidays.</p>
             </div>
           </div>
-        </div>
-      </section>
-
-      <section className="pub-section" id="pricing">
-        <div className="pub-wrap">
-          <div className="pub-section__head">
-            <p className="pub-label">Plans</p>
-            <h2 className="pub-heading">Flexible plans for every scale.</h2>
-            <p className="pub-body">
-              Start free and upgrade when the conversations grow.{" "}
-              <Link className="pub-link" href="/pricing/">
-                See full pricing
-              </Link>
-              .
-            </p>
-          </div>
-          <PlansGrid />
         </div>
       </section>
 
@@ -269,7 +237,7 @@ export default function Page() {
               <h2 className="pub-heading">AI for Everyone: agentic AI, put to work.</h2>
               <p className="pub-body">
                 chatbot0 is one of the Zer0 agents from smallTech. Agents do the repetitive steps, people make the calls,
-                and every business gets the AI tools enterprises use, simply and affordably.
+                and every business gets the AI tools enterprises use, simply.
               </p>
             </div>
             <div className="pub-actions pub-actions--flush">
@@ -281,8 +249,8 @@ export default function Page() {
         </div>
       </section>
 
-      <CtaPanel heading="Put chatbot0 on your website today." subject="chatbot0">
-        Free to start. Live on your site in minutes.
+      <CtaPanel heading="Put chatbot0 on your website today.">
+        Chat with us here, or message us on WhatsApp. Live on your site in minutes.
       </CtaPanel>
     </>
   );

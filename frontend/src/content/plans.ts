@@ -1,5 +1,5 @@
-// Pricing, in one place so it can change without touching the pages. The owner has not
-// confirmed these prices are current (SMA-8). Ported from chatbot0/content.py.
+// Tenant plans, used by the logged-in admin (components/app/AdminPage.tsx) to manage a tenant's plan.
+// The public site no longer shows prices: pricing is on request. Ported from chatbot0/content.py.
 
 export interface Plan {
   key: "free" | "basic" | "pro";
