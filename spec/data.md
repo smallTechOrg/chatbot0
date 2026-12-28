@@ -32,6 +32,7 @@ the same `CREATE ... IF NOT EXISTS` / `ADD COLUMN IF NOT EXISTS` style as `core/
 | mode_changed_at | TIMESTAMPTZ NULL | |
 | mode_changed_by | INT NULL | `users.id` of who took over or handed back; NULL when the system paused the bot (bot loop). |
 | handoff_requested_at | TIMESTAMPTZ NULL | Set when the customer asked for a person; cleared by a takeover, a hand back or any human send. |
+| handoff_reminder_sent_at | TIMESTAMPTZ NULL | When the one "still waiting for a person" reminder of the current request was claimed (capabilities/person-request.md). NULL until then; set back to NULL when a new request sets `handoff_requested_at`. Added with `ADD COLUMN IF NOT EXISTS`, with the partial index `idx_wac_handoff_reminder (handoff_requested_at) WHERE handoff_requested_at IS NOT NULL AND handoff_reminder_sent_at IS NULL AND mode = 'bot'`. |
 | suspected_bot_at | TIMESTAMPTZ NULL | Set when the system paused the bot because the chat looks automated (capabilities/bot-loop.md); cleared by a takeover, a hand back or any human send. Added with `ADD COLUMN IF NOT EXISTS`. |
 | needs_reply | BOOLEAN NOT NULL DEFAULT FALSE | Maintained by every write, rule below. |
 | archived_at, archived_by | TIMESTAMPTZ NULL, INT NULL | Archived (SMA-174 phase 1b): hidden from the default list and its counts, shown by the Archived view. `archived_by` is the `users.id`. A new customer or visitor message clears both (event line "Un-archived: new message"). |
@@ -159,7 +160,7 @@ See architecture.md, "Backfill".
 
 - `users.display_name TEXT NULL` (added in `inbox/schema.py`): the Zer0 `name` claim, set on every Zer0 sign-in.
   Shown as the sender of human messages and in event lines.
-- `alert_throttle`: new keys `inbox-person:<conversation_id>` (30 min) and `inbox-waiting:<conversation_id>` (15 min).
+- `alert_throttle`: new keys `inbox-person:<conversation_id>` (30 min) and `inbox-waiting:<conversation_id>` (15 min). The reminder uses no key (`handoff_reminder_sent_at`).
 - `chat_table` (the bot's memory, LangChain): unchanged schema. Human and template sends are added as AI messages
   with `additional_kwargs = {"chatbot0_sender": "human", "user_id": <id>}` (human) or `{"chatbot0_sender":
   "template"}`, so the bot has the context after a hand back.

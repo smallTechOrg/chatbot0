@@ -192,3 +192,12 @@ class TestDatabaseDown:
         resp = client.post(URL, headers=AUTH)
         assert resp.status_code == 503
         assert summary == []
+
+
+def test_person_reminders_endpoint_needs_the_job_token_and_returns_the_count(configured, monkeypatch):
+    monkeypatch.setattr(jobs.reminders, "send_due_reminders", lambda: 2)
+    client = flask_app.test_client()
+    assert client.post("/jobs/person-reminders").status_code == 401
+    assert client.post("/jobs/person-reminders", headers={"Authorization": "Bearer bad"}).status_code == 401
+    response = client.post("/jobs/person-reminders", headers=AUTH)
+    assert response.status_code == 200 and response.get_json() == {"status": "ok", "reminders": 2}

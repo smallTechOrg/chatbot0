@@ -34,9 +34,11 @@ class Env:
         self.conn = conn
         self.sent: list[str] = []
         self.drafts: list[str] = []
+        self.draft_kwargs: list[dict] = []  # what each draft was asked with (note, capture_lead)
         self.detects: list[str] = []
         self.posts: list[dict] = []
         self.draft = lambda text: "Bot answer"  # replaced per test
+        self.redraft = None  # when set, answers the draft made with the person-requested note
         self.verdict = handoff.Verdict(False, 0, None)
         self.send_result = None  # None: ok with a fresh wamid
         self.on_send = None  # called after each send
@@ -90,8 +92,11 @@ def env(monkeypatch, inbox_world):
     e.tenant = tenant
     e.world = inbox_world
 
-    def fake_draft(session_id, request_type, domain, text):
+    def fake_draft(session_id, request_type, domain, text, **kwargs):
         e.drafts.append(text)
+        e.draft_kwargs.append(kwargs)
+        if kwargs.get("note") == handoff.PERSON_REQUESTED_NOTE and e.redraft is not None:
+            return e.redraft(text)
         return e.draft(text)
 
     def fake_detect(text, context=None, conversation_id=None):
@@ -336,22 +341,96 @@ def test_the_busy_and_fallback_texts_are_sent_but_not_remembered(env):
 # -- person request ------------------------------------------------------------
 
 
-def test_a_request_for_a_person_sends_only_the_fixed_reply_flags_the_chat_and_alerts_once(env):
+def test_a_request_for_a_person_gets_the_bots_own_helpful_reply_flags_the_chat_and_alerts_once(env):
+    env.redraft = lambda text: "Sure, I've asked a team member to join. Meanwhile, what are you looking for?"
     env.verdict = handoff.Verdict(True, 5, None)
     env.text("Can I talk to someone?")
     conv = env.conversation()
-    assert env.sent == [handoff.HANDOFF_REPLY]
+    assert env.sent == ["Sure, I've asked a team member to join. Meanwhile, what are you looking for?"]
+    # the first draft was made without a note; the second carries the person-requested note and skips lead capture
+    assert env.draft_kwargs == [{}, {"note": handoff.PERSON_REQUESTED_NOTE, "capture_lead": False}]
     assert conv["handoff_requested_at"] is not None and conv["needs_reply"] is True and conv["mode"] == "bot"
     events = [r for r in env.rows(conv["id"]) if r["direction"] == "event"]
     assert [(e["event"], e["body"]) for e in events] == [("person_requested", "Customer asked for a person")]
     assert len(env.posts) == 1
     assert f"/dashboard/inbox/?c={conv['id']}" in env.posts[0]["text"] and "asked for a person" in env.posts[0]["text"]
+    assert env.posts[0]["text"].startswith("<!channel> ")
+    assert read_history(env.session_id())[-1] == {"type": "ai", "content": env.sent[0]}
+
+
+def test_the_replies_after_a_request_carry_the_pending_note_and_do_not_repeat_the_fixed_text(env):
+    env.redraft = lambda text: "I've asked a team member to join."
+    env.verdict = handoff.Verdict(True, 5, None)
+    env.text("Can I talk to someone?")
+    env.draft_kwargs.clear()
+    env.text("hello? anyone?")  # asks again while the chat is flagged and nobody has joined
+    assert env.sent == ["I've asked a team member to join.", "Bot answer"]
+    assert env.draft_kwargs == [{"note": handoff.PERSON_PENDING_NOTE}]  # one draft only: no second call
+    assert len(env.posts) == 1  # throttled
+    conv = env.conversation()
+    assert len([r for r in env.rows(conv["id"]) if r["direction"] == "event"]) == 1
+    env.verdict = handoff.Verdict(False, 5, None)
+    env.draft_kwargs.clear()
+    env.text("what do you charge?")
+    assert env.draft_kwargs == [{"note": handoff.PERSON_PENDING_NOTE}]  # still waiting for a person: never denied
+
+
+def test_a_chat_without_a_request_gets_no_note(env):
+    env.text("what do you do?")
+    assert env.draft_kwargs == [{}]
+
+
+def test_a_failing_second_draft_falls_back_to_the_fixed_reply(env):
+    def broken(text):
+        raise RuntimeError("model hiccup")
+
+    env.redraft = broken
+    env.verdict = handoff.Verdict(True, 5, None)
+    env.text("a person please")
+    assert env.sent == [handoff.HANDOFF_REPLY]
+    assert env.conversation()["handoff_requested_at"] is not None and len(env.posts) == 1
     assert read_history(env.session_id())[-1] == {"type": "ai", "content": handoff.HANDOFF_REPLY}
 
-    env.text("hello? anyone?")  # a second request: the reply again, no second post and no second event line
-    assert env.sent == [handoff.HANDOFF_REPLY, handoff.HANDOFF_REPLY]
-    assert len(env.posts) == 1
-    assert len([r for r in env.rows(conv["id"]) if r["direction"] == "event"]) == 1
+
+def test_a_slow_second_draft_falls_back_to_the_fixed_reply_after_the_timeout(env, monkeypatch):
+    release = threading.Event()
+
+    def slow(text):
+        release.wait(30)
+        return "too late"
+
+    env.redraft = slow
+    monkeypatch.setattr(config, "PERSON_REDRAFT_TIMEOUT_SECONDS", 0.4)
+    env.verdict = handoff.Verdict(True, 5, None)
+    started = time.monotonic()
+    try:
+        env.text("a person please")
+        elapsed = time.monotonic() - started
+    finally:
+        release.set()
+    assert 0.4 <= elapsed < 5 and env.sent == [handoff.HANDOFF_REPLY]
+
+
+def test_the_second_draft_runs_without_a_pooled_connection(env):
+    held = []
+
+    def redraft(text):
+        held.append(db_pool.held_connections())
+        return "I've asked a team member."
+
+    env.redraft = redraft
+    env.verdict = handoff.Verdict(True, 5, None)
+    env.text("a person please")
+    assert held == [0]
+
+
+def test_a_request_never_hands_the_chat_over(env):
+    env.redraft = lambda text: "I've asked a team member to join."
+    env.verdict = handoff.Verdict(True, 5, None)
+    env.text("a person please")
+    env.verdict = handoff.Verdict(False, 5, None)
+    env.text("anyone yet?")
+    assert env.conversation()["mode"] == "bot" and len(env.sent) == 2  # the bot kept answering
 
 
 def test_a_classifier_failure_gives_the_normal_reply_and_no_flag(env):

@@ -69,9 +69,11 @@ def test_inbox_journey(live_world, calls, caplog):
     assert conversation["handoff_requested_at"] is None
     assert slack.texts() == [] or all("/dashboard/inbox/?c=" not in t for t in slack.texts())
 
-    # (2) a request for a person: the fixed hand-off reply, one Slack alert linking to the chat, needs_reply
+    # (2) a request for a person: the bot's own helpful reply saying a team member was asked (the fixed text only
+    # as a fallback), one Slack alert linking to the chat, needs_reply, and the bot still in control
     live.customer_says(wa_id, "Can I talk to a real person please?")
-    assert graph.sent[-1]["body"] == handoff.HANDOFF_REPLY
+    assert graph.sent[-1]["body"].strip() and graph.sent[-1]["body"] not in (FALLBACK_REPLY, BUSY_REPLY)
+    assert "team" in graph.sent[-1]["body"].lower()
     alerts = [t for t in slack.texts() if "/dashboard/inbox/?c=" in t]
     assert len(alerts) == 1 and f"/dashboard/inbox/?c={cid}" in alerts[0]
     conversation = api.thread(cid)["conversation"]

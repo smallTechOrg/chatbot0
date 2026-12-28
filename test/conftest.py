@@ -13,6 +13,9 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 os.environ["CHATBOT0_APP_ENV"] = "local"
 os.environ["CHATBOT0_DB_NAME"] = "chatdb"
 os.environ["CHATBOT0_DASHBOARD_URL"] = "http://localhost:3001/dashboard"
+# No in-process scheduler in tests: its jobs (the 30-second person-reminder check) would run in the middle of tests,
+# skew the DB budget counts and could post to a real Slack webhook. test_scheduler.py starts one explicitly.
+os.environ["CHATBOT0_SCHEDULER_ENABLED"] = "false"
 
 # Now that the path is set, we can import the app
 from app import app as flask_app

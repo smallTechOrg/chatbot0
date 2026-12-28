@@ -48,7 +48,7 @@ def test_person_requested_posts_to_tenant_and_global_with_exact_text(env):
     assert [u for u, _ in env["posts"]] == [TENANT_URL, GLOBAL_URL]
     text = env["posts"][0][1]["text"]
     assert text == (
-        "*[Staging]* *Customer asked for a person* - SMALLTECH (WhatsApp, Asha, ...7890): "
+        "<!channel> *[Staging]* *Customer asked for a person* - SMALLTECH (WhatsApp, Asha, ...7890): "
         '"can I talk to someone?" - <https://chat.example.com/dashboard/inbox/?c=42|Open the chat>'
     )
     assert env["posts"][0][1]["username"] == slack.SENDER
@@ -117,7 +117,7 @@ def test_markup_in_name_and_text_is_escaped(env):
     text = env["posts"][0][1]["text"]
     assert "A&lt;b&gt;&amp;Co" in text
     assert '"&lt;!channel&gt; a &amp; b &gt; c"' in text
-    assert "<!channel>" not in text
+    assert text.count("<!channel>") == 1 and text.startswith("<!channel> ")  # only our own tag
 
 
 def test_customer_text_is_clipped_to_200_characters(env):
@@ -131,7 +131,7 @@ def test_link_omitted_without_a_base_url(env, monkeypatch):
     assert alerts.conversation_url(42) is None
     alerts.person_requested(CONV, "hi")
     text = env["posts"][0][1]["text"]
-    assert "Open the chat" not in text and "<" not in text
+    assert "Open the chat" not in text and "<https" not in text
 
 
 def test_conversation_url(env):
@@ -141,7 +141,7 @@ def test_conversation_url(env):
 def test_production_has_no_environment_label(env, monkeypatch):
     monkeypatch.setattr(config, "APP_ENV", "production")
     alerts.person_requested(CONV, "hi")
-    assert env["posts"][0][1]["text"].startswith("*Customer asked for a person*")
+    assert env["posts"][0][1]["text"].startswith("<!channel> *Customer asked for a person*")
 
 
 def test_http_error_does_not_raise_and_does_not_log_the_url(env, caplog):
@@ -171,3 +171,39 @@ def test_lookup_errors_never_raise(env, monkeypatch):
     monkeypatch.setattr(tenancy_repository, "slack_routes", broken)
     assert alerts.person_requested(CONV, "hi") is True  # global still receives it
     assert [u for u, _ in env["posts"]] == [GLOBAL_URL]
+
+
+WEB = {"id": 43, "domain_key": "smalltech", "contact_name": "Asha", "channel": "web", "wa_id": None}
+
+
+def test_alert_names_the_real_channel(env):
+    alerts.person_requested(WEB, "hi")
+    alerts.person_requested({**CONV, "id": 44, "channel": "whatsapp"}, "hi")
+    web_text, wa_text = env["posts"][0][1]["text"], env["posts"][2][1]["text"]
+    assert "(Website, Asha)" in web_text and "WhatsApp" not in web_text and "..." not in web_text
+    assert "(WhatsApp, Asha, ...7890)" in wa_text
+
+
+def test_website_chat_with_a_known_number_shows_the_last_digits(env):
+    alerts.person_requested({**WEB, "wa_id": "919812347890"}, "hi")
+    assert "(Website, Asha, ...7890)" in env["posts"][0][1]["text"]
+
+
+def test_reminder_tags_the_channel_has_its_own_headline_and_is_not_throttled_here(env):
+    assert alerts.person_reminder(CONV, "still there?") is True
+    assert alerts.person_reminder(CONV, "still there?") is True  # once per request is the database's claim
+    text = env["posts"][0][1]["text"]
+    assert text.startswith("<!channel> *[Staging]* *Still waiting for a person (2 min)*")
+    assert "SMALLTECH (WhatsApp, Asha, ...7890)" in text and "/dashboard/inbox/?c=42" in text
+    assert env["claims"] == {}
+
+
+def test_reminder_headline_follows_the_configured_delay(env, monkeypatch):
+    monkeypatch.setattr(config, "PERSON_REMINDER_SECONDS", 90)
+    alerts.person_reminder(CONV, "x")
+    assert "Still waiting for a person (90 s)" in env["posts"][0][1]["text"]
+
+
+def test_waiting_alert_does_not_tag_the_channel(env):
+    alerts.customer_waiting(CONV, "hi")
+    assert "<!channel>" not in env["posts"][0][1]["text"]

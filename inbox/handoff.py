@@ -1,9 +1,10 @@
 """
-Person-request detection: does a WhatsApp customer ask to talk to a human?
+Person-request detection: does a WhatsApp or website customer ask to talk to a human?
 
 One small classifier call per customer message (prompts/handoff_detect.txt) answers yes or no. It never raises: a
 timeout, an outage or an unreadable answer all count as "no", because a missed request costs one more customer
-message while a blocked chat costs the sale. Also holds HANDOFF_REPLY, the fixed text sent when a request is found.
+message while a blocked chat costs the sale. Also holds HANDOFF_REPLY (the fixed fallback) and the prompt
+notes for the bot's own reply to a request.
 """
 
 from __future__ import annotations
@@ -25,7 +26,12 @@ logger = logging.getLogger(__name__)
 _PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
 _DETECT_PROMPT = (_PROMPTS_DIR / "handoff_detect.txt").read_text(encoding="utf-8").strip()
 # What the customer is told when they ask for a person (a fixed text, no LLM).
+# It is also the fallback when the bot's real reply to a person request cannot be written in time.
 HANDOFF_REPLY = (_PROMPTS_DIR / "handoff_reply.txt").read_text(encoding="utf-8").strip()
+# Added to the system prompt for the one reply to a person request (tell them a team member was asked, keep helping),
+# and for the replies after it while the request is open and nobody has taken over (do not repeat it, do not deny it).
+PERSON_REQUESTED_NOTE = (_PROMPTS_DIR / "person_requested_note.txt").read_text(encoding="utf-8").strip()
+PERSON_PENDING_NOTE = (_PROMPTS_DIR / "person_pending_note.txt").read_text(encoding="utf-8").strip()
 
 CONTEXT_BODY_LIMIT = 500
 MESSAGE_LIMIT = 2000
