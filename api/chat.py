@@ -37,18 +37,18 @@ def _shown(text: str) -> dict:
     return {"response": text} if text else dict(HUMAN_BODY)
 
 
-def _deliver(inbound, session_id: str, reply: str, remembered: bool) -> dict:
+def _deliver(inbound, session_id: str, reply: str, not_in_memory: bool) -> dict:
     """
     The response body for *reply* after the bot gate. With a recorded message the gate decides: a takeover that
     landed while the reply was drafted suppresses it (and the draft the engine put in the bot's memory goes).
-    `message_id` lets the widget skip the reply when its poll already got it. *remembered*: the text is not in the
+    `message_id` lets the widget skip the reply when its poll already got it. *not_in_memory*: the text is not in the
     bot's memory (the busy and the blocked lines), so there is nothing to remove.
     """
     if inbound is None:
         return {"response": reply}
     message_id = inbox_web.deliver(inbound, reply)
     if message_id is None:
-        if not remembered:
+        if not not_in_memory:
             inbox_web.discard_unshown_reply(session_id, reply)
         return dict(HUMAN_BODY)
     return {"response": reply, "message_id": message_id}
@@ -87,7 +87,7 @@ def chat_api():
         blocked = tenancy.block_reply(domain, session_id)
         if blocked is not None:
             # The trial or the plan's monthly cap is used up: a normal reply, and no LLM call.
-            return APIResponse(None, _deliver(inbound, session_id, blocked, remembered=True)).response(HTTPStatus.OK)
+            return APIResponse(None, _deliver(inbound, session_id, blocked, not_in_memory=True)).response(HTTPStatus.OK)
 
         # Does the visitor ask for a person? Asked beside the reply (the same rules as WhatsApp): the bot stays in
         # control and tells them a team member was asked to join. A chat that already asked gets a note instead.
@@ -106,7 +106,7 @@ def chat_api():
             bot_response = inbox_web.person_requested_reply(session_id, request_type, domain, text, not degraded)
             degraded = False
         # After the answer, so no connection is held while the model works. Never raises.
-        body = _deliver(inbound, session_id, bot_response, remembered=degraded)
+        body = _deliver(inbound, session_id, bot_response, not_in_memory=degraded)
         if body.get("human"):
             return APIResponse(None, body).response(HTTPStatus.OK)  # a person took over meanwhile: no bot reply
         if wants_person and inbound is not None:
