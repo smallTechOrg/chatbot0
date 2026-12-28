@@ -175,6 +175,9 @@ type can't be sent on WhatsApp."`. The 24-hour window rule applies (409 `window_
 ## Changed existing endpoints
 
 - `GET /api/auth/me`: `user.display_name` added (string or null).
+- `POST /chat` (SMA-276): a visitor who asks for a person gets the bot's own reply saying a team member was asked to join
+  (response shape unchanged); the website chat is flagged (`handoff_requested_at`, `needs_reply`) and Slack alerted.
+- `Conversation.handoff_requested_at` now also appears on website chats.
 - `/api/whatsapp/connections/<id>/send-template` (PR #119 test panel): the send also appears in the inbox thread
   (sender `system`); response unchanged.
 
@@ -186,3 +189,10 @@ disappears from the list and its own events are ignored. The app secret is kept:
 numbers' events to this number's webhook URL, and those are still verified and routed (a signed POST answers 200; the
 GET handshake answers 403). Its chats stay and
 `Conversation.connection_removed` is true (sending answers 409 `no_connection`). Connecting the same number again reuses the row.
+
+
+## Jobs
+`POST /jobs/person-reminders` (SMA-276): sends the "still waiting for a person" reminders that are due
+(capabilities/person-request.md). Same OIDC authentication as `POST /jobs/periodic-summary`; 401 when refused, else
+200 `{"status": "ok", "reminders": <count>}`. Safe to call concurrently (each reminder is claimed in the database).
+Cloud Scheduler calls it every minute (defined in smallTechOrg/infra); with the in-process scheduler on it is not needed.

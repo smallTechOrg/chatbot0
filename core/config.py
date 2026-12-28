@@ -110,6 +110,14 @@ LLM_TIMEOUT_SECONDS = float(os.getenv("CHATBOT0_LLM_TIMEOUT_SECONDS", "60"))
 # seconds one call may take. A slow call counts as "no", so the customer's reply is never held up for long.
 HANDOFF_MODEL = os.getenv("CHATBOT0_HANDOFF_MODEL", "").strip() or LLM_MODEL
 HANDOFF_TIMEOUT_SECONDS = float(os.getenv("CHATBOT0_HANDOFF_TIMEOUT_SECONDS", "15"))
+# When a customer asks for a person, the bot writes its reply again with an instruction to say a team member was asked
+# to join (inbox/person_request.py). Seconds that second call may take before the fixed reply is sent instead.
+PERSON_REDRAFT_TIMEOUT_SECONDS = float(os.getenv("CHATBOT0_PERSON_REDRAFT_TIMEOUT_SECONDS", "20"))
+# Seconds after a person request, with nobody having taken the chat over, before Slack gets ONE reminder (@channel).
+PERSON_REMINDER_SECONDS = int(os.getenv("CHATBOT0_PERSON_REMINDER_SECONDS", "120"))
+# How often the reminder check runs on the in-process scheduler (on Cloud Run: Cloud Scheduler calls
+# POST /jobs/person-reminders instead).
+PERSON_REMINDER_CHECK_SECONDS = int(os.getenv("CHATBOT0_PERSON_REMINDER_CHECK_SECONDS", "30"))
 
 # Bot-loop protection (inbox/bot_loop.py): a chat that looks like two bots talking is paused. Plain counts and
 # seconds, checked on the recent messages of one chat. BOT_LOOP_ENABLED=false turns the check off.

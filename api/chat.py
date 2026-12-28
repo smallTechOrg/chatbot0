@@ -12,6 +12,7 @@ from api.validators import chat_api_validate, validate_contact_data, validate_hi
 from chat.engine import get_bot_response
 from chat.history import get_history
 from chat.outage import BUSY_REPLY, LLMUnavailable
+from inbox import handoff
 from inbox import web as inbox_web
 from leads.repository import get_all_chat_info, update_chat_info, update_contact_info
 from tenancy import service as tenancy
@@ -45,16 +46,29 @@ def chat_api():
             inbox_web.record_exchange(session_id, domain, input.strip(), blocked, started)
             return APIResponse(None, {"response": blocked}).response(HTTPStatus.OK)
 
+        text = input.strip()
+        # Does the visitor ask for a person? Asked beside the reply (the same rules as WhatsApp): the bot stays in
+        # control and tells them a team member was asked to join. A chat that already asked gets a note instead.
+        pending = inbox_web.person_request_pending(session_id)
+        check = inbox_web.PersonCheck(session_id, text)
+        degraded = False
         try:
-            bot_response = get_bot_response(input.strip(), session_id, request_type, domain)
+            extra = {"note": handoff.PERSON_PENDING_NOTE} if pending else {}
+            bot_response = get_bot_response(text, session_id, request_type, domain, **extra)
         except LLMUnavailable:
             # Logged and alerted by the engine. The widget shows this as a normal reply; "degraded" lets
             # a client tell it apart.
-            inbox_web.record_exchange(session_id, domain, input.strip(), BUSY_REPLY, started)
-            return APIResponse(None, {"response": BUSY_REPLY, "degraded": True}).response(HTTPStatus.OK)
+            bot_response, degraded = BUSY_REPLY, True
+        wants_person = check.wants_person()
+        if wants_person and not pending:
+            bot_response = inbox_web.person_requested_reply(session_id, request_type, domain, text, not degraded)
+            degraded = False
         # After the answer, so no connection is held while the model works. Never raises.
-        inbox_web.record_exchange(session_id, domain, input.strip(), bot_response, started)
-        return APIResponse(None, {"response": bot_response}).response(HTTPStatus.OK)
+        conversation_id = inbox_web.record_exchange(session_id, domain, text, bot_response, started)
+        if wants_person:
+            inbox_web.flag_person_request(conversation_id, text)
+        body = {"response": bot_response, "degraded": True} if degraded else {"response": bot_response}
+        return APIResponse(None, body).response(HTTPStatus.OK)
     except HTTPException:
         # A bad request already has the correct status code. Do not change it.
         raise

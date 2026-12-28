@@ -210,6 +210,13 @@ Run it now, without waiting for the hour:
 gcloud scheduler jobs run chatbot0-staging-periodic-summary --location us-central1
 ```
 
+### Person-request reminder job
+
+`POST /jobs/person-reminders` (same OIDC audience and invokers) sends the one "still waiting for a person" Slack
+reminder (`CHATBOT0_PERSON_REMINDER_SECONDS`, default 120). With `SCHEDULER_ENABLED=false` (Cloud Run) a Cloud Scheduler
+job must call it every minute, defined in smallTechOrg/infra like the periodic summary. Without that job the reminder
+does not run on Cloud Run (the other person-request behaviour does not depend on it).
+
 ## Load Balancer
 
 The browser calls the API on `api.smalltech.in` / `api-staging.smalltech.in`

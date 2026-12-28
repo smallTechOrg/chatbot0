@@ -161,6 +161,13 @@ CREATE INDEX IF NOT EXISTS idx_wac_tenant_active_recent ON wa_conversations (ten
 CREATE INDEX IF NOT EXISTS idx_wac_tenant_archived_recent ON wa_conversations (tenant_id, last_message_at DESC, id DESC)
     WHERE archived_at IS NOT NULL AND deleted_at IS NULL;
 
+-- Person requests (SMA-276): when the one "still waiting" Slack reminder of the current request was claimed. NULL while
+-- unsent; handoff_requested_at is set again by a fresh request, which also sets this back to NULL. The partial index
+-- holds only chats waiting for that reminder, so the minute check reads a handful of rows.
+ALTER TABLE wa_conversations ADD COLUMN IF NOT EXISTS handoff_reminder_sent_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS idx_wac_handoff_reminder ON wa_conversations (handoff_requested_at)
+    WHERE handoff_requested_at IS NOT NULL AND handoff_reminder_sent_at IS NULL AND mode = 'bot';
+
 -- The Zer0 `name` claim, shown as the sender of human messages.
 ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name TEXT;
 """

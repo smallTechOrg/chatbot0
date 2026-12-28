@@ -64,9 +64,14 @@ Unchanged first: signature check, `mark_inbound`, `claim_message` (redelivery dr
    `inbox.handoff.detect(text, context)` where `context` = the 4 messages before this one from `wa_messages`
    (`inbox_repo.recent_context(conversation_id, before_id, 4)`).
 5. If `detect` says yes: `inbox_repo.flag_handoff(conversation_id)` (event line "Customer asked for a person"),
-   `alerts.person_requested(conversation, text)`, and the bodies to send are `[handoff.HANDOFF_REPLY]` (the draft
-   is discarded). Else bodies = `split_message(to_whatsapp(draft))`. `LLMUnavailable` -> `[BUSY_REPLY]`; other
-   error -> `[FALLBACK_REPLY]` (as today).
+   `alerts.person_requested(conversation, text)` (@channel), and, when the chat had no open request, the draft is
+   written again with `handoff.PERSON_REQUESTED_NOTE` (`draft_reply(..., note=..., capture_lead=False)`, on another
+   thread with the connection released, bounded by `PERSON_REDRAFT_TIMEOUT_SECONDS`); on failure the bodies are
+   `[handoff.HANDOFF_REPLY]`. A chat with an open request drafts with `PERSON_PENDING_NOTE` instead. Else bodies =
+   `split_message(to_whatsapp(draft))`. `LLMUnavailable` -> `[BUSY_REPLY]`; other error -> `[FALLBACK_REPLY]`
+   (as today). Website chats do the same in `api/chat.py` + `inbox/web.py` (`PersonCheck`, `person_requested_reply`,
+   `flag_person_request`): the flag and alert come after `record_exchange`, and the replaced draft in the chat memory
+   is swapped with `chat.history.replace_last_ai_message`.
 6. **Bot gate**, for each body in order: `msg_id = inbox_repo.claim_bot_message(conversation_id, mode_version,
    body)`; `None` -> stop sending, log `[INBOX] action=bot_suppressed`; else `send_text(...)` then
    `inbox_repo.mark_sent(msg_id, ...)`. Meta errors still go through `_record_failure` as today.
@@ -200,7 +205,9 @@ Posted inline (never raises, 10 s timeout as `CHATBOT0_SLACK_TIMEOUT`) to the te
 `*[Staging]* *Customer asked for a person* - SMALLTECH (WhatsApp, Asha, ...7890): "can I talk to someone?" - <URL|Open the chat>`
 
 URL = `mcp_server.links.base_url() + "/dashboard/inbox/?c=<id>"`; without a base URL the link is left out. The bot-loop alert
-starts with `<!channel>` (Slack's @channel) and reads "Possible bot: the bot stopped replying". Number:
+starts with `<!channel>` (Slack's @channel) and reads "Possible bot: the bot stopped replying". The person-request alert
+and the reminder ("Still waiting for a person (2 min)", `inbox/reminders.py`) tag `<!channel>` too. The who-part is
+"WhatsApp, name, ...1234" or "Website, name" (digits only when a number is known). Number:
 last 4 digits only; customer text clipped to 200 characters and Slack-escaped.
 
 ## Interfaces (the contract parallel slices build against)
@@ -255,9 +262,14 @@ def conversation_url(conversation_id: int) -> str | None
 def person_requested(conversation: dict, customer_text: str) -> bool   # throttle inbox-person:<id>, 1800 s
 def bot_loop(conversation: dict, customer_text: str) -> bool           # throttle inbox-bot-loop:<id>, 1800 s; text starts "<!channel> "
 def customer_waiting(conversation: dict, customer_text: str) -> bool   # throttle inbox-waiting:<id>, 900 s
+def person_reminder(conversation: dict, customer_text: str) -> bool    # "<!channel> ", no throttle (claimed in the db)
+
+# inbox/reminders.py
+def send_due_reminders() -> int      # claim_person_reminders(config.PERSON_REMINDER_SECONDS) then alerts.person_reminder
 
 # chat/engine.py
-def draft_reply(session_id: str, request_type: str, domain: str, input_text: str) -> str
+def draft_reply(session_id: str, request_type: str, domain: str, input_text: str,
+                note: str | None = None, capture_lead: bool = True, without_last_reply: bool = False) -> str
 #   The history already ends with input_text. Prompt = system + history; runs lead capture on input_text
 #   concurrently (as get_bot_response); never writes the history; outage -> outage.report + raise LLMUnavailable.
 

@@ -424,13 +424,18 @@ def _media_row(message: dict) -> dict:
     return {"filename": message.get("media_filename"), "caption": message.get("body")}
 
 
-def _draft_without_connection(session_id: str, domain: str, text: str) -> str:
-    """draft_reply on another thread while this request lets its pooled connection go (the LLM can take seconds)."""
+def _draft_without_connection(
+    session_id: str, domain: str, text: str, timeout: float | None = None, **draft_kwargs
+) -> str:
+    """
+    draft_reply on another thread while this request lets its pooled connection go (the LLM can take seconds).
+    *timeout* (seconds) raises TimeoutError when the draft is slower; the draft is then abandoned, not waited for.
+    """
     pool = ThreadPoolExecutor(max_workers=1)
     try:
-        future = pool.submit(draft_reply, session_id, REQUEST_TYPE, domain, text or "")
+        future = pool.submit(draft_reply, session_id, REQUEST_TYPE, domain, text or "", **draft_kwargs)
         with db_pool.released():
-            return future.result()
+            return future.result(timeout=timeout)
     finally:
         pool.shutdown(wait=False)
 
@@ -441,7 +446,14 @@ def _draft_and_classify(
     """
     Draft the bot's reply and ask whether the customer wants a person, in parallel (no database connection is held
     meanwhile). Returns (bodies to send, whether they are bot words to keep in the bot's memory).
+
+    A person request is answered by the bot itself: the chat is flagged and Slack alerted, then the reply is written
+    once more with PERSON_REQUESTED_NOTE (a team member was asked to join; keep helping; ask for what they need). If
+    that second call fails or is too slow, the fixed HANDOFF_REPLY is sent. A chat already flagged, still in bot mode,
+    gets PENDING note on its normal draft instead (no repeat of "someone will join", no denial), so a repeated request
+    costs no second call. The bot never hands the chat over: only a person's takeover does.
     """
+    already_flagged = inbound.handoff_requested_at is not None
     try:
         context = inbox_repo.recent_context(inbound.conversation_id, inbound.message_id, 4)
     except Exception:
@@ -449,7 +461,8 @@ def _draft_and_classify(
         context = []
     pool = ThreadPoolExecutor(max_workers=2)
     try:
-        draft_f = pool.submit(draft_reply, inbound.session_id, REQUEST_TYPE, domain, text)
+        extra = {"note": handoff.PERSON_PENDING_NOTE} if already_flagged else {}
+        draft_f = pool.submit(draft_reply, inbound.session_id, REQUEST_TYPE, domain, text, **extra)
         verdict_f = pool.submit(handoff.detect, text, context, inbound.conversation_id)
         try:  # the reply never waits on the classifier beyond its own deadline
             verdict = verdict_f.result(timeout=config.HANDOFF_TIMEOUT_SECONDS)  # detect never raises
@@ -459,13 +472,14 @@ def _draft_and_classify(
                 f"[HANDOFF] conversation={inbound.conversation_id} wants_human=False "
                 f"latency_ms={verdict.latency_ms} model={config.HANDOFF_MODEL} error=timeout"
             )
+        drafted = True
         try:
             bodies, save = split_message(to_whatsapp(draft_f.result())) or [FALLBACK_REPLY], True
         except LLMUnavailable:
-            bodies, save = [BUSY_REPLY], False  # already logged and alerted by the engine
+            bodies, save, drafted = [BUSY_REPLY], False, False  # already logged and alerted by the engine
         except Exception:
             logger.exception("Unhandled error")
-            bodies, save = [FALLBACK_REPLY], False
+            bodies, save, drafted = [FALLBACK_REPLY], False, False
     finally:
         pool.shutdown(wait=False)  # a stuck classifier call must not hold the reply
     if verdict.wants_human:
@@ -474,10 +488,38 @@ def _draft_and_classify(
             newly_flagged = inbox_repo.flag_handoff(inbound.conversation_id)
         except Exception:
             logger.exception("[INBOX] could not flag the person request")
-        if newly_flagged or _still_in_bot_mode(inbound.conversation_id):
+        in_bot_mode = newly_flagged or _still_in_bot_mode(inbound.conversation_id)
+        if in_bot_mode:
             alerts.person_requested(conversation, text)  # throttled by the alerts module
-        bodies, save = [handoff.HANDOFF_REPLY], True  # the draft is discarded
+        if not already_flagged and in_bot_mode:  # the first request: the reply says a team member was asked
+            bodies, save = _person_requested_reply(inbound, domain, text) if drafted else _fixed_handoff_reply()
     return bodies, save
+
+
+def _fixed_handoff_reply() -> tuple[list[str], bool]:
+    return [handoff.HANDOFF_REPLY], True
+
+
+def _person_requested_reply(inbound: inbox_repo.Inbound, domain: str, text: str) -> tuple[list[str], bool]:
+    """
+    The bot's reply to a person request: written again with the person-requested note, no lead capture (the message
+    was captured with the first draft). A failure or a timeout gives the fixed HANDOFF_REPLY. Never raises.
+    """
+    try:
+        reply = _draft_without_connection(
+            inbound.session_id,
+            domain,
+            text,
+            timeout=config.PERSON_REDRAFT_TIMEOUT_SECONDS,
+            note=handoff.PERSON_REQUESTED_NOTE,
+            capture_lead=False,
+        )
+        bodies = split_message(to_whatsapp(reply))
+        if bodies:
+            return bodies, True
+    except Exception as exc:  # LLMUnavailable, a timeout or anything else: the customer still hears the team was asked
+        logger.warning(f"[HANDOFF] conversation={inbound.conversation_id} redraft_failed={type(exc).__name__}")
+    return _fixed_handoff_reply()
 
 
 def _still_in_bot_mode(conversation_id: int) -> bool:

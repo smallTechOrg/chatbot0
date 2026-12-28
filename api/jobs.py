@@ -23,6 +23,7 @@ from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token
 
 from core import config
+from inbox import reminders
 from summary.periodic import periodic_summary
 
 logger = logging.getLogger(__name__)
@@ -147,3 +148,19 @@ def run_periodic_summary():
     counts["slack_sent"] = (result.get("slack") or {}).get("sent", 0)
     logger.info(f"[JOBS] periodic summary finished: {counts}")
     return jsonify({"status": "ok", **counts}), 200
+
+
+@jobs_bp.route("/person-reminders", methods=["POST"])
+def run_person_reminders():
+    """
+    Send the "still waiting for a person" reminders that are due (inbox/reminders.py) and answer with their count.
+    Cloud Scheduler calls it every minute. Two calls at once are safe: each reminder is claimed in the database.
+
+    200: done ({"reminders": n}). 401: the caller is not allowed.
+    """
+    try:
+        verify_invoker(request.headers.get("Authorization", ""))
+    except PermissionError as exc:
+        logger.info(f"[JOBS] person reminders refused: {exc}")
+        return jsonify({"error": "unauthorized"}), 401
+    return jsonify({"status": "ok", "reminders": reminders.send_due_reminders()}), 200

@@ -833,8 +833,8 @@ def flag_handoff(conn, conversation_id: int) -> bool:
             return False
         cur.execute(
             """
-            UPDATE wa_conversations SET handoff_requested_at = clock_timestamp(), needs_reply = TRUE,
-                live_since = COALESCE(live_since, clock_timestamp()), updated_at = clock_timestamp()
+            UPDATE wa_conversations SET handoff_requested_at = clock_timestamp(), handoff_reminder_sent_at = NULL,
+                needs_reply = TRUE, live_since = COALESCE(live_since, clock_timestamp()), updated_at = clock_timestamp()
             WHERE id = %s
             """,
             (conversation_id,),
@@ -850,6 +850,52 @@ def flag_handoff(conn, conversation_id: int) -> bool:
             event="person_requested",
         )
         return True
+
+
+@with_connection(autocommit=True)
+def person_request_pending(conn, session_id: str) -> bool:
+    """Whether the chat of *session_id* has an open person request (flagged, bot mode). False without a chat."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT 1 FROM wa_conversations "
+            "WHERE session_id = %s AND mode = 'bot' AND handoff_requested_at IS NOT NULL",
+            (session_id,),
+        )
+        return cur.fetchone() is not None
+
+
+@with_connection
+def claim_person_reminders(conn, older_than_seconds: float, limit: int = 50) -> list[dict]:
+    """
+    The "still waiting for a person" reminders now due: chats asked for a person at least *older_than_seconds* ago,
+    still in bot mode (nobody took over, which clears the flag), not archived or deleted, no reminder sent yet. Each
+    is marked in the same statement (`handoff_reminder_sent_at`), so a reminder is claimed once even with several
+    instances (FOR UPDATE SKIP LOCKED). Returns what the alert needs: the conversation fields, `asked_at` and
+    `customer_text` (the customer's latest message). The partial index idx_wac_handoff_reminder serves the scan.
+    """
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            """
+            WITH due AS (
+                SELECT id FROM wa_conversations
+                WHERE handoff_requested_at IS NOT NULL AND handoff_reminder_sent_at IS NULL AND mode = 'bot'
+                  AND archived_at IS NULL AND deleted_at IS NULL
+                  AND handoff_requested_at <= clock_timestamp() - make_interval(secs => %s)
+                ORDER BY handoff_requested_at LIMIT %s
+                FOR UPDATE SKIP LOCKED
+            )
+            UPDATE wa_conversations c SET handoff_reminder_sent_at = clock_timestamp()
+            FROM due WHERE c.id = due.id
+            RETURNING c.id, c.channel, c.domain_key, c.tenant_id, c.contact_name, c.wa_id,
+                      c.handoff_requested_at AS asked_at,
+                      (SELECT m.body FROM wa_messages m
+                       WHERE m.conversation_id = c.id AND m.direction = 'in' AND m.sender = 'customer'
+                         AND m.body IS NOT NULL
+                       ORDER BY m.id DESC LIMIT 1) AS customer_text
+            """,
+            (older_than_seconds, limit),
+        )
+        return cur.fetchall()
 
 
 @with_connection

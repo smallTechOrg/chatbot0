@@ -87,3 +87,22 @@ def get_history(session_id: str, domain):
 def read_history(session_id: str) -> list[dict[str, str]]:
     """The messages of a session, read-only. Unlike get_history it never adds the intro message."""
     return _message_mapping(get_session_history(session_id).get_messages())
+
+
+def replace_last_ai_message(session_id: str, text: str) -> bool:
+    """
+    Change the text of the session's newest message when it is a bot reply (the website path stores the first draft,
+    and a person request swaps it for the reply the visitor was actually shown). One short statement. False when the
+    newest message is not a bot reply.
+    """
+
+    def update(conn) -> bool:
+        cur = conn.execute(
+            f"UPDATE {table_name} SET message = jsonb_set(message, '{{data,content}}', to_jsonb(%s::text)) "
+            f"WHERE id = (SELECT id FROM {table_name} WHERE session_id = %s::uuid ORDER BY id DESC LIMIT 1) "
+            "AND message->>'type' = 'ai'",
+            (text, session_id),
+        )
+        return cur.rowcount == 1
+
+    return run_with_retry(update, label="chat history replace last reply")

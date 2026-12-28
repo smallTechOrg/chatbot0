@@ -9,13 +9,16 @@ import threading
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
 
 from core import config
+from inbox import reminders
 from summary.periodic import periodic_summary
 
 logger = logging.getLogger(__name__)
 
 JOB_ID = "periodic_summary"
+REMINDER_JOB_ID = "person_reminders"
 
 _scheduler: BackgroundScheduler | None = None
 _lock = threading.Lock()
@@ -44,6 +47,16 @@ def start_scheduler() -> BackgroundScheduler:
             # Several missed runs (the process was paused) become one run.
             coalesce=True,
             misfire_grace_time=60,
+            replace_existing=True,
+        )
+        scheduler.add_job(
+            reminders.send_due_reminders,
+            trigger=IntervalTrigger(seconds=config.PERSON_REMINDER_CHECK_SECONDS),
+            id=REMINDER_JOB_ID,
+            name="Person-request reminders",
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=30,
             replace_existing=True,
         )
         scheduler.start()

@@ -28,18 +28,27 @@ _PROMPT = ChatPromptTemplate.from_messages(
 _DRAFT_PROMPT = ChatPromptTemplate.from_messages([("system", "{system}"), MessagesPlaceholder(variable_name="history")])
 
 
-def get_bot_response(input_text: str, session_id: str, request_type: str, domain: str) -> str:
+def get_bot_response(input_text: str, session_id: str, request_type: str, domain: str, note: str | None = None) -> str:
     """
     The bot's reply to *input_text*, with the session's earlier messages as memory. Lead capture runs
-    concurrently and never raises: a failure there must not cost the visitor their answer.
+    concurrently and never raises: a failure there must not cost the visitor their answer. *note* (optional) is
+    added to the system prompt for this reply (the "a person was already asked to join" note).
     Raises LLMUnavailable when every model is down (rate limit, timeout, 5xx); the caller shows BUSY_REPLY.
     """
     with ThreadPoolExecutor(max_workers=1) as pool:
         pool.submit(_capture_lead, input_text, session_id, request_type, domain)
-        return _generate_reply(input_text, session_id, request_type, domain)
+        return _generate_reply(input_text, session_id, request_type, domain, note)
 
 
-def draft_reply(session_id: str, request_type: str, domain: str, input_text: str) -> str:
+def draft_reply(
+    session_id: str,
+    request_type: str,
+    domain: str,
+    input_text: str,
+    note: str | None = None,
+    capture_lead: bool = True,
+    without_last_reply: bool = False,
+) -> str:
     """
     A reply to the session's latest message, written without touching the history. The history already ends
     with *input_text* (the caller stored it), so the prompt is the system text plus the history as it stands.
@@ -47,12 +56,20 @@ def draft_reply(session_id: str, request_type: str, domain: str, input_text: str
     decides whether the draft is sent and stores it. Raises LLMUnavailable when every model is down.
     A person's earlier messages in the history get a "[Team member ...]:" label and a handover note joins the system
     prompt (chat/handover.py); a label the model copies into its reply is removed.
+    *note* (optional) is added to the system prompt for this reply only (a person request, inbox/person_request.py).
+    *capture_lead* False skips lead capture (a second draft of a message already captured). *without_last_reply*
+    True leaves out a bot reply that ends the history (a website chat stores the first draft, which is being replaced).
     """
     with ThreadPoolExecutor(max_workers=1) as pool:
-        pool.submit(_capture_lead, input_text, session_id, request_type, domain)
+        if capture_lead:
+            pool.submit(_capture_lead, input_text, session_id, request_type, domain)
         system_prompt = get_prompt(domain, request_type, "system")
         try:
             history = get_session_history(session_id).messages
+            if without_last_reply and history and history[-1].type == "ai":
+                history = history[:-1]
+            if note:
+                system_prompt = f"{system_prompt}\n\n{note}"
             system_prompt = handover.system_with_note(system_prompt, history)
             history = handover.label_team_messages(history)
             response = (_DRAFT_PROMPT | get_chat_model()).invoke({"system": system_prompt, "history": history})
@@ -64,8 +81,10 @@ def draft_reply(session_id: str, request_type: str, domain: str, input_text: str
         return handover.strip_label(response.content)
 
 
-def _generate_reply(input_text: str, session_id: str, request_type: str, domain: str) -> str:
+def _generate_reply(input_text: str, session_id: str, request_type: str, domain: str, note: str | None = None) -> str:
     system_prompt = get_prompt(domain, request_type, "system")
+    if note:
+        system_prompt = f"{system_prompt}\n\n{note}"
     try:
         chain_with_history = RunnableWithMessageHistory(
             _PROMPT | get_chat_model(),

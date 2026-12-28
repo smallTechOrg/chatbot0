@@ -39,7 +39,7 @@ class TestStart:
         first = scheduler.start_scheduler()
         second = scheduler.start_scheduler()
         assert first is second
-        assert len(first.get_jobs()) == 1
+        assert {job.id for job in first.get_jobs()} == {scheduler.JOB_ID, scheduler.REMINDER_JOB_ID}
 
     def test_stop_is_idempotent(self):
         sched = scheduler.start_scheduler()

@@ -97,20 +97,15 @@ is understood.
 
 ```python
 with ThreadPoolExecutor(max_workers=2) as pool:
-    draft_f = pool.submit(draft_reply, session_id, REQUEST_TYPE, domain, text)
+    draft_f = pool.submit(draft_reply, session_id, REQUEST_TYPE, domain, text, **({"note": PERSON_PENDING_NOTE} if open_request else {}))
     verdict_f = pool.submit(handoff.detect, text, inbox_repo.recent_context(conv_id, inbound.message_id, 4))
-    verdict = verdict_f.result()                 # never raises
-    try:
-        draft = draft_f.result()
-        bodies, save = split_message(to_whatsapp(draft)) or [FALLBACK_REPLY], True
-    except LLMUnavailable:
-        bodies, save = [BUSY_REPLY], False
-    except Exception:
-        bodies, save = [FALLBACK_REPLY], False
+    verdict = verdict_f.result(timeout=HANDOFF_TIMEOUT_SECONDS)   # never raises
+    ...  # draft -> bodies, as before
 if verdict.wants_human:
     inbox_repo.flag_handoff(conv_id)
-    alerts.person_requested(conversation, text)
-    bodies, save = [handoff.HANDOFF_REPLY], True  # the draft is discarded
+    alerts.person_requested(conversation, text)                   # @channel
+    if not open_request and still_in_bot_mode:                    # the first request
+        bodies = redraft(note=PERSON_REQUESTED_NOTE, capture_lead=False) or [handoff.HANDOFF_REPLY]
 # then the bot gate (architecture.md, data flow 2) sends `bodies`
 ```
 
@@ -119,13 +114,20 @@ Not run: in human mode (no bot reply at all), and when `tenancy.block_reply` blo
 **Concurrency**: up to 3 LLM calls per bot-mode message in parallel (reply, lead capture, classifier). No shared
 state between them.
 
-**Customer-facing reply**: `prompts/handoff_reply.txt`, a fixed text (no LLM): "Thanks! I've asked someone from our
-team to join this chat. They'll reply here as soon as they can." > **Assumed:** English only, the same for every
-tenant; making it per-site is a later change (a `handoff-message` prompt type).
+**Customer-facing reply**: the bot's own. On the first request the chat model writes the reply again with
+`prompts/person_requested_note.txt` appended to the system prompt (answer, say a team member was asked to join, keep
+helping, ask for what the team needs). `prompts/handoff_reply.txt` ("Thanks! I've asked someone from our team to join
+this chat. They'll reply here as soon as they can.") is only the fallback when that call fails, is slower than
+`CHATBOT0_PERSON_REDRAFT_TIMEOUT_SECONDS` or the bot is down. > **Assumed:** English fallback, the same for every tenant.
 
-**Repeat requests**: every detected request re-sends the fixed reply and keeps "Asked for a person" on; the Slack
-alert is throttled to once per chat per 30 minutes. The bot keeps answering later messages until someone takes over
-(otherwise a customer would be stuck when nobody is on duty). > **Assumed.**
+**Repeat requests and the replies after one**: while the request is open and the chat is still in bot mode, each draft
+gets `prompts/person_pending_note.txt` (do not repeat "someone will join", never deny it). A repeated request therefore
+needs no second call; the alert stays throttled to once per chat per 30 minutes. The bot never hands the chat over and
+keeps answering until a person takes over.
+
+**Website chats** use the same classifier, notes and fallback (`api/chat.py`, `inbox/web.py`). One difference: the
+engine stores the first draft in the chat memory itself, so a first request swaps it for the reply shown
+(`replace_last_ai_message`), and the flag and alert come after the exchange is recorded.
 
 ## The capability: summaries give updates (SMA-245)
 
