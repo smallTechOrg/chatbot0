@@ -113,9 +113,6 @@ def _detect_info_with_llm(message, request_type, domain):
         dict: Contains Contact Us/name info
     """
     try:
-        # Create LLM instance for contact info detection
-        llm = get_chat_model()
-
         # prompt based on request type
         if request_type == agent_type.SALES:
             prompt_content = get_prompt(domain, request_type, "fetch-contact-info")
@@ -123,7 +120,13 @@ def _detect_info_with_llm(message, request_type, domain):
         else:
             prompt_content = get_prompt(domain, request_type, "fetch-name")
             prompt_content = prompt_content.replace("{message}", message)
+        if not prompt_content.strip():
+            # No extraction prompt for this domain or any parent (e.g. a fresh database): nothing to ask the model,
+            # and an empty message is refused by router0 (400 empty_message).
+            logger.warning(f"[INFO_DETECTION] no contact-info prompt for {domain}/{request_type}; skipping detection")
+            return None
         logger.debug("[INFO_DETECTION] prompt is %d characters", len(prompt_content))
+        llm = get_chat_model()
         # Create the prompt
         full_prompt = [HumanMessage(content=prompt_content)]
 
