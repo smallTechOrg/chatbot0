@@ -80,7 +80,7 @@ def validate_chat_user_input(request) -> ValidationResponse:
     if not input:
         return ValidationResponse(False, "Please enter a message before sending.")
     if len(input) > max_input_length:
-        return ValidationResponse(False, "Your message is too long. Please limit to {max_input_length} characters.")
+        return ValidationResponse(False, f"Your message is too long. Please limit to {max_input_length} characters.")
     return ValidationResponse(True, "")
 
 

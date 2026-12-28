@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { btnPrimary, btnSecondary } from "@/components/app/classes";
 import type { ConversationMode, InboxConversation, InboxMessage, InboxTemplateInput } from "@/lib/api";
+import EmojiPicker from "@/components/common/EmojiPicker";
 import AttachButton from "./AttachButton";
 import { isDesktop } from "./format";
 import { fileProblem, fileSize, isImageFile, MAX_CAPTION } from "./media";
@@ -168,6 +169,20 @@ export default function Composer({
                   void submit();
                 }
               }}
+            />
+            <EmojiPicker
+              fieldRef={box}
+              align="right"
+              value={text}
+              disabled={sending}
+              onChange={(next) => {
+                setText(next);
+                if (mode === "bot" && next.length > 0) onTyping();
+              }}
+              buttonClassName="grid h-10 w-10 shrink-0 place-items-center rounded-md border border-line text-muted hover:text-ink disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-ink"
+              popoverClassName="rounded-md border border-line bg-surface p-2 text-ink shadow-lg"
+              emojiClassName="rounded hover:bg-line/60 focus-visible:outline-2 focus-visible:outline-ink"
+              groupLabelClassName="text-muted"
             />
             <button type="button" className={btnPrimary} disabled={sending || text.trim() === ""} onClick={() => void submit()}>
               Send

@@ -1,0 +1,39 @@
+/* Structure only; colours come from the classes the host passes in. */
+.wrap {
+  position: relative;
+}
+
+.popover {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  z-index: 50;
+  width: min(18rem, calc(100vw - 2rem));
+  max-height: 16rem;
+  overflow-y: auto;
+}
+
+.alignLeft {
+  left: 0;
+}
+
+.alignRight {
+  right: 0;
+}
+
+.groupLabel {
+  margin: 4px 0 2px;
+  font-size: 11px;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.emoji {
+  width: 36px;
+  height: 36px;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
